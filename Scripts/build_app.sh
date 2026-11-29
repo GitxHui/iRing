@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BIN_NAME="AIStage"
+BIN_NAME="iRing"
 APP_NAME="iRing"
 BUNDLE_ID="com.iring.mac"
 VERSION_FILE="$ROOT_DIR/VERSION"
@@ -200,8 +200,6 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
     <true/>
     <key>NSAccessibilityUsageDescription</key>
     <string>iRing 需要辅助功能权限来对齐、切换与同步你本机已安装桌面应用的窗口。</string>
-    <key>NSScreenCaptureUsageDescription</key>
-    <string>iRing 可选使用屏幕录制权限来缓存窗口画面，以实现原生的神奇缩放弹出效果。</string>
 </dict>
 </plist>
 EOF
@@ -209,9 +207,6 @@ EOF
 if security find-identity -v -p codesigning 2>/dev/null | grep -q '"iRing Dev"'; then
     echo "==> Code signing $APP_BUNDLE with 'iRing Dev' certificate..."
     codesign --force --deep --sign "iRing Dev" "$APP_BUNDLE"
-elif security find-identity -v -p codesigning 2>/dev/null | grep -q '"AIStage Dev"'; then
-    echo "==> Code signing $APP_BUNDLE with 'AIStage Dev' certificate..."
-    codesign --force --deep --sign "AIStage Dev" "$APP_BUNDLE"
 else
     echo "==> Ad-hoc code signing $APP_BUNDLE..."
     codesign --force --deep --sign - "$APP_BUNDLE"
@@ -219,7 +214,6 @@ fi
 
 if [[ "${SKIP_INSTALL:-0}" != "1" && -w "/Applications" ]]; then
     echo "==> Installing to /Applications/$APP_NAME.app..."
-    rm -rf "/Applications/AIStage.app" "$HOME/Desktop/AIStage.app"
     rm -rf "/Applications/$APP_NAME.app"
     cp -R "$APP_BUNDLE" "/Applications/$APP_NAME.app"
     ln -sfn "/Applications/$APP_NAME.app" "$HOME/Desktop/$APP_NAME.app"

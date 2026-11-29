@@ -16,10 +16,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.2/iRing-v0.1.0-beta.2-macOS-arm64.dmg"><img src="docs/media/btn-download-zh.svg" alt="下载 macOS Beta（.dmg）" /></a>
+  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.3/iRing-v0.1.0-beta.3-macOS-arm64.dmg"><img src="docs/media/btn-download-zh.svg" alt="下载 macOS Beta（.dmg）" /></a>
   <br />
-  <a href="https://gitxhui.github.io/iRing/?lang=zh">官网</a> · <a href="#下载与安装">Homebrew</a> · <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.2/iRing-v0.1.0-beta.2-macOS-arm64.zip">ZIP</a><br />
-  <sub>免费公测 · macOS 15+ · Apple 芯片 · <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.2">Beta 2 版本说明</a></sub>
+  <a href="https://gitxhui.github.io/iRing/?lang=zh">官网</a> · <a href="#下载与安装">Homebrew</a> · <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.3/iRing-v0.1.0-beta.3-macOS-arm64.zip">ZIP</a> · <a href="docs/PRODUCT_OVERVIEW.md">产品全景手册</a><br />
+  <sub>免费公测 · macOS 15+ · Apple 芯片 · <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.3">Beta 3 版本说明</a></sub>
 </p>
 
 <p align="center">
@@ -98,9 +98,9 @@
 
 <p align="center"><img src="docs/media/film/resize-zh.webp" width="720" alt="双指滑动连续缩放窗口" /></p>
 
-### 灵动岛：常用应用，就在刘海旁
+### 灵动岛与光标浮岛：常用在手边，全量在光标
 
-收起时是贴着屏幕顶边、包住刘海的一条细条，悬停即展开成常用应用 Dock，并同步支持应用的未读红点。它可以拖到屏幕任意一边停靠，**⌥ + Space** 显示或隐藏，**⌃ + ⌥ + →** 移到下一块屏幕。在设置中开启数字切换后，按修饰键 + **1～9** 即可按灵动岛里的顺序直达应用。
+顶部**灵动岛**平时收成一条贴合刘海或屏幕四边的细条，悬停展开常用应用 Dock，并实时同步未读红点；按住图标往外拖即可直接 **9 区分屏预览**、取消固定或退出应用。按下 **`⌥ + Space`** 还可召唤 **瞬移光标浮岛（Cursor Island）**——把整条液态玻璃 Dock 直接空降到当前鼠标指针旁，滑选即切、按 `Q` 瞬退、拖出即可分屏。可在 5 栏设置中独立分层管理圆环极高频与灵动岛应用，或开启修饰键 + **1～9** 直达。
 
 <p align="center"><img src="docs/media/film/island-zh.webp" width="720" alt="灵动岛展开、数字键直达与拖到屏幕边缘吸附" /></p>
 
@@ -112,16 +112,16 @@
 
 <table>
   <tr>
-    <td width="50%" valign="top"><b>多屏友好</b><br /><sub>切换应用时默认不改变窗口所在屏幕，副屏上的参考资料原地不动。</sub></td>
-    <td width="50%" valign="top"><b>Liquid Glass 与曜石黑</b><br /><sub>两种外观可选，通透度、圆环大小和颜色都可以调整。</sub></td>
+    <td width="50%" valign="top"><b>多屏友好 & 拖拽分屏</b><br /><sub>切换应用默认保留所在屏幕；从顶部灵动岛或光标浮岛拖出图标即可跨屏投递并 9 区分屏预览。</sub></td>
+    <td width="50%" valign="top"><b>Liquid Glass 与曜石黑</b><br /><sub>两种外观同步灵动岛、光标浮岛与圆环，通透度、圆环大小、音效与震动都可精细调节。</sub></td>
   </tr>
   <tr>
-    <td width="50%" valign="top"><b>粒子与动效</b><br /><sub>圆环带粒子动效，灵动岛和圆环的动画速度分别可调，内置「灵动模式」与「极简极速」两种预设。</sub></td>
-    <td width="50%" valign="top"><b>应用排序</b><br /><sub>按添加顺序或使用频次排列，可让运行中的应用排在前面，也可隐藏未启动的应用。</sub></td>
+    <td width="50%" valign="top"><b>三层应用架构 & 5 栏设置</b><br /><sub>圆环仅放 4～8 个极高频应用保障盲划肌肉记忆，灵动岛常驻 + 临时运行自动分流；全新 5 层引导即开即上手。</sub></td>
+    <td width="50%" valign="top"><b>粒子与动效</b><br /><sub>圆环带粒子动效，灵动岛和圆环动画速度分别可调，内置「灵动模式」与「极简极速」两种预设。</sub></td>
   </tr>
   <tr>
     <td width="50%" valign="top"><b>切换行为</b><br /><sub>切窗时自动铺满屏幕、多屏时将应用拉回当前屏幕、切窗时鼠标自动跟随，都是可选开关。</sub></td>
-    <td width="50%" valign="top"><b>双语与自启</b><br /><sub>界面支持简体中文和英语，可设置开机自启动。</sub></td>
+    <td width="50%" valign="top"><b>双语与自启</b><br /><sub>界面支持简体中文和英语，可设置开机自启动。详细功能梳理见 <a href="docs/PRODUCT_OVERVIEW.md">产品全景手册</a>。</sub></td>
   </tr>
 </table>
 
@@ -129,9 +129,9 @@
 
 ## 快速上手
 
-1. [下载 iRing](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.2/iRing-v0.1.0-beta.2-macOS-arm64.dmg)，将 **iRing.app** 拖入「应用程序」。
-2. 打开 iRing，在「系统设置 → 隐私与安全性 → 辅助功能」中启用它。
-3. 按住左 **⌥** 或鼠标中键，圆环就会出现在光标处。
+1. [下载 iRing](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.3/iRing-v0.1.0-beta.3-macOS-arm64.dmg)，将 **iRing.app** 拖入「应用程序」。
+2. 打开 iRing，按 **5 层入门引导** 开启「系统设置 → 隐私与安全性 → 辅助功能」权限，并在桌面光标处体验三大入口。
+3. 按住左 **⌥** 呼出快捷圆环，或按 **`⌥ + Space`** 原地召唤光标浮岛。
 
 **操作速查**
 
@@ -151,9 +151,10 @@
 | 切应用 | 按住左 **⌥**，或按住鼠标中键，指向应用后松手 |
 | 分屏 | 按住 **⌥** 时按 **Tab** 或轻点触控板；或 **⌥ + 鼠标中键** |
 | 缩放窗口 | 圆环打开时双指滑动，或滚动鼠标滚轮 |
-| 显示或隐藏灵动岛 | **⌥ + Space** |
+| 召唤瞬移光标浮岛 | **⌥ + Space**（支持滑选即切、`Q` 瞬退、拖出直接 9 区分屏） |
 | 灵动岛移到下一块屏幕 | **⌃ + ⌥ + →**，也可直接拖拽跨屏 |
-| 按顺序直达灵动岛里的应用 | 修饰键 + **1～9**（默认关闭，可在「快捷键」设置中选择 ⌘、⌥、⌃ 等组合） |
+| 显示 / 隐藏顶边灵动岛 | 默认关闭，可在「操控与热键 → 更多全局快捷键」中自定义 |
+| 按顺序直达灵动岛里的应用 | 修饰键 + **1～9**（默认关闭，可在「操控与热键」设置中选择 ⌘、⌥、⌃ 等组合） |
 
 还可以在「快捷键」设置中开启独立的分屏触发键，开启时会提示快捷键冲突。
 
@@ -240,7 +241,7 @@
 
 ## 下载与安装
 
-- **手动安装**：从[官网](https://gitxhui.github.io/iRing/?lang=zh)下载，或直接下载 [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.2/iRing-v0.1.0-beta.2-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.2/iRing-v0.1.0-beta.2-macOS-arm64.zip)，将 **iRing.app** 拖入「应用程序」。
+- **手动安装**：从[官网](https://gitxhui.github.io/iRing/?lang=zh)下载，或直接下载 [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.3/iRing-v0.1.0-beta.3-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.3/iRing-v0.1.0-beta.3-macOS-arm64.zip)，将 **iRing.app** 拖入「应用程序」。
 - **Homebrew**：从项目的 [Tap](https://github.com/GitxHui/homebrew-tap) 安装同一个公测版。
 
 ```sh
@@ -250,7 +251,7 @@ brew install --cask gitxhui/tap/iring
 打开 iRing 后，在「系统设置 → 隐私与安全性 → 辅助功能」中启用 iRing。
 
 > [!NOTE]
-> Beta 采用临时签名，暂未经过 Apple 公证。如果 macOS 阻止首次打开，先对照[发布页](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.2)的 SHA-256 校验值。确认下载无误后，在终端执行以下命令，再重新打开 iRing。
+> Beta 采用临时签名，暂未经过 Apple 公证。如果 macOS 阻止首次打开，先对照[发布页](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.3)的 SHA-256 校验值。确认下载无误后，在终端执行以下命令，再重新打开 iRing。
 >
 > ```bash
 > xattr -cr /Applications/iRing.app
@@ -305,7 +306,7 @@ brew install --cask gitxhui/tap/iring
 需要 macOS 15.0 或更新版本和 Swift 6.2 或更新版本。在仓库根目录运行以下命令。
 
 ```bash
-swift run AIStageSelfTest
+swift run iRingSelfTest
 ./Scripts/build_app.sh
 ./Scripts/release.sh
 ```
@@ -317,5 +318,5 @@ swift run AIStageSelfTest
 <p align="center"><img src="docs/media/divider.svg" width="820" alt="" /></p>
 
 <p align="center">
-  <sub><a href="CHANGELOG.md">更新记录</a> · <a href="LICENSE">MIT 协议</a> · <a href="https://github.com/GitxHui/iRing/issues">反馈问题</a></sub>
+  <sub><a href="docs/PRODUCT_OVERVIEW.md">产品全景梳理与定位手册</a> · <a href="CHANGELOG.md">更新记录</a> · <a href="LICENSE">MIT 协议</a> · <a href="https://github.com/GitxHui/iRing/issues">反馈问题</a></sub>
 </p>

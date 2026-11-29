@@ -99,14 +99,94 @@ public enum RadialAppOrderMode: String, Codable, CaseIterable, Identifiable, Sen
 
     public var label: String {
         switch self {
-        case .addedOrder: return L10n.t("按添加顺序", "Added Order")
-        case .frequentFirst: return L10n.t("按使用频次", "Most Used")
+        case .addedOrder: return L10n.t("固定顺序", "Fixed Order")
+        case .frequentFirst: return L10n.t("最近常用", "Most Used")
         }
     }
 
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
         self = (raw == "frequent_first") ? .frequentFirst : .addedOrder
+    }
+}
+
+/// Controls what apps appear on the Dynamic Island.
+public enum AppListSourceMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case pinnedOnly = "pinned_only"
+    case pinnedAndRunning = "pinned_and_running"
+    case runningOnly = "running_only"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .pinnedOnly: return L10n.t("仅常驻", "Pinned Only")
+        case .pinnedAndRunning: return L10n.t("常驻 + 临时运行", "Pinned + Live")
+        case .runningOnly: return L10n.t("仅运行中", "Running Only")
+        }
+    }
+
+    public var detail: String {
+        switch self {
+        case .pinnedOnly:
+            return L10n.t("仅显示固定到灵动岛的常驻应用，顺序绝对稳定。", "Shows only apps pinned to the Dynamic Island in fixed order.")
+        case .pinnedAndRunning:
+            return L10n.t("左侧按固定顺序显示常驻应用，右侧分隔线后自动显示临时运行的应用。", "Keeps Island-pinned apps in fixed order on the left, with temporary running apps after a single divider.")
+        case .runningOnly:
+            return L10n.t("仅显示当前正在运行的应用，打开即出现、退出即消失。", "Shows only currently running apps; they appear on launch and vanish on quit.")
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = AppListSourceMode(rawValue: raw) ?? .pinnedAndRunning
+    }
+}
+
+/// Controls which tier of apps appears in the Loop Radial Ring.
+public enum RadialAppContentMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case pinnedAll = "pinned_all"
+    case pinnedRunning = "pinned_running"
+    case runningAll = "running_all"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .pinnedAll: return L10n.t("极高频固定", "Pinned Favorites")
+        case .pinnedRunning: return L10n.t("仅已启动高频", "Running Favorites")
+        case .runningAll: return L10n.t("所有运行中", "All Running")
+        }
+    }
+
+    public var detail: String {
+        switch self {
+        case .pinnedAll:
+            return L10n.t("只显示圆环极高频清单，扇区方向永不漂移，未启动也可一划即启。", "Shows your curated Ring favorites in locked directions; unlaunched apps open on flick.")
+        case .pinnedRunning:
+            return L10n.t("只显示圆环极高频清单中正在运行的应用（全部未启动时自动回退显示全部）。", "Shows only running Ring favorites (falls back to all favorites if none are running).")
+        case .runningAll:
+            return L10n.t("空间版 ⌘+Tab：自动显示当前所有运行中的应用，按最近使用顺时针排布。", "Spatial ⌘+Tab: mirrors all currently running apps clockwise by most recently used.")
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = RadialAppContentMode(rawValue: raw) ?? .pinnedAll
+    }
+}
+
+public enum AppManagerTab: String, CaseIterable, Identifiable, Sendable {
+    case island
+    case ring
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .island: return L10n.t("灵动岛（Dock 常驻）", "Dynamic Island")
+        case .ring: return L10n.t("快捷圆环（极高频）", "Loop Ring")
+        }
     }
 }
 
@@ -504,6 +584,7 @@ public enum StageLayoutMode: String, Codable, CaseIterable, Identifiable, Sendab
 }
 
 public enum ToggleHotkeyPreset: String, Codable, CaseIterable, Identifiable, Sendable {
+    case disabled = "disabled"
     case optionSpace = "option_space"
     case optionA = "option_a"
     case controlOptionSpace = "control_option_space"
@@ -512,18 +593,25 @@ public enum ToggleHotkeyPreset: String, Codable, CaseIterable, Identifiable, Sen
 
     public var label: String {
         switch self {
+        case .disabled: return L10n.t("无", "None")
         case .optionSpace: return "⌥ Space"
         case .optionA: return "⌥ A"
         case .controlOptionSpace: return "⌃⌥ Space"
         }
     }
 
-    public var keyCombo: CustomKeyCombo {
+    public var keyCombo: CustomKeyCombo? {
         switch self {
+        case .disabled: return nil
         case .optionSpace: return .optionSpace
         case .optionA: return .optionA
         case .controlOptionSpace: return .controlOptionSpace
         }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = ToggleHotkeyPreset(rawValue: raw) ?? .disabled
     }
 }
 
@@ -678,6 +766,7 @@ public enum LoopRadialStyle: String, Codable, CaseIterable, Identifiable, Sendab
 
 public enum LoopAccentTheme: String, Codable, CaseIterable, Identifiable, Sendable {
     case ocean = "ocean"
+    case adaptiveApp = "adaptive_app"
     case system = "system"
     case appleGlass = "apple_glass"
     case emerald = "emerald"
@@ -691,6 +780,7 @@ public enum LoopAccentTheme: String, Codable, CaseIterable, Identifiable, Sendab
     public var label: String {
         switch self {
         case .ocean: return L10n.t("海洋蓝", "Ocean Blue")
+        case .adaptiveApp: return L10n.t("颜色自适应（跟随应用）", "Adaptive (Follow App)")
         case .system: return L10n.t("跟随系统", "System Accent")
         case .appleGlass: return L10n.t("液态玻璃", "Liquid Glass")
         case .emerald: return L10n.t("翡翠青", "Emerald")
@@ -699,6 +789,11 @@ public enum LoopAccentTheme: String, Codable, CaseIterable, Identifiable, Sendab
         case .monochrome: return L10n.t("极简黑白", "Monochrome")
         case .custom: return L10n.t("自定义调色盘", "Custom Color")
         }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = LoopAccentTheme(rawValue: raw) ?? .ocean
     }
 }
 
@@ -722,7 +817,7 @@ public enum SplitMouseTriggerMode: String, Codable, CaseIterable, Identifiable, 
         case .optionScroll: return L10n.t("⌥ + 滚轮（已停用）", "⌥ + Scroll (Retired)")
         case .optionRight: return L10n.t("⌥ + 鼠标右键", "⌥ + Right-Click")
         case .customMouse: return L10n.t("自定义鼠标按键", "Custom Mouse Button")
-        case .disabled: return L10n.t("关闭", "Off")
+        case .disabled: return L10n.t("无", "None")
         }
     }
 
@@ -731,7 +826,7 @@ public enum SplitMouseTriggerMode: String, Codable, CaseIterable, Identifiable, 
         if raw == "option_scroll" {
             self = .disabled
         } else {
-            self = SplitMouseTriggerMode(rawValue: raw) ?? .optionMiddle
+            self = SplitMouseTriggerMode(rawValue: raw) ?? .disabled
         }
     }
 }
@@ -932,24 +1027,47 @@ public enum ScrollWheelBehavior: String, Codable, CaseIterable, Identifiable, Se
     }
 }
 
-/// How the Loop radial ring appears, modeled on macOS window effects.
+/// How the Loop radial ring appears and dismisses.
 public enum AppearAnimationStyle: String, Codable, CaseIterable, Identifiable, Sendable {
-    /// Rolls in with 3D perspective, like a window curling into place (default).
+    /// 720° double-spin horizontal coin flip with mid-air toss arch and landing shimmer (default).
     case roll = "roll"
-    /// Quick fade with minimal geometric motion.
+    /// 720° vertical mirror-plane double flip with top-down drop-in and polar glint splash.
+    case mirrorFlip = "mirror_flip"
+    /// Instant appear/dismiss with zero animation ("None").
     case flash = "flash"
+    /// Sweeps open 0° -> 360° clockwise from 12 o'clock like an unfolding folding fan.
+    case fanUnfold = "fan_unfold"
+    /// Camera-iris blade rotation spiralling icons outward into orbit.
+    case irisAperture = "iris_aperture"
 
     public var id: String { rawValue }
 
     public var label: String {
         switch self {
-        case .roll: return L10n.t("卷动", "Roll")
-        case .flash: return L10n.t("闪现", "Flash")
+        case .roll: return L10n.t("硬币翻转", "Coin Flip")
+        case .mirrorFlip: return L10n.t("镜面翻转", "Mirror Flip")
+        case .flash: return L10n.t("无", "None")
+        case .fanUnfold: return L10n.t("折扇画圆", "Fan Unfold")
+        case .irisAperture: return L10n.t("机械光圈", "Iris Aperture")
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .roll: return "rotate.3d"
+        case .mirrorFlip: return "trapezoid.and.line.horizontal"
+        case .flash: return "slash.circle"
+        case .fanUnfold: return "fan.fill"
+        case .irisAperture: return "camera.aperture"
         }
     }
 
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
+        if raw == "none" {
+            self = .flash
+            return
+        }
         self = AppearAnimationStyle(rawValue: raw) ?? .roll
     }
 }
@@ -1053,44 +1171,10 @@ public enum LoopParticleStyle: String, Codable, CaseIterable, Identifiable, Send
     }
 }
 
-/// GPU-accelerated window pop-out animation style rendered via cached ScreenCaptureKit snapshots.
-public enum WindowPopAnimationStyle: String, Codable, CaseIterable, Identifiable, Sendable {
-    case off = "off"
-    case genie = "genie"
-
-    public var id: String { rawValue }
-
-    public var label: String {
-        switch self {
-        case .off: return L10n.t("关闭", "Off")
-        case .genie: return L10n.t("神奇缩放", "Genie")
-        }
-    }
-
-    public var duration: Double {
-        switch self {
-        case .off: return 0.0
-        case .genie: return 0.42
-        }
-    }
-
-    public func effectiveDuration(speed: AnimationSpeedPreset) -> Double {
-        guard self != .off else { return 0.0 }
-        switch speed {
-        case .instant: return 0.0
-        case .fast: return duration * 0.92
-        case .smooth: return duration * 1.12
-        case .relaxed: return duration * 1.38
-        }
-    }
-
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        self = (raw == "off") ? .off : .genie
-    }
-}
-
 public struct StageSettings: Codable, Equatable, Sendable {
+    public static let currentSettingsVersion: Int = 4
+
+    public var settingsVersion: Int = StageSettings.currentSettingsVersion
     public var dockShape: DockShapeMode = .dynamicIsland
     public var dockPosition: DockEdgePosition = .bottom
     public var dockWidth: Double = 64
@@ -1142,7 +1226,6 @@ public struct StageSettings: Codable, Equatable, Sendable {
     public var islandAnimationSpeed: AnimationSpeedPreset = .fast
     public var ringAnimationSpeed: AnimationSpeedPreset = .fast
     public var appearAnimationStyle: AppearAnimationStyle = .roll
-    public var windowPopAnimationStyle: WindowPopAnimationStyle = .off
     public var smoothWindowTransitions: Bool = true
     public var includePadding: Bool = true
     public var showRadialPreview: Bool = true
@@ -1153,20 +1236,23 @@ public struct StageSettings: Codable, Equatable, Sendable {
     public var pullCrossScreenAppsToIsland: Bool = false
     public var multiScreenAppPolicy: MultiScreenAppPolicy = .keepOriginalScreen
 
-    public var toggleHotkey: ToggleHotkeyPreset = .optionSpace
+    public var toggleHotkey: ToggleHotkeyPreset = .disabled
     public var customToggleShortcut: CustomKeyCombo? = nil
+    public var cursorIslandEnabled: Bool = true
+    public var cursorIslandShortcut: CustomKeyCombo? = .optionSpace
+    public var cursorIslandSoundEffects: Bool = true
     public var customMoveScreenShortcut: CustomKeyCombo? = nil
     public var radialKeyboardMode: RadialKeyboardTriggerMode = .modifierHold
     public var radialKeyboardShortcut: CustomKeyCombo = .optionQ
-    public var splitRingHotkeyEnabled: Bool = true
-    public var splitRingShortcut: CustomKeyCombo? = .optionS
+    public var splitRingHotkeyEnabled: Bool = false
+    public var splitRingShortcut: CustomKeyCombo? = nil
     public var radialModifierKey: RadialModifierKey = .leftOption
     public var splitKeyboardMode: RadialKeyboardTriggerMode = .disabled
     public var splitModifierKey: RadialModifierKey = .leftControl
     public var splitModifierDoubleTap: Bool = false
     public var radialCustomMouseButton: Int = 3
     public var radialCustomMouseModifiers: UInt32 = 0
-    public var splitMouseTrigger: SplitMouseTriggerMode = .optionMiddle
+    public var splitMouseTrigger: SplitMouseTriggerMode = .disabled
     public var splitCustomMouseButton: Int = 2
     public var splitCustomMouseModifiers: UInt32 = CustomKeyCombo.modOption
     public var ringResizeModifier: RingResizeModifier = .command
@@ -1178,9 +1264,11 @@ public struct StageSettings: Codable, Equatable, Sendable {
     public var scrollWheelSwitchesApp: Bool = false
     public var scrollWheelBehavior: ScrollWheelBehavior = .browse
 
-    public var sortRunningAppsFirst: Bool = true
     public var radialAppOrderMode: RadialAppOrderMode = .addedOrder
-    public var showInactiveAppsInRing: Bool = true
+    public var islandAppSource: AppListSourceMode = .pinnedAndRunning
+    public var radialAppContent: RadialAppContentMode = .pinnedAll
+    public var radialMaxAppCount: Int = 10
+    public var ignoredRunningBundleIDs: [String] = []
     public var indicatorStyle: IndicatorStyle = .dot
     public var indicatorColor: IndicatorColorPreset = .classic
     public var indicatorSize: Double = 4.5
@@ -1199,8 +1287,12 @@ public struct StageSettings: Codable, Equatable, Sendable {
         radialParticleStyle
     }
 
-    public var effectiveToggleShortcut: CustomKeyCombo {
+    public var effectiveToggleShortcut: CustomKeyCombo? {
         customToggleShortcut ?? toggleHotkey.keyCombo
+    }
+
+    public var effectiveCursorIslandShortcut: CustomKeyCombo? {
+        cursorIslandEnabled ? (cursorIslandShortcut ?? .optionSpace) : nil
     }
 
     public var effectiveMoveScreenShortcut: CustomKeyCombo {
@@ -1312,24 +1404,192 @@ public struct StageSettings: Codable, Equatable, Sendable {
         return CustomKeyCombo.modifiersDisplayString(mods)
     }
 
-    public static func orderedCollapsedIslandApps(
-        apps: [StageAppItem],
-        activeBundleID: String?,
+    private static func sortedFrequentFirst(
+        _ indexedPool: [(offset: Int, element: StageAppItem)],
         runningBundleIDs: Set<String>,
-        sortRunningFirst: Bool
-    ) -> (active: StageAppItem?, runningOthers: [StageAppItem], allSlots: [StageAppItem]) {
-        let firstDisplayed = sortRunningFirst
-            ? (apps.first(where: { runningBundleIDs.contains($0.bundleIdentifier) }) ?? apps.first)
-            : apps.first
-        let active = apps.first(where: { $0.bundleIdentifier == activeBundleID }) ?? firstDisplayed
-        let runningOthers = apps.filter {
-            $0.bundleIdentifier != active?.bundleIdentifier && runningBundleIDs.contains($0.bundleIdentifier)
+        usageCounts: [String: Int],
+        lastUsedTimestamps: [String: Double]
+    ) -> [StageAppItem] {
+        indexedPool.sorted { lhs, rhs in
+            let lid = lhs.element.bundleIdentifier
+            let rid = rhs.element.bundleIdentifier
+            let lCount = usageCounts[lid] ?? 0
+            let rCount = usageCounts[rid] ?? 0
+            if lCount != rCount { return lCount > rCount }
+
+            let lTime = lastUsedTimestamps[lid] ?? 0
+            let rTime = lastUsedTimestamps[rid] ?? 0
+            if lTime != rTime { return lTime > rTime }
+
+            let lRun = runningBundleIDs.contains(lid)
+            let rRun = runningBundleIDs.contains(rid)
+            if lRun != rRun { return lRun }
+
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+
+    public static func movedArray<T>(_ array: [T], fromOffsets source: IndexSet, toOffset destination: Int) -> [T] {
+        let validSource = IndexSet(source.filter { $0 >= 0 && $0 < array.count })
+        guard !validSource.isEmpty else { return array }
+        let clampedDest = min(array.count, max(0, destination))
+        let moving = validSource.map { array[$0] }
+        let precedingCount = validSource.count(where: { $0 < clampedDest })
+        var remaining: [T] = []
+        remaining.reserveCapacity(array.count - moving.count)
+        for (idx, item) in array.enumerated() where !validSource.contains(idx) {
+            remaining.append(item)
         }
-        let inactiveOthers = apps.filter {
-            $0.bundleIdentifier != active?.bundleIdentifier && !runningBundleIDs.contains($0.bundleIdentifier)
+        let insertAt = min(remaining.count, max(0, clampedDest - precedingCount))
+        remaining.insert(contentsOf: moving, at: insertAt)
+        return remaining
+    }
+
+    /// Resolves Ring-pinned apps ordered by the independent `ringAppOrder` list,
+    /// appending any newly pinned Ring apps not yet recorded in `ringAppOrder`.
+    public static func resolvedRingPinnedApps(
+        pinnedApps: [StageAppItem],
+        ringAppOrder: [String]
+    ) -> [StageAppItem] {
+        let ringPinned = pinnedApps.filter(\.pinInRing)
+        var byID: [String: StageAppItem] = [:]
+        for item in ringPinned {
+            byID[item.bundleIdentifier] = item
         }
-        let allSlots = (active.map { [$0] } ?? []) + runningOthers + inactiveOthers
-        return (active, runningOthers, allSlots)
+        var result: [StageAppItem] = []
+        var seen: Set<String> = []
+        for bid in ringAppOrder {
+            if let item = byID[bid], !seen.contains(bid) {
+                result.append(item)
+                seen.insert(bid)
+            }
+        }
+        for item in ringPinned where !seen.contains(item.bundleIdentifier) {
+            result.append(item)
+            seen.insert(item.bundleIdentifier)
+        }
+        return result
+    }
+
+    /// Formats the 12-o'clock-based clockwise direction label (e.g. "12:00", "1:30", "3:00")
+    /// matching DisplayGeometry's radial sector layout.
+    public static func clockPositionLabel(index: Int, total: Int) -> String {
+        let safeTotal = max(1, total)
+        let normIndex = ((index % safeTotal) + safeTotal) % safeTotal
+        let rawMinutes = (Double(normIndex) / Double(safeTotal)) * 720.0
+        let snapped = (Int((rawMinutes / 15.0).rounded()) * 15) % 720
+        let hour = snapped / 60 == 0 ? 12 : snapped / 60
+        let minute = snapped % 60
+        return String(format: "%d:%02d", hour, minute)
+    }
+
+    /// Composes the Dynamic Island sections from pinned Island apps (`pinInIsland`) and live transient running apps.
+    /// Pinned Island apps preserve their exact fixed user order and never jump when apps launch or quit.
+    public static func composeIslandApps(
+        pinnedApps: [StageAppItem],
+        runningRegularApps: [StageAppItem],
+        runningBundleIDs: Set<String>,
+        ignoredRunningBundleIDs: Set<String>,
+        sourceMode: AppListSourceMode
+    ) -> (
+        pinned: [StageAppItem],
+        transientRunning: [StageAppItem],
+        all: [StageAppItem]
+    ) {
+        let islandPinned = pinnedApps.filter(\.pinInIsland)
+        let islandPinnedIDs = Set(islandPinned.map(\.bundleIdentifier))
+        let transient = runningRegularApps.filter {
+            !islandPinnedIDs.contains($0.bundleIdentifier) && !ignoredRunningBundleIDs.contains($0.bundleIdentifier)
+        }
+
+        switch sourceMode {
+        case .pinnedOnly:
+            return (islandPinned, [], islandPinned)
+        case .pinnedAndRunning:
+            return (islandPinned, transient, islandPinned + transient)
+        case .runningOnly:
+            let runningPinned = islandPinned.filter { runningBundleIDs.contains($0.bundleIdentifier) }
+            let combined = runningPinned + transient
+            if combined.isEmpty {
+                return (islandPinned, [], islandPinned)
+            }
+            return (runningPinned, transient, combined)
+        }
+    }
+
+    /// Composes Loop Radial Ring items using the independent Ring membership (`pinInRing`) and `ringAppOrder`,
+    /// or spatial ⌘+Tab MRU running apps when `.runningAll` is selected.
+    public static func composeRadialApps(
+        pinnedApps: [StageAppItem],
+        ringAppOrder: [String],
+        runningRegularApps: [StageAppItem],
+        runningBundleIDs: Set<String>,
+        ignoredRunningBundleIDs: Set<String>,
+        contentMode: RadialAppContentMode,
+        orderMode: RadialAppOrderMode,
+        maxAppCount: Int,
+        usageCounts: [String: Int] = [:],
+        lastUsedTimestamps: [String: Double] = [:]
+    ) -> [StageAppItem] {
+        let ringPinned = resolvedRingPinnedApps(pinnedApps: pinnedApps, ringAppOrder: ringAppOrder)
+        let cap = min(16, max(6, maxAppCount))
+
+        switch contentMode {
+        case .pinnedAll:
+            switch orderMode {
+            case .addedOrder:
+                return ringPinned
+            case .frequentFirst:
+                return sortedFrequentFirst(
+                    Array(ringPinned.enumerated()),
+                    runningBundleIDs: runningBundleIDs,
+                    usageCounts: usageCounts,
+                    lastUsedTimestamps: lastUsedTimestamps
+                )
+            }
+
+        case .pinnedRunning:
+            let runningPool = ringPinned.filter { runningBundleIDs.contains($0.bundleIdentifier) }
+            let base = runningPool.isEmpty ? ringPinned : runningPool
+            switch orderMode {
+            case .addedOrder:
+                return base
+            case .frequentFirst:
+                return sortedFrequentFirst(
+                    Array(base.enumerated()),
+                    runningBundleIDs: runningBundleIDs,
+                    usageCounts: usageCounts,
+                    lastUsedTimestamps: lastUsedTimestamps
+                )
+            }
+
+        case .runningAll:
+            var seen: Set<String> = []
+            var pool: [StageAppItem] = []
+            for item in runningRegularApps where !ignoredRunningBundleIDs.contains(item.bundleIdentifier) {
+                if seen.insert(item.bundleIdentifier).inserted {
+                    pool.append(item)
+                }
+            }
+            for item in pinnedApps where runningBundleIDs.contains(item.bundleIdentifier) && !ignoredRunningBundleIDs.contains(item.bundleIdentifier) {
+                if seen.insert(item.bundleIdentifier).inserted {
+                    pool.append(item)
+                }
+            }
+            guard !pool.isEmpty else { return ringPinned }
+            let mruSorted = pool.enumerated().sorted { lhs, rhs in
+                let lid = lhs.element.bundleIdentifier
+                let rid = rhs.element.bundleIdentifier
+                let lTime = lastUsedTimestamps[lid] ?? 0
+                let rTime = lastUsedTimestamps[rid] ?? 0
+                if lTime != rTime { return lTime > rTime }
+                let lCount = usageCounts[lid] ?? 0
+                let rCount = usageCounts[rid] ?? 0
+                if lCount != rCount { return lCount > rCount }
+                return lhs.offset < rhs.offset
+            }.map(\.element)
+            return Array(mruSorted.prefix(cap))
+        }
     }
 
     public var isExpandedIslandVertical: Bool {
@@ -1432,7 +1692,6 @@ public struct StageSettings: Codable, Equatable, Sendable {
         radialParticleEffects = false
         magnificationScale = 1.0
         animateOpeningApps = false
-        windowPopAnimationStyle = .off
         appearAnimationStyle = .flash
         smoothWindowTransitions = false
         animationSpeed = .fast
@@ -1445,7 +1704,6 @@ public struct StageSettings: Codable, Equatable, Sendable {
         radialParticleEffects = true
         magnificationScale = 1.42
         animateOpeningApps = true
-        windowPopAnimationStyle = .off
         appearAnimationStyle = .roll
         smoothWindowTransitions = true
         animationSpeed = .fast
@@ -1462,62 +1720,51 @@ public struct StageSettings: Codable, Equatable, Sendable {
 
     public static func magnificationFactor(distance: CGFloat, iconSize: CGFloat, maxScale: CGFloat) -> CGFloat {
         guard maxScale > 1.01 else { return 1.0 }
+        let clamped = min(maxScale, max(1.0, maxScale))
         let radius = max(iconSize * 2.35, 96)
         guard distance < radius else { return 1.0 }
         let wave = 0.5 * (1.0 + cos((distance / radius) * .pi))
-        return 1.0 + (maxScale - 1.0) * wave
-    }
-
-    public static func orderedRadialApps(
-        apps: [StageAppItem],
-        runningBundleIDs: Set<String>,
-        usageCounts: [String: Int],
-        lastUsedTimestamps: [String: Double],
-        orderMode: RadialAppOrderMode,
-        sortRunningFirst: Bool,
-        showInactiveApps: Bool
-    ) -> [StageAppItem] {
-        let indexed = Array(apps.enumerated())
-        let pool: [(offset: Int, element: StageAppItem)]
-        if showInactiveApps {
-            pool = indexed
-        } else {
-            let runningPool = indexed.filter { runningBundleIDs.contains($0.element.bundleIdentifier) }
-            pool = runningPool.isEmpty ? indexed : runningPool
-        }
-
-        switch orderMode {
-        case .addedOrder:
-            guard sortRunningFirst else { return pool.map(\.element) }
-            let running = pool.filter { runningBundleIDs.contains($0.element.bundleIdentifier) }
-            let inactive = pool.filter { !runningBundleIDs.contains($0.element.bundleIdentifier) }
-            return (running + inactive).map(\.element)
-
-        case .frequentFirst:
-            return pool.sorted { lhs, rhs in
-                let lid = lhs.element.bundleIdentifier
-                let rid = rhs.element.bundleIdentifier
-                let lCount = usageCounts[lid] ?? 0
-                let rCount = usageCounts[rid] ?? 0
-                if lCount != rCount { return lCount > rCount }
-
-                let lTime = lastUsedTimestamps[lid] ?? 0
-                let rTime = lastUsedTimestamps[rid] ?? 0
-                if lTime != rTime { return lTime > rTime }
-
-                let lRun = runningBundleIDs.contains(lid)
-                let rRun = runningBundleIDs.contains(rid)
-                if lRun != rRun { return lRun }
-
-                return lhs.offset < rhs.offset
-            }.map(\.element)
-        }
+        return 1.0 + (clamped - 1.0) * wave
     }
 
     public init() {}
 
+    @discardableResult
+    public mutating func migrateIfNeeded() -> Bool {
+        guard settingsVersion < Self.currentSettingsVersion else { return false }
+        if settingsVersion < 3 {
+            // v3: standalone split triggers default to None; Option+Tab is the universal default split trigger.
+            splitKeyboardMode = .disabled
+            splitMouseTrigger = .disabled
+            splitRingHotkeyEnabled = false
+            splitRingShortcut = nil
+        }
+        if settingsVersion < 4 {
+            // v4: Option+Space becomes Cursor Island by default; Toggle Dynamic Island defaults to None unless customized.
+            if customToggleShortcut == .optionSpace {
+                customToggleShortcut = nil
+                toggleHotkey = .disabled
+            } else if customToggleShortcut == nil && toggleHotkey == .optionSpace {
+                toggleHotkey = .disabled
+            }
+            cursorIslandEnabled = true
+            if cursorIslandShortcut == nil {
+                cursorIslandShortcut = .optionSpace
+            }
+        }
+        settingsVersion = Self.currentSettingsVersion
+        return true
+    }
+
+    private enum LegacyAppLayerKeys: String, CodingKey {
+        case radialAppSource
+        case showInactiveAppsInRing
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedVersion = try c.decodeIfPresent(Int.self, forKey: .settingsVersion) ?? 2
+        self.settingsVersion = decodedVersion
         self.dockShape = try c.decodeIfPresent(DockShapeMode.self, forKey: .dockShape) ?? .dynamicIsland
         self.dockPosition = try c.decodeIfPresent(DockEdgePosition.self, forKey: .dockPosition) ?? .bottom
         self.iconSize = try c.decodeIfPresent(Double.self, forKey: .iconSize) ?? 44
@@ -1571,8 +1818,6 @@ public struct StageSettings: Codable, Equatable, Sendable {
         self.islandAnimationSpeed = try c.decodeIfPresent(AnimationSpeedPreset.self, forKey: .islandAnimationSpeed) ?? legacySpeed
         self.ringAnimationSpeed = try c.decodeIfPresent(AnimationSpeedPreset.self, forKey: .ringAnimationSpeed) ?? legacySpeed
         self.appearAnimationStyle = try c.decodeIfPresent(AppearAnimationStyle.self, forKey: .appearAnimationStyle) ?? .roll
-        _ = try c.decodeIfPresent(WindowPopAnimationStyle.self, forKey: .windowPopAnimationStyle)
-        self.windowPopAnimationStyle = .off
         self.smoothWindowTransitions = try c.decodeIfPresent(Bool.self, forKey: .smoothWindowTransitions) ?? true
         self.includePadding = try c.decodeIfPresent(Bool.self, forKey: .includePadding) ?? true
         self.showRadialPreview = try c.decodeIfPresent(Bool.self, forKey: .showRadialPreview) ?? true
@@ -1585,20 +1830,24 @@ public struct StageSettings: Codable, Equatable, Sendable {
             ?? (decodedLegacyPolicy != .keepOriginalScreen)
         self.pullCrossScreenAppsToIsland = try c.decodeIfPresent(Bool.self, forKey: .pullCrossScreenAppsToIsland)
             ?? (decodedLegacyPolicy == .followDockScreen)
-        self.toggleHotkey = try c.decodeIfPresent(ToggleHotkeyPreset.self, forKey: .toggleHotkey) ?? .optionSpace
+        self.toggleHotkey = try c.decodeIfPresent(ToggleHotkeyPreset.self, forKey: .toggleHotkey)
+            ?? (decodedVersion >= 4 ? .disabled : .optionSpace)
         self.customToggleShortcut = try c.decodeIfPresent(CustomKeyCombo.self, forKey: .customToggleShortcut)
+        self.cursorIslandEnabled = try c.decodeIfPresent(Bool.self, forKey: .cursorIslandEnabled) ?? true
+        self.cursorIslandShortcut = try c.decodeIfPresent(CustomKeyCombo.self, forKey: .cursorIslandShortcut) ?? .optionSpace
+        self.cursorIslandSoundEffects = try c.decodeIfPresent(Bool.self, forKey: .cursorIslandSoundEffects) ?? true
         self.customMoveScreenShortcut = try c.decodeIfPresent(CustomKeyCombo.self, forKey: .customMoveScreenShortcut)
         self.radialKeyboardMode = try c.decodeIfPresent(RadialKeyboardTriggerMode.self, forKey: .radialKeyboardMode) ?? .modifierHold
         self.radialKeyboardShortcut = try c.decodeIfPresent(CustomKeyCombo.self, forKey: .radialKeyboardShortcut) ?? .optionQ
-        self.splitRingHotkeyEnabled = try c.decodeIfPresent(Bool.self, forKey: .splitRingHotkeyEnabled) ?? true
-        self.splitRingShortcut = try c.decodeIfPresent(CustomKeyCombo.self, forKey: .splitRingShortcut) ?? .optionS
+        self.splitRingHotkeyEnabled = try c.decodeIfPresent(Bool.self, forKey: .splitRingHotkeyEnabled) ?? false
+        self.splitRingShortcut = try c.decodeIfPresent(CustomKeyCombo.self, forKey: .splitRingShortcut)
         self.radialModifierKey = try c.decodeIfPresent(RadialModifierKey.self, forKey: .radialModifierKey) ?? .leftOption
         self.splitKeyboardMode = try c.decodeIfPresent(RadialKeyboardTriggerMode.self, forKey: .splitKeyboardMode) ?? .disabled
         self.splitModifierKey = try c.decodeIfPresent(RadialModifierKey.self, forKey: .splitModifierKey) ?? .leftControl
         self.splitModifierDoubleTap = try c.decodeIfPresent(Bool.self, forKey: .splitModifierDoubleTap) ?? false
         self.radialCustomMouseButton = try c.decodeIfPresent(Int.self, forKey: .radialCustomMouseButton) ?? 3
         self.radialCustomMouseModifiers = try c.decodeIfPresent(UInt32.self, forKey: .radialCustomMouseModifiers) ?? 0
-        self.splitMouseTrigger = try c.decodeIfPresent(SplitMouseTriggerMode.self, forKey: .splitMouseTrigger) ?? .optionMiddle
+        self.splitMouseTrigger = try c.decodeIfPresent(SplitMouseTriggerMode.self, forKey: .splitMouseTrigger) ?? .disabled
         self.splitCustomMouseButton = try c.decodeIfPresent(Int.self, forKey: .splitCustomMouseButton) ?? 2
         self.splitCustomMouseModifiers = try c.decodeIfPresent(UInt32.self, forKey: .splitCustomMouseModifiers) ?? CustomKeyCombo.modOption
         let decodedResizeMod = try c.decodeIfPresent(RingResizeModifier.self, forKey: .ringResizeModifier) ?? .command
@@ -1613,9 +1862,25 @@ public struct StageSettings: Codable, Equatable, Sendable {
         // New key; older configs start on .browse (the old always-switch flag caused accidental
         // switches while scrolling to the end of the tray).
         self.scrollWheelBehavior = try c.decodeIfPresent(ScrollWheelBehavior.self, forKey: .scrollWheelBehavior) ?? .browse
-        self.sortRunningAppsFirst = try c.decodeIfPresent(Bool.self, forKey: .sortRunningAppsFirst) ?? true
         self.radialAppOrderMode = try c.decodeIfPresent(RadialAppOrderMode.self, forKey: .radialAppOrderMode) ?? .addedOrder
-        self.showInactiveAppsInRing = try c.decodeIfPresent(Bool.self, forKey: .showInactiveAppsInRing) ?? true
+        self.islandAppSource = try c.decodeIfPresent(AppListSourceMode.self, forKey: .islandAppSource) ?? .pinnedAndRunning
+        if let content = try c.decodeIfPresent(RadialAppContentMode.self, forKey: .radialAppContent) {
+            self.radialAppContent = content
+        } else {
+            let legacy = try decoder.container(keyedBy: LegacyAppLayerKeys.self)
+            let legacySource = try legacy.decodeIfPresent(String.self, forKey: .radialAppSource)
+            let legacyShowInactive = try legacy.decodeIfPresent(Bool.self, forKey: .showInactiveAppsInRing)
+            if legacySource == "running_only" {
+                self.radialAppContent = .runningAll
+            } else if legacyShowInactive == false {
+                self.radialAppContent = .pinnedRunning
+            } else {
+                self.radialAppContent = .pinnedAll
+            }
+        }
+        let decodedMaxRing = try c.decodeIfPresent(Int.self, forKey: .radialMaxAppCount) ?? 10
+        self.radialMaxAppCount = min(16, max(6, decodedMaxRing))
+        self.ignoredRunningBundleIDs = try c.decodeIfPresent([String].self, forKey: .ignoredRunningBundleIDs) ?? []
         self.indicatorStyle = try c.decodeIfPresent(IndicatorStyle.self, forKey: .indicatorStyle) ?? .dot
         self.indicatorColor = try c.decodeIfPresent(IndicatorColorPreset.self, forKey: .indicatorColor) ?? .classic
         self.indicatorSize = try c.decodeIfPresent(Double.self, forKey: .indicatorSize) ?? 4.5
@@ -1626,6 +1891,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
 
 public struct PersistedStageConfig: Codable, Equatable, Sendable {
     public var apps: [StageAppItem]
+    public var ringAppOrder: [String]
     public var pinnedScreenID: String?
     public var customDockOriginQuartz: CodablePoint?
     public var lastActiveBundleID: String?
@@ -1635,6 +1901,7 @@ public struct PersistedStageConfig: Codable, Equatable, Sendable {
 
     public init(
         apps: [StageAppItem] = [],
+        ringAppOrder: [String] = [],
         pinnedScreenID: String? = nil,
         customDockOriginQuartz: CodablePoint? = nil,
         lastActiveBundleID: String? = nil,
@@ -1643,6 +1910,7 @@ public struct PersistedStageConfig: Codable, Equatable, Sendable {
         appLastUsedTimestamps: [String: Double] = [:]
     ) {
         self.apps = apps
+        self.ringAppOrder = ringAppOrder
         self.pinnedScreenID = pinnedScreenID
         self.customDockOriginQuartz = customDockOriginQuartz
         self.lastActiveBundleID = lastActiveBundleID
@@ -1654,6 +1922,7 @@ public struct PersistedStageConfig: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.apps = try c.decodeIfPresent([StageAppItem].self, forKey: .apps) ?? []
+        self.ringAppOrder = try c.decodeIfPresent([String].self, forKey: .ringAppOrder) ?? []
         self.pinnedScreenID = try c.decodeIfPresent(String.self, forKey: .pinnedScreenID)
         self.customDockOriginQuartz = try c.decodeIfPresent(CodablePoint.self, forKey: .customDockOriginQuartz)
         self.lastActiveBundleID = try c.decodeIfPresent(String.self, forKey: .lastActiveBundleID)

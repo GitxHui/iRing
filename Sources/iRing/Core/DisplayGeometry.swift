@@ -915,4 +915,104 @@ public enum DisplayGeometry {
         }
         return true
     }
+
+    // MARK: - Dynamic Island Drag-to-Split & Unpin Drop Zone Geometry
+
+    /// Maps a desktop drag pointer (Quartz coords) on `screen` to one of 9 split/tile targets
+    /// (4 corners -> quarters, left/right strips -> halves, top/bottom middle -> halves, center -> maximize).
+    public static func islandDragSplitTarget(atQuartzPoint point: CGPoint, on screen: ScreenInfo) -> RadialLayoutTarget {
+        let vis = screen.visibleFrameQuartz
+        guard vis.width > 1, vis.height > 1 else { return .maximize }
+        let nx = min(1.0, max(0.0, (point.x - vis.minX) / vis.width))
+        let ny = min(1.0, max(0.0, (point.y - vis.minY) / vis.height))
+
+        let inLeftEdge = nx < 0.22
+        let inRightEdge = nx > 0.78
+        let inTopEdge = ny < 0.28
+        let inBottomEdge = ny > 0.72
+
+        if inLeftEdge && inTopEdge { return .topLeftQuarter }
+        if inRightEdge && inTopEdge { return .topRightQuarter }
+        if inLeftEdge && inBottomEdge { return .bottomLeftQuarter }
+        if inRightEdge && inBottomEdge { return .bottomRightQuarter }
+
+        if nx < 0.34 { return .leftHalf }
+        if nx > 0.66 { return .rightHalf }
+
+        if ny < 0.24 { return .topHalf }
+        if ny > 0.76 { return .bottomHalf }
+
+        return .maximize
+    }
+
+    /// Computes the floating Plan A Unpin Drop Zone frame (AppKit coords) anchored along the island's free edge.
+    public static func islandUnpinZoneRectAppKit(
+        forIslandFrameAppKit islandFrame: CGRect,
+        edge: DockEdgePosition,
+        screen: ScreenInfo,
+        zoneSize: CGSize = CGSize(width: 184, height: 42),
+        gap: CGFloat = 14
+    ) -> CGRect {
+        var origin: CGPoint
+        switch edge {
+        case .top:
+            origin = CGPoint(
+                x: islandFrame.midX - zoneSize.width * 0.5,
+                y: islandFrame.minY - gap - zoneSize.height
+            )
+        case .bottom:
+            origin = CGPoint(
+                x: islandFrame.midX - zoneSize.width * 0.5,
+                y: islandFrame.maxY + gap
+            )
+        case .left:
+            origin = CGPoint(
+                x: islandFrame.maxX + gap,
+                y: islandFrame.midY - zoneSize.height * 0.5
+            )
+        case .right:
+            origin = CGPoint(
+                x: islandFrame.minX - gap - zoneSize.width,
+                y: islandFrame.midY - zoneSize.height * 0.5
+            )
+        }
+
+        let safe = screen.visibleFrameAppKit.insetBy(dx: 8, dy: 8)
+        let maxX = max(safe.minX, safe.maxX - zoneSize.width)
+        let maxY = max(safe.minY, safe.maxY - zoneSize.height)
+        origin.x = min(max(origin.x, safe.minX), maxX)
+        origin.y = min(max(origin.y, safe.minY), maxY)
+        return CGRect(origin: origin, size: zoneSize).integral
+    }
+
+    /// Computes the non-activating floating panel frame, inner capsule frame, and normalized cursor anchor X ratio
+    /// for Cursor Island summoned around `anchorAppKit` on `screen`.
+    public static func cursorIslandFrameAppKit(
+        anchorAppKit: CGPoint,
+        islandSize: CGSize,
+        topHeadroom: CGFloat,
+        screen: ScreenInfo,
+        margin: CGFloat = 12
+    ) -> (panel: CGRect, capsule: CGRect, anchorRatioX: CGFloat) {
+        let vis = screen.visibleFrameAppKit
+        let maxAvailW = max(120, vis.width - margin * 2)
+        let maxAvailH = max(44, vis.height - margin * 2 - topHeadroom)
+        let clampedW = min(max(120, islandSize.width), maxAvailW)
+        let clampedH = min(max(44, islandSize.height), maxAvailH)
+
+        let minX = vis.minX + margin
+        let maxX = max(minX, vis.maxX - margin - clampedW)
+        let minY = vis.minY + margin
+        let maxY = max(minY, vis.maxY - margin - clampedH - topHeadroom)
+
+        let rawX = anchorAppKit.x - clampedW * 0.5
+        let rawY = anchorAppKit.y - clampedH * 0.5
+        let capsuleX = min(max(rawX, minX), maxX)
+        let capsuleY = min(max(rawY, minY), maxY)
+
+        let capsule = CGRect(x: capsuleX, y: capsuleY, width: clampedW, height: clampedH).integral
+        let panel = CGRect(x: capsule.minX, y: capsule.minY, width: capsule.width, height: capsule.height + topHeadroom).integral
+        let anchorRatioX = min(0.92, max(0.08, (anchorAppKit.x - capsule.minX) / max(1, capsule.width)))
+        return (panel: panel, capsule: capsule, anchorRatioX: anchorRatioX)
+    }
 }

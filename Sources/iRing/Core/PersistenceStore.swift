@@ -10,7 +10,7 @@ public final class PersistenceStore {
         } else {
             let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
                 ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-            baseDir = appSupport.appendingPathComponent("AIStage", isDirectory: true)
+            baseDir = appSupport.appendingPathComponent("iRing", isDirectory: true)
         }
         self.configURL = baseDir.appendingPathComponent("config.json")
     }
@@ -22,7 +22,7 @@ public final class PersistenceStore {
             let decoder = JSONDecoder()
             return try decoder.decode(PersistedStageConfig.self, from: data)
         } catch {
-            NSLog("[AIStage] Failed to load config: \(error.localizedDescription)")
+            NSLog("[iRing] Failed to load config: \(error.localizedDescription)")
             return nil
         }
     }
@@ -36,7 +36,7 @@ public final class PersistenceStore {
             let data = try encoder.encode(config)
             try data.write(to: configURL, options: [.atomic])
         } catch {
-            NSLog("[AIStage] Failed to save config: \(error.localizedDescription)")
+            NSLog("[iRing] Failed to save config: \(error.localizedDescription)")
         }
     }
 }

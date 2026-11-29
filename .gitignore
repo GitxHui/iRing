@@ -9,8 +9,6 @@ dist/
 *.xcuserstate
 *.xcuserdata
 
-# OS & temporary local artifacts
+# OS & local worktrees
 .DS_Store
-.original-before-ui-changes/
-CHANGES-ui.diff
-Claude outputs/
+.claude/

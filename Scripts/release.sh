@@ -47,8 +47,8 @@ DMG_PATH="$DIST_DIR/$DMG_NAME"
 ZIP_PATH="$DIST_DIR/$ZIP_NAME"
 SUMS_PATH="$DIST_DIR/SHA256SUMS.txt"
 
-echo "==> [1/4] Running AIStageSelfTest..."
-swift run AIStageSelfTest
+echo "==> [1/4] Running iRingSelfTest..."
+swift run iRingSelfTest
 
 echo "==> [2/4] Building $APP_NAME $TAG (Release, portable ad-hoc signed)..."
 SKIP_INSTALL=1 "$ROOT_DIR/Scripts/build_app.sh"

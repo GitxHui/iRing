@@ -10,6 +10,8 @@ public final class StageCoordinator: ObservableObject {
     // MARK: - Published State
 
     @Published public var apps: [StageAppItem] = []
+    @Published public var ringAppOrder: [String] = []
+    @Published public var runningRegularApps: [StageAppItem] = []
     @Published public var runtimeInfo: [String: AppRuntimeInfo] = [:]
     @Published public var appUsageCounts: [String: Int] = [:]
     @Published public var activeBundleID: String?
@@ -34,55 +36,117 @@ public final class StageCoordinator: ObservableObject {
     @Published public var screenHasNotch: Bool = false
     @Published public var screenNotchWidth: CGFloat = 0
     @Published public var screenNotchHeight: CGFloat = 32
+    @Published public var onboardingAppRingSummonCount: Int = 0
+    @Published public var onboardingSplitRingSummonCount: Int = 0
+    @Published public var onboardingCursorIslandSummonCount: Int = 0
 
-    // MARK: - Computed Display Order (Supports Running-First Sorting)
+    // MARK: - Computed Display Lists (Decoupled Island & Ring Layers)
 
-    public var runningDisplayedApps: [StageAppItem] {
-        guard settings.sortRunningAppsFirst else { return apps }
-        return apps.filter { isAppConsideredRunning($0.bundleIdentifier) }
+    public func knownApp(forBundleID bundleID: String) -> StageAppItem? {
+        if let pinned = apps.first(where: { $0.bundleIdentifier == bundleID }) {
+            return pinned
+        }
+        if let running = runningRegularApps.first(where: { $0.bundleIdentifier == bundleID }) {
+            return running
+        }
+        if let wsApp = AXWindowController.runningApp(bundleIdentifier: bundleID),
+           let url = wsApp.bundleURL {
+            return discovery.appItem(from: url)
+        }
+        return nil
     }
 
-    public var inactiveDisplayedApps: [StageAppItem] {
-        guard settings.sortRunningAppsFirst else { return [] }
-        return apps.filter { !isAppConsideredRunning($0.bundleIdentifier) }
+    public func isPinnedInIsland(_ bundleID: String) -> Bool {
+        apps.first(where: { $0.bundleIdentifier == bundleID })?.pinInIsland ?? false
+    }
+
+    public func isPinnedInRing(_ bundleID: String) -> Bool {
+        apps.first(where: { $0.bundleIdentifier == bundleID })?.pinInRing ?? false
+    }
+
+    public func isTransientApp(_ bundleID: String) -> Bool {
+        !isPinnedInIsland(bundleID)
+    }
+
+    public var islandPinnedApps: [StageAppItem] {
+        apps.filter(\.pinInIsland)
+    }
+
+    public var ringPinnedApps: [StageAppItem] {
+        StageSettings.resolvedRingPinnedApps(pinnedApps: apps, ringAppOrder: ringAppOrder)
+    }
+
+    private func syncRingAppOrder() {
+        ringAppOrder = StageSettings.resolvedRingPinnedApps(pinnedApps: apps, ringAppOrder: ringAppOrder).map(\.bundleIdentifier)
+    }
+
+    private var islandComposedSnapshot: (
+        pinned: [StageAppItem],
+        transientRunning: [StageAppItem],
+        all: [StageAppItem]
+    ) {
+        let runningIDs = Set(
+            (apps + runningRegularApps).map(\.bundleIdentifier).filter { isAppConsideredRunning($0) }
+        )
+        return StageSettings.composeIslandApps(
+            pinnedApps: apps,
+            runningRegularApps: runningRegularApps,
+            runningBundleIDs: runningIDs,
+            ignoredRunningBundleIDs: Set(settings.ignoredRunningBundleIDs),
+            sourceMode: settings.islandAppSource
+        )
+    }
+
+    public var islandDisplayedPinnedApps: [StageAppItem] {
+        islandComposedSnapshot.pinned
+    }
+
+    public var islandTransientRunningApps: [StageAppItem] {
+        islandComposedSnapshot.transientRunning
     }
 
     public var displayedApps: [StageAppItem] {
-        guard settings.sortRunningAppsFirst else { return apps }
-        return runningDisplayedApps + inactiveDisplayedApps
+        islandComposedSnapshot.all
+    }
+
+    public var collapsedDisplayedApps: [StageAppItem] {
+        let all = displayedApps
+        let running = all.filter { isAppConsideredRunning($0.bundleIdentifier) }
+        var base = running.isEmpty ? all : running
+        if let activeID = activeBundleID,
+           !base.contains(where: { $0.bundleIdentifier == activeID }),
+           let activeItem = all.first(where: { $0.bundleIdentifier == activeID }) {
+            base.append(activeItem)
+        }
+        return base
     }
 
     public var collapsedIconApps: (active: StageAppItem?, runningOthers: [StageAppItem]) {
-        let runningIDs = Set(apps.map(\.bundleIdentifier).filter { runtimeInfo[$0]?.isRunning == true })
-        let res = StageSettings.orderedCollapsedIslandApps(
-            apps: apps,
-            activeBundleID: activeBundleID,
-            runningBundleIDs: runningIDs,
-            sortRunningFirst: settings.sortRunningAppsFirst
-        )
-        return (res.active, res.runningOthers)
+        let list = collapsedDisplayedApps
+        let active = list.first(where: { $0.bundleIdentifier == activeBundleID }) ?? list.first
+        let runningOthers = list.filter { $0.bundleIdentifier != active?.bundleIdentifier }
+        return (active, runningOthers)
     }
 
     public var numberShortcutApps: [StageAppItem] {
-        let runningIDs = Set(apps.map(\.bundleIdentifier).filter { runtimeInfo[$0]?.isRunning == true })
-        return StageSettings.orderedCollapsedIslandApps(
-            apps: apps,
-            activeBundleID: activeBundleID,
-            runningBundleIDs: runningIDs,
-            sortRunningFirst: settings.sortRunningAppsFirst
-        ).allSlots
+        displayedApps
     }
 
     public var radialDisplayedApps: [StageAppItem] {
-        let runningIDs = Set(apps.map(\.bundleIdentifier).filter { isAppConsideredRunning($0) })
-        return StageSettings.orderedRadialApps(
-            apps: apps,
+        let runningIDs = Set(
+            (apps + runningRegularApps).map(\.bundleIdentifier).filter { isAppConsideredRunning($0) }
+        )
+        return StageSettings.composeRadialApps(
+            pinnedApps: apps,
+            ringAppOrder: ringAppOrder,
+            runningRegularApps: runningRegularApps,
             runningBundleIDs: runningIDs,
-            usageCounts: appUsageCounts,
-            lastUsedTimestamps: appLastUsedTimestamps,
+            ignoredRunningBundleIDs: Set(settings.ignoredRunningBundleIDs),
+            contentMode: settings.radialAppContent,
             orderMode: settings.radialAppOrderMode,
-            sortRunningFirst: settings.sortRunningAppsFirst,
-            showInactiveApps: settings.showInactiveAppsInRing
+            maxAppCount: settings.radialMaxAppCount,
+            usageCounts: appUsageCounts,
+            lastUsedTimestamps: appLastUsedTimestamps
         )
     }
 
@@ -95,7 +159,9 @@ public final class StageCoordinator: ObservableObject {
     }
 
     private func recordAppUsage(bundleID: String) {
-        guard apps.contains(where: { $0.bundleIdentifier == bundleID }) else { return }
+        guard bundleID != Bundle.main.bundleIdentifier,
+              bundleID != "com.iring.mac",
+              !Self.excludedBundleIDs.contains(bundleID) else { return }
         let nowUptime = ProcessInfo.processInfo.systemUptime
         if lastUsageRecordedBundleID == bundleID && nowUptime - lastUsageRecordedUptime < 2.0 {
             return
@@ -115,6 +181,8 @@ public final class StageCoordinator: ObservableObject {
         case hidden
     }
 
+    @Published public var isCursorIslandVisible: Bool = false
+
     public var onDockFrameShouldUpdate: ((CGRect, Bool) -> Void)?
     public var onDockVisibilityShouldChange: ((Bool) -> Void)?
     public var onDockZOrderShouldUpdate: ((DockZOrderMode) -> Void)?
@@ -124,17 +192,20 @@ public final class StageCoordinator: ObservableObject {
     public var onLanguageDidChange: (() -> Void)?
     public var onRadialKeyboardTriggerPressed: (() -> Void)?
     public var onRadialKeyboardTriggerReleased: (() -> Void)?
+    public var onRadialCancelPendingSession: (() -> Void)?
     public var onSplitRingHotkeyPressed: (() -> Void)?
     public var onSplitRingHotkeyReleased: (() -> Void)?
+    public var onCursorIslandSummonRequested: ((NSEvent.ModifierFlags?) -> Void)?
+    public var onCursorIslandDismissRequested: (() -> Void)?
+    public var onCursorIslandKeyEvent: ((Int, NSEvent.ModifierFlags) -> Bool)?
     public var onOpenSettingsRequested: (() -> Void)?
-    public var onOpenAddAppRequested: (() -> Void)?
+    public var onOpenAddAppRequested: ((AppManagerTab) -> Void)?
+    public var onReplayOnboardingRequested: (() -> Void)?
     public var onAccessibilityTrustChanged: ((Bool) -> Void)?
-    public var onPlayWindowPopTransition: ((WindowPopAnimationStyle, StageAppItem, CGImage?, CGRect, CGRect, Double, @escaping () -> Void) -> Void)?
 
     // MARK: - Services
 
     public let discovery = AppDiscoveryService()
-    public let snapshotCache = WindowSnapshotCache()
     private let frameAnimator = WindowFrameAnimator()
     private let persistence: PersistenceStore
     private let hotkeyManager = GlobalHotkeyManager()
@@ -148,7 +219,7 @@ public final class StageCoordinator: ObservableObject {
     private var pendingHideWork: DispatchWorkItem?
     private var switchInFlightUntil: TimeInterval = 0
     private var windowAlignGeneration: UInt64 = 0
-    private var hotkeysSuspended: Bool = false
+    public private(set) var isHotkeysSuspended: Bool = false
     private var statusTimer: Timer?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var distributedObserver: NSObjectProtocol?
@@ -297,11 +368,14 @@ public final class StageCoordinator: ObservableObject {
     }
 
     public func estimatedDockLength() -> CGFloat {
-        let separatorExtra: CGFloat = (settings.sortRunningAppsFirst && !runningDisplayedApps.isEmpty && !inactiveDisplayedApps.isEmpty) ? 7 : 0
+        let pinned = islandDisplayedPinnedApps
+        let transient = islandTransientRunningApps
+        let showTransientSep = settings.islandAppSource == .pinnedAndRunning && !pinned.isEmpty && !transient.isEmpty
+        let separatorExtra: CGFloat = showTransientSep ? 7 : 0
         let iconSz = CGFloat(settings.iconSize)
         let spacing = max(2, round(iconSz * 0.05))
         let pad = max(4, round(iconSz * 0.13))
-        let itemCount = CGFloat(max(1, apps.count))
+        let itemCount = CGFloat(max(1, displayedApps.count))
         let pillSpan = iconSz + 4
         let pitch = pillSpan + spacing
         let flare = min(12, max(9, round(iconSz * 0.25)))
@@ -336,8 +410,10 @@ public final class StageCoordinator: ObservableObject {
         updateGlassCornerRadius()
         syncDockFrame(animated: true)
         onDockVisibilityShouldChange?(mode != .radialOnly && !isStageHidden)
-        realignCurrentLayout()
-        if mode == .dynamicIsland {
+        if settings.autoFitWindowOnSwitch || layoutMode == .split2 {
+            realignCurrentLayout()
+        }
+        if mode == .dynamicIsland && !isStageHidden {
             onDockZOrderShouldUpdate?(.floatingFront)
         }
         scheduleSave()
@@ -352,6 +428,15 @@ public final class StageCoordinator: ObservableObject {
         syncDockFrame(animated: true)
         if target && settings.showNotificationBadges {
             refreshRuntimeInfo()
+        }
+    }
+
+    public func playOnboardingGreetingOnIsland() {
+        switchBounceTick &+= 1
+        guard settings.dockShape == .dynamicIsland else { return }
+        setDynamicIslandExpanded(true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.15) { [weak self] in
+            self?.setDynamicIslandExpanded(false)
         }
     }
 
@@ -433,19 +518,17 @@ public final class StageCoordinator: ObservableObject {
         sourceIconRectAppKit: CGRect? = nil,
         isSplitLayout: Bool = false
     ) {
-        if bundleID == Bundle.main.bundleIdentifier || bundleID == "com.iring.mac" || bundleID == "com.aistage.mac" {
+        if bundleID == Bundle.main.bundleIdentifier || bundleID == "com.iring.mac" {
             onOpenSettingsRequested?()
             return
         }
-        guard let item = apps.first(where: { $0.bundleIdentifier == bundleID }) else { return }
+        guard let item = knownApp(forBundleID: bundleID) else { return }
         recordAppUsage(bundleID: bundleID)
 
         if !isAccessibilityTrusted {
             isAccessibilityTrusted = AXWindowController.isAccessibilityTrusted(promptIfNeeded: false)
         }
 
-        let previousActiveBundleID = activeBundleID
-        captureSnapshotOfOutgoingApp(beforeSwitchingTo: bundleID)
         frameAnimator.cancelAll()
 
         if let targetScreenID, targetScreenID != pinnedScreenID {
@@ -475,15 +558,7 @@ public final class StageCoordinator: ObservableObject {
         let screens = DisplayGeometry.allScreens()
         let dockScreen = resolvedScreen()
         let dockScreenID = dockScreen?.id
-        let primaryHeight = DisplayGeometry.primaryScreenHeight()
         let shouldHideOthers = settings.hideInactiveStagedApps && !isSplitLayout
-        let isSameAppResizing = (previousActiveBundleID == bundleID && overrideFrameQuartz != nil)
-        let popDuration = settings.windowPopAnimationStyle.effectiveDuration(speed: settings.animationSpeed)
-        let canAnimatePop = false && popDuration > 0.02
-            && sourceIconRectAppKit != nil
-            && !isSameAppResizing
-            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            && onPlayWindowPopTransition != nil
 
         var resolvedMoveFrame: CGRect? = nil
 
@@ -511,42 +586,18 @@ public final class StageCoordinator: ObservableObject {
                 if let win {
                     AXWindowController.unminimizeIfNeeded(win)
                 }
-                if canAnimatePop, let sourceRect = sourceIconRectAppKit, let existingFrame {
-                    let snapshot = snapshotCache.cachedSnapshot(for: bundleID)
-                    let targetAppKit = DisplayGeometry.quartzToAppKit(existingFrame, primaryHeight: primaryHeight)
-                    onPlayWindowPopTransition?(
-                        settings.windowPopAnimationStyle,
-                        item,
-                        snapshot?.image,
-                        sourceRect,
-                        targetAppKit,
-                        popDuration
-                    ) { [weak self] in
-                        guard let self,
-                              self.windowAlignGeneration == gen,
-                              self.activeBundleID == bundleID
-                        else { return }
-                        AXWindowController.activateApplication(running, window: win, appURL: item.appURL)
-                        if shouldHideOthers {
-                            self.scheduleHideOtherStagedApps(except: item.bundleIdentifier, onScreenID: winScreenID)
-                        }
-                        self.scheduleSnapshotRefresh(for: item.bundleIdentifier, generation: gen)
+                AXWindowController.activateApplication(running, window: win, appURL: item.appURL)
+                if existingFrame != nil {
+                    if shouldHideOthers {
+                        scheduleHideOtherStagedApps(except: item.bundleIdentifier, onScreenID: winScreenID)
                     }
                 } else {
-                    AXWindowController.activateApplication(running, window: win, appURL: item.appURL)
-                    if existingFrame != nil {
-                        if shouldHideOthers {
-                            scheduleHideOtherStagedApps(except: item.bundleIdentifier, onScreenID: winScreenID)
-                        }
-                    } else {
-                        scheduleDeferredFocusFollowUp(
-                            bundleID: item.bundleIdentifier,
-                            pid: running.processIdentifier,
-                            shouldHideOthers: shouldHideOthers,
-                            generation: gen
-                        )
-                    }
-                    scheduleSnapshotRefresh(for: item.bundleIdentifier, generation: gen)
+                    scheduleDeferredFocusFollowUp(
+                        bundleID: item.bundleIdentifier,
+                        pid: running.processIdentifier,
+                        shouldHideOthers: shouldHideOthers,
+                        generation: gen
+                    )
                 }
                 if let existingFrame {
                     warpCursorToCenterIfNeeded(of: existingFrame)
@@ -569,7 +620,7 @@ public final class StageCoordinator: ObservableObject {
                 Task { @MainActor in
                     guard let self else { return }
                     if let error {
-                        NSLog("[AIStage] Failed to launch \(item.displayName): \(error.localizedDescription)")
+                        NSLog("[iRing] Failed to launch \(item.displayName): \(error.localizedDescription)")
                     }
                     self.launchingBundleIDs.remove(item.bundleIdentifier)
                     self.refreshRuntimeInfo()
@@ -595,43 +646,6 @@ public final class StageCoordinator: ObservableObject {
             && !settings.ringAnimationSpeed.isInstant
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 
-        if canAnimatePop, let sourceRect = sourceIconRectAppKit {
-            if let running = AXWindowController.runningApp(bundleIdentifier: bundleID),
-               isAccessibilityTrusted,
-               let win = AXWindowController.primaryWindow(for: running.processIdentifier),
-               !AXWindowController.isFullScreen(win) {
-                AXWindowController.unminimizeIfNeeded(win)
-                AXWindowController.setFrame(stage, of: win, pid: running.processIdentifier)
-            }
-            let snapshot = snapshotCache.cachedSnapshot(for: bundleID)
-            let targetAppKit = DisplayGeometry.quartzToAppKit(stage, primaryHeight: primaryHeight)
-            onPlayWindowPopTransition?(
-                settings.windowPopAnimationStyle,
-                item,
-                snapshot?.image,
-                sourceRect,
-                targetAppKit,
-                popDuration
-            ) { [weak self] in
-                guard let self,
-                      self.windowAlignGeneration == gen,
-                      self.activeBundleID == bundleID
-                else { return }
-                self.preAlignAndActivate(
-                    item: item,
-                    to: stage,
-                    hideOthersAfter: shouldHideOthers,
-                    onScreenID: targetAlignScreenID,
-                    generation: gen,
-                    smoothResize: false
-                )
-                self.scheduleSnapshotRefresh(for: item.bundleIdentifier, generation: gen)
-            }
-            warpCursorToCenterIfNeeded(of: stage)
-            scheduleSave()
-            return
-        }
-
         preAlignAndActivate(
             item: item,
             to: stage,
@@ -640,19 +654,18 @@ public final class StageCoordinator: ObservableObject {
             generation: gen,
             smoothResize: shouldSmoothResize
         )
-        scheduleSnapshotRefresh(for: item.bundleIdentifier, generation: gen)
         warpCursorToCenterIfNeeded(of: stage)
         scheduleSave()
     }
 
     /// Applies any Loop-style radial layout directly to the currently active foreground window
-    /// (works for any macOS app, whether or not it is staged in AIStage) without hiding other split apps.
+    /// (works for any macOS app, whether or not it is managed by iRing) without hiding other split apps.
     public func applySplitLayoutToFrontmostWindow(layout: RadialLayoutTarget, screenID: String?, overrideFrameQuartz: CGRect? = nil) {
         if !isAccessibilityTrusted {
             isAccessibilityTrusted = AXWindowController.isAccessibilityTrusted(promptIfNeeded: false)
         }
         guard isAccessibilityTrusted else {
-            NSLog("[AIStage] Split skipped: Accessibility permission not trusted")
+            NSLog("[iRing] Split skipped: Accessibility permission not trusted")
             return
         }
         guard let targetQuartz = overrideFrameQuartz ?? radialTargetFrameQuartz(screenID: screenID, layout: layout),
@@ -712,14 +725,14 @@ public final class StageCoordinator: ObservableObject {
             isAccessibilityTrusted = AXWindowController.isAccessibilityTrusted(promptIfNeeded: false)
         }
         guard isAccessibilityTrusted else {
-            NSLog("[AIStage] Split skipped: Accessibility permission not trusted")
+            NSLog("[iRing] Split skipped: Accessibility permission not trusted")
             return
         }
         guard let running = NSRunningApplication(processIdentifier: pid),
               running.bundleIdentifier != Bundle.main.bundleIdentifier
         else { return }
 
-        if let bid = running.bundleIdentifier, apps.contains(where: { $0.bundleIdentifier == bid }) {
+        if let bid = running.bundleIdentifier, knownApp(forBundleID: bid) != nil {
             activeBundleID = bid
             lastSwitchedBundleID = bid
         }
@@ -788,7 +801,8 @@ public final class StageCoordinator: ObservableObject {
         splitSecondaryBundleID = nil
 
         let stage = currentLockedStageFrameQuartz()
-        for item in apps where item.bundleIdentifier != activeBundleID {
+        let managed = displayedApps
+        for item in managed where item.bundleIdentifier != activeBundleID {
             if let running = AXWindowController.runningApp(bundleIdentifier: item.bundleIdentifier),
                !running.isHidden,
                let win = AXWindowController.primaryWindow(for: running.processIdentifier),
@@ -799,7 +813,7 @@ public final class StageCoordinator: ObservableObject {
         }
 
         if let activeID = activeBundleID,
-           let activeItem = apps.first(where: { $0.bundleIdentifier == activeID }) {
+           let activeItem = knownApp(forBundleID: activeID) {
             preAlignAndActivate(
                 item: activeItem,
                 to: stage,
@@ -812,8 +826,8 @@ public final class StageCoordinator: ObservableObject {
     // MARK: - 50/50 Split Comparison Mode
 
     public func enterSplitMode(leftBundleID: String, rightBundleID: String) {
-        guard let leftItem = apps.first(where: { $0.bundleIdentifier == leftBundleID }),
-              let rightItem = apps.first(where: { $0.bundleIdentifier == rightBundleID }),
+        guard let leftItem = knownApp(forBundleID: leftBundleID),
+              let rightItem = knownApp(forBundleID: rightBundleID),
               leftBundleID != rightBundleID
         else { return }
 
@@ -851,31 +865,17 @@ public final class StageCoordinator: ObservableObject {
     // MARK: - Global Show / Hide Stage
 
     public func toggleStageVisibility() {
-        let frontBID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        let isManagedFrontmost = frontBID != nil && (
-            frontBID == Bundle.main.bundleIdentifier ||
-            apps.contains(where: { $0.bundleIdentifier == frontBID })
-        )
-
-        if !isStageHidden && isManagedFrontmost {
-            hideStageGroup()
-        } else {
+        guard settings.dockShape != .radialOnly else { return }
+        if isStageHidden {
             summonStageGroup()
+        } else {
+            hideStageGroup()
         }
     }
 
     public func hideStageGroup() {
         isStageHidden = true
         onDockVisibilityShouldChange?(false)
-
-        let toHide = Set([activeBundleID, splitSecondaryBundleID].compactMap { $0 })
-
-        for item in apps where toHide.contains(item.bundleIdentifier) {
-            if let running = AXWindowController.runningApp(bundleIdentifier: item.bundleIdentifier),
-               !running.isHidden {
-                running.hide()
-            }
-        }
     }
 
     public func summonStageGroup() {
@@ -1081,7 +1081,9 @@ public final class StageCoordinator: ObservableObject {
         customDockOriginQuartz = nil
         updateGlassCornerRadius()
         syncDockFrame(animated: true)
-        realignCurrentLayout()
+        if settings.autoFitWindowOnSwitch || layoutMode == .split2 {
+            realignCurrentLayout()
+        }
         scheduleSave()
     }
 
@@ -1090,7 +1092,9 @@ public final class StageCoordinator: ObservableObject {
         settings.iconSize = 44
         updateGlassCornerRadius()
         syncDockFrame(animated: true)
-        realignCurrentLayout()
+        if settings.autoFitWindowOnSwitch || layoutMode == .split2 {
+            realignCurrentLayout()
+        }
         scheduleSave()
     }
 
@@ -1100,8 +1104,9 @@ public final class StageCoordinator: ObservableObject {
         }
         if layoutMode == .split2, let left = activeBundleID, let right = splitSecondaryBundleID {
             enterSplitMode(leftBundleID: left, rightBundleID: right)
-        } else if let activeID = activeBundleID,
-                  let activeItem = apps.first(where: { $0.bundleIdentifier == activeID }),
+        } else if settings.autoFitWindowOnSwitch,
+                  let activeID = activeBundleID,
+                  let activeItem = knownApp(forBundleID: activeID),
                   AXWindowController.runningApp(bundleIdentifier: activeID) != nil {
             preAlignAndActivate(
                 item: activeItem,
@@ -1111,12 +1116,86 @@ public final class StageCoordinator: ObservableObject {
         }
     }
 
-    // MARK: - Manual App List Management & Process Controls
+    // MARK: - Manual App List Management, Decoupled Pinning & Process Controls
 
-    public func addApp(_ item: StageAppItem) {
+    public func addApp(_ item: StageAppItem, pinInIsland: Bool = true, pinInRing: Bool = true) {
+        guard !Self.excludedBundleIDs.contains(item.bundleIdentifier), (pinInIsland || pinInRing) else { return }
+        if let idx = apps.firstIndex(where: { $0.bundleIdentifier == item.bundleIdentifier }) {
+            if pinInIsland {
+                apps[idx].pinInIsland = true
+            }
+            if pinInRing {
+                apps[idx].pinInRing = true
+            }
+        } else {
+            var newItem = item
+            newItem.pinInIsland = pinInIsland
+            newItem.pinInRing = pinInRing
+            apps.append(newItem)
+        }
+        settings.ignoredRunningBundleIDs.removeAll { $0 == item.bundleIdentifier }
+        syncRingAppOrder()
+        refreshRuntimeInfo()
+        syncDockFrame(animated: true)
+        scheduleSave()
+    }
+
+    public func setPinState(
+        for item: StageAppItem,
+        inIsland: Bool? = nil,
+        inRing: Bool? = nil
+    ) {
         guard !Self.excludedBundleIDs.contains(item.bundleIdentifier) else { return }
-        guard !apps.contains(where: { $0.bundleIdentifier == item.bundleIdentifier }) else { return }
-        apps.append(item)
+        if let idx = apps.firstIndex(where: { $0.bundleIdentifier == item.bundleIdentifier }) {
+            var updated = apps[idx]
+            if let inIsland { updated.pinInIsland = inIsland }
+            if let inRing { updated.pinInRing = inRing }
+            if !updated.pinInIsland && !updated.pinInRing {
+                removeApp(bundleID: item.bundleIdentifier)
+                return
+            }
+            apps[idx] = updated
+            settings.ignoredRunningBundleIDs.removeAll { $0 == item.bundleIdentifier }
+        } else {
+            let pinI = inIsland ?? false
+            let pinR = inRing ?? false
+            guard pinI || pinR else { return }
+            var newItem = item
+            newItem.pinInIsland = pinI
+            newItem.pinInRing = pinR
+            apps.append(newItem)
+            settings.ignoredRunningBundleIDs.removeAll { $0 == item.bundleIdentifier }
+        }
+        syncRingAppOrder()
+        refreshRuntimeInfo()
+        syncDockFrame(animated: true)
+        scheduleSave()
+    }
+
+    public func unpinFromIsland(bundleID: String) {
+        guard let item = apps.first(where: { $0.bundleIdentifier == bundleID }) else { return }
+        setPinState(for: item, inIsland: false)
+    }
+
+    public func ignoreRunningApp(bundleID: String) {
+        guard !settings.ignoredRunningBundleIDs.contains(bundleID) else { return }
+        settings.ignoredRunningBundleIDs.append(bundleID)
+        syncDockFrame(animated: true)
+        scheduleSave()
+    }
+
+    public func unignoreRunningApp(bundleID: String) {
+        let before = settings.ignoredRunningBundleIDs.count
+        settings.ignoredRunningBundleIDs.removeAll { $0 == bundleID }
+        guard settings.ignoredRunningBundleIDs.count != before else { return }
+        refreshRuntimeInfo()
+        syncDockFrame(animated: true)
+        scheduleSave()
+    }
+
+    public func clearIgnoredRunningApps() {
+        guard !settings.ignoredRunningBundleIDs.isEmpty else { return }
+        settings.ignoredRunningBundleIDs.removeAll()
         refreshRuntimeInfo()
         syncDockFrame(animated: true)
         scheduleSave()
@@ -1131,8 +1210,8 @@ public final class StageCoordinator: ObservableObject {
             guard let bid = running.bundleIdentifier,
                   bid != selfBID,
                   bid != "com.iring.mac",
-                  bid != "com.aistage.mac",
                   !Self.excludedBundleIDs.contains(bid),
+                  !settings.ignoredRunningBundleIDs.contains(bid),
                   !apps.contains(where: { $0.bundleIdentifier == bid }),
                   let url = running.bundleURL,
                   let item = discovery.appItem(from: url)
@@ -1144,6 +1223,7 @@ public final class StageCoordinator: ObservableObject {
             if activeBundleID == nil {
                 activeBundleID = apps.first?.bundleIdentifier
             }
+            syncRingAppOrder()
             refreshRuntimeInfo()
             syncDockFrame(animated: true)
             scheduleSave()
@@ -1153,6 +1233,7 @@ public final class StageCoordinator: ObservableObject {
 
     public func removeApp(bundleID: String) {
         apps.removeAll { $0.bundleIdentifier == bundleID }
+        syncRingAppOrder()
         if activeBundleID == bundleID {
             activeBundleID = displayedApps.first?.bundleIdentifier
         }
@@ -1164,8 +1245,45 @@ public final class StageCoordinator: ObservableObject {
         scheduleSave()
     }
 
+    public func moveIslandPinnedApps(fromOffsets source: IndexSet, toOffset destination: Int) {
+        let islandOnly = StageSettings.movedArray(apps.filter(\.pinInIsland), fromOffsets: source, toOffset: destination)
+        var iter = islandOnly.makeIterator()
+        apps = apps.map { $0.pinInIsland ? (iter.next() ?? $0) : $0 }
+        syncDockFrame(animated: true)
+        scheduleSave()
+    }
+
+    public func moveRingPinnedApps(fromOffsets source: IndexSet, toOffset destination: Int) {
+        ringAppOrder = StageSettings.movedArray(ringPinnedApps.map(\.bundleIdentifier), fromOffsets: source, toOffset: destination)
+        scheduleSave()
+    }
+
     public func moveApp(fromBundleID sourceID: String, toBundleID targetID: String) {
-        guard sourceID != targetID,
+        guard sourceID != targetID else { return }
+
+        // Dragging a transient running app onto a pinned Island app automatically pins it to the Island.
+        if !isPinnedInIsland(sourceID),
+           isPinnedInIsland(targetID),
+           let targetIdx = apps.firstIndex(where: { $0.bundleIdentifier == targetID }) {
+            if let existingIdx = apps.firstIndex(where: { $0.bundleIdentifier == sourceID }) {
+                var moved = apps.remove(at: existingIdx)
+                moved.pinInIsland = true
+                let insertIdx = min(apps.count, existingIdx < targetIdx ? max(0, targetIdx - 1) : targetIdx)
+                apps.insert(moved, at: insertIdx)
+            } else if let known = knownApp(forBundleID: sourceID) {
+                var pinnedItem = known
+                pinnedItem.pinInIsland = true
+                pinnedItem.pinInRing = false
+                apps.insert(pinnedItem, at: targetIdx)
+            }
+            settings.ignoredRunningBundleIDs.removeAll { $0 == sourceID }
+            syncDockFrame(animated: true)
+            scheduleSave()
+            return
+        }
+
+        guard isPinnedInIsland(sourceID),
+              isPinnedInIsland(targetID),
               let fromIdx = apps.firstIndex(where: { $0.bundleIdentifier == sourceID }),
               let toIdx = apps.firstIndex(where: { $0.bundleIdentifier == targetID })
         else { return }
@@ -1177,17 +1295,25 @@ public final class StageCoordinator: ObservableObject {
     public func quitApp(bundleID: String) {
         guard let running = AXWindowController.runningApp(bundleIdentifier: bundleID) else { return }
         running.terminate()
+        if activeBundleID == bundleID {
+            activeBundleID = displayedApps.first(where: {
+                $0.bundleIdentifier != bundleID && runtimeInfo[$0.bundleIdentifier]?.isRunning == true
+            })?.bundleIdentifier
+        }
         if splitSecondaryBundleID == bundleID {
             splitSecondaryBundleID = nil
             layoutMode = .monocleStack
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.refreshRuntimeInfo()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [weak self] in
             self?.refreshRuntimeInfo()
         }
     }
 
     public func relaunchApp(bundleID: String) {
-        guard let item = apps.first(where: { $0.bundleIdentifier == bundleID }) else { return }
+        guard let item = knownApp(forBundleID: bundleID) else { return }
         recordAppUsage(bundleID: bundleID)
         if let running = AXWindowController.runningApp(bundleIdentifier: bundleID) {
             running.terminate()
@@ -1200,16 +1326,19 @@ public final class StageCoordinator: ObservableObject {
     }
 
     public func revealInFinder(bundleID: String) {
-        guard let item = apps.first(where: { $0.bundleIdentifier == bundleID }) else { return }
+        guard let item = knownApp(forBundleID: bundleID) else { return }
         NSWorkspace.shared.activateFileViewerSelecting([item.appURL])
     }
 
     public func updateSettings(_ mutate: (inout StageSettings) -> Void) {
         let oldHotkey = settings.toggleHotkey
         let oldCustomToggle = settings.customToggleShortcut
+        let oldCursorIslandEnabled = settings.cursorIslandEnabled
+        let oldCursorIslandShortcut = settings.cursorIslandShortcut
         let oldCustomMoveScreen = settings.customMoveScreenShortcut
         let oldRadialKbMode = settings.radialKeyboardMode
         let oldRadialKbShortcut = settings.radialKeyboardShortcut
+        let oldSplitKbMode = settings.splitKeyboardMode
         let oldSplitRingEnabled = settings.splitRingHotkeyEnabled
         let oldSplitRingShortcut = settings.splitRingShortcut
         let oldNumMod = settings.numberSwitchModifier
@@ -1262,9 +1391,12 @@ public final class StageCoordinator: ObservableObject {
 
         if oldHotkey != settings.toggleHotkey
             || oldCustomToggle != settings.customToggleShortcut
+            || oldCursorIslandEnabled != settings.cursorIslandEnabled
+            || oldCursorIslandShortcut != settings.cursorIslandShortcut
             || oldCustomMoveScreen != settings.customMoveScreenShortcut
             || oldRadialKbMode != settings.radialKeyboardMode
             || oldRadialKbShortcut != settings.radialKeyboardShortcut
+            || oldSplitKbMode != settings.splitKeyboardMode
             || oldSplitRingEnabled != settings.splitRingHotkeyEnabled
             || oldSplitRingShortcut != settings.splitRingShortcut
             || oldNumMod != settings.numberSwitchModifier
@@ -1275,6 +1407,9 @@ public final class StageCoordinator: ObservableObject {
             onDockWindowLevelShouldUpdate?(settings.dockShape == .dynamicIsland && settings.islandPosition == .top)
             isDockPointerHovering = false
             isAutoHideRevealed = false
+        }
+        if oldShape != settings.dockShape {
+            onDockVisibilityShouldChange?(settings.dockShape != .radialOnly && !isStageHidden)
         }
         if oldWidth != settings.dockWidth
             || oldHorizH != settings.horizontalDockHeight
@@ -1294,7 +1429,8 @@ public final class StageCoordinator: ObservableObject {
         if stageLayoutGeometryChanged {
             if layoutMode == .split2, let left = activeBundleID, let right = splitSecondaryBundleID {
                 enterSplitMode(leftBundleID: left, rightBundleID: right)
-            } else if let activeID = activeBundleID,
+            } else if settings.autoFitWindowOnSwitch,
+                      let activeID = activeBundleID,
                       let running = AXWindowController.runningApp(bundleIdentifier: activeID),
                       isAccessibilityTrusted,
                       let win = AXWindowController.primaryWindow(for: running.processIdentifier) {
@@ -1332,12 +1468,13 @@ public final class StageCoordinator: ObservableObject {
                 try SMAppService.mainApp.unregister()
             }
         } catch {
-            NSLog("[AIStage] Launch at login update failed: \(error.localizedDescription)")
+            NSLog("[iRing] Launch at login update failed: \(error.localizedDescription)")
             settings.launchAtLogin = (SMAppService.mainApp.status == .enabled)
         }
     }
 
     public func relaunchSelf() {
+        saveImmediately()
         let bundleURL = Bundle.main.bundleURL
         guard bundleURL.pathExtension == "app" else { return }
         let proc = Process()
@@ -1409,44 +1546,6 @@ public final class StageCoordinator: ObservableObject {
         }
 
         launchAndWaitForWindow(item: item, targetFrame: frame, hideOthersAfter: hideOthersAfter, onScreenID: onScreenID)
-    }
-
-    private func captureSnapshotOfOutgoingApp(beforeSwitchingTo nextBundleID: String) {
-        guard WindowSnapshotCache.isScreenCaptureAuthorized,
-              settings.windowPopAnimationStyle != .off,
-              let previousID = activeBundleID,
-              previousID != nextBundleID,
-              let prevRunning = AXWindowController.runningApp(bundleIdentifier: previousID),
-              !prevRunning.isHidden
-        else { return }
-        let fallbackFrame = isAccessibilityTrusted
-            ? AXWindowController.primaryWindow(for: prevRunning.processIdentifier).flatMap { AXWindowController.frame(of: $0) }
-            : nil
-        snapshotCache.captureAsync(
-            bundleID: previousID,
-            pid: prevRunning.processIdentifier,
-            fallbackFrameQuartz: fallbackFrame
-        )
-    }
-
-    private func scheduleSnapshotRefresh(for bundleID: String, generation: UInt64, delay: TimeInterval = 0.65) {
-        guard WindowSnapshotCache.isScreenCaptureAuthorized else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self,
-                  self.windowAlignGeneration == generation,
-                  self.activeBundleID == bundleID,
-                  let running = AXWindowController.runningApp(bundleIdentifier: bundleID),
-                  !running.isHidden
-            else { return }
-            let fallbackFrame = self.isAccessibilityTrusted
-                ? AXWindowController.primaryWindow(for: running.processIdentifier).flatMap { AXWindowController.frame(of: $0) }
-                : nil
-            self.snapshotCache.captureAsync(
-                bundleID: bundleID,
-                pid: running.processIdentifier,
-                fallbackFrameQuartz: fallbackFrame
-            )
-        }
     }
 
     private func applyAndVerifyFrame(
@@ -1583,7 +1682,7 @@ public final class StageCoordinator: ObservableObject {
             screenCount: screens.count
         ) else { return }
 
-        for other in apps where other.bundleIdentifier != keepBundleID {
+        for other in displayedApps where other.bundleIdentifier != keepBundleID {
             guard let running = AXWindowController.runningApp(bundleIdentifier: other.bundleIdentifier),
                   !running.isHidden
             else { continue }
@@ -1614,7 +1713,7 @@ public final class StageCoordinator: ObservableObject {
             Task { @MainActor in
                 guard let self = self else { return }
                 if let error = error {
-                    NSLog("[AIStage] Failed to launch \(item.displayName): \(error.localizedDescription)")
+                    NSLog("[iRing] Failed to launch \(item.displayName): \(error.localizedDescription)")
                     self.launchingBundleIDs.remove(item.bundleIdentifier)
                     return
                 }
@@ -1650,7 +1749,7 @@ public final class StageCoordinator: ObservableObject {
                     AXWindowController.activateApplication(
                         running,
                         window: win,
-                        appURL: apps.first(where: { $0.bundleIdentifier == bundleID })?.appURL
+                        appURL: knownApp(forBundleID: bundleID)?.appURL
                     )
                 } else {
                     AXWindowController.raise(win)
@@ -1740,17 +1839,38 @@ public final class StageCoordinator: ObservableObject {
             return
         }
 
-        if apps.contains(where: { $0.bundleIdentifier == bid }) {
+        let isSelf = (bid == Bundle.main.bundleIdentifier || bid == "com.iring.mac")
+        if !isSelf,
+           app.activationPolicy == .regular,
+           !Self.excludedBundleIDs.contains(bid),
+           !runningRegularApps.contains(where: { $0.bundleIdentifier == bid }),
+           let url = app.bundleURL,
+           let discovered = discovery.appItem(from: url) {
+            runningRegularApps.append(discovered)
+            syncDockFrame(animated: true)
+        }
+
+        let isManaged = apps.contains(where: { $0.bundleIdentifier == bid })
+            || displayedApps.contains(where: { $0.bundleIdentifier == bid })
+            || radialDisplayedApps.contains(where: { $0.bundleIdentifier == bid })
+
+        if !isSelf && app.activationPolicy == .regular && !Self.excludedBundleIDs.contains(bid) {
             recordAppUsage(bundleID: bid)
-            isStageHidden = false
-            onDockVisibilityShouldChange?(settings.dockShape != .radialOnly)
+        }
+
+        if isManaged {
+            if !isStageHidden {
+                onDockVisibilityShouldChange?(settings.dockShape != .radialOnly)
+            }
 
             if bid != activeBundleID && bid != splitSecondaryBundleID {
                 splitSecondaryBundleID = nil
                 layoutMode = .monocleStack
                 activeBundleID = bid
             }
-            onDockZOrderShouldUpdate?(.floatingFront)
+            if !isStageHidden {
+                onDockZOrderShouldUpdate?(.floatingFront)
+            }
             if settings.showNotificationBadges {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                     self?.refreshRuntimeInfo()
@@ -1781,6 +1901,18 @@ public final class StageCoordinator: ObservableObject {
 
     // MARK: - Runtime Sampling & Dock Badges
 
+    private func allCandidateAppItems() -> [StageAppItem] {
+        var seen = Set<String>()
+        var combined: [StageAppItem] = []
+        for item in apps where seen.insert(item.bundleIdentifier).inserted {
+            combined.append(item)
+        }
+        for item in runningRegularApps where seen.insert(item.bundleIdentifier).inserted {
+            combined.append(item)
+        }
+        return combined
+    }
+
     public func refreshRuntimeInfo() {
         let trustedNow = AXWindowController.isAccessibilityTrusted(promptIfNeeded: false)
         if trustedNow != isAccessibilityTrusted {
@@ -1788,6 +1920,41 @@ public final class StageCoordinator: ObservableObject {
             if trustedNow {
                 onAccessibilityTrustChanged?(true)
             }
+        }
+
+        let selfBID = Bundle.main.bundleIdentifier
+        var liveRunningItems: [String: (app: NSRunningApplication, item: StageAppItem)] = [:]
+        var newlySeenOrder: [String] = []
+        for running in NSWorkspace.shared.runningApplications where running.activationPolicy == .regular {
+            guard let bid = running.bundleIdentifier,
+                  bid != selfBID,
+                  bid != "com.iring.mac",
+                  !Self.excludedBundleIDs.contains(bid),
+                  liveRunningItems[bid] == nil,
+                  let url = running.bundleURL,
+                  let item = discovery.appItem(from: url)
+            else { continue }
+            liveRunningItems[bid] = (running, item)
+            newlySeenOrder.append(bid)
+        }
+
+        var nextRunningRegular: [StageAppItem] = []
+        var preservedIDs = Set<String>()
+        for existing in runningRegularApps {
+            if let live = liveRunningItems[existing.bundleIdentifier] {
+                nextRunningRegular.append(live.item)
+                preservedIDs.insert(existing.bundleIdentifier)
+            }
+        }
+        for bid in newlySeenOrder where !preservedIDs.contains(bid) {
+            if let live = liveRunningItems[bid] {
+                nextRunningRegular.append(live.item)
+            }
+        }
+
+        let runningListChanged = nextRunningRegular.map(\.bundleIdentifier) != runningRegularApps.map(\.bundleIdentifier)
+        if runningListChanged {
+            runningRegularApps = nextRunningRegular
         }
 
         let badgeSnapshot: AXWindowController.DockBadgeSnapshot?
@@ -1799,10 +1966,12 @@ public final class StageCoordinator: ObservableObject {
             badgeSnapshot = nil
         }
 
+        let candidates = allCandidateAppItems()
         var next: [String: AppRuntimeInfo] = [:]
         var runningBundleIDs: [String] = []
-        for item in apps {
-            let running = AXWindowController.runningApp(bundleIdentifier: item.bundleIdentifier)
+        for item in candidates {
+            let running = liveRunningItems[item.bundleIdentifier]?.app
+                ?? AXWindowController.runningApp(bundleIdentifier: item.bundleIdentifier)
             let badge = badgeSnapshot?.badge(
                 forBundleID: item.bundleIdentifier,
                 appURL: item.appURL,
@@ -1835,6 +2004,10 @@ public final class StageCoordinator: ObservableObject {
         }
         runtimeInfo = next
 
+        if runningListChanged {
+            syncDockFrame(animated: true)
+        }
+
         if settings.showNotificationBadges, !runningBundleIDs.isEmpty {
             scheduleLaunchServicesBadgeRefresh(forBundleIDs: runningBundleIDs)
         }
@@ -1856,7 +2029,7 @@ public final class StageCoordinator: ObservableObject {
                     : AXWindowController.DockBadgeSnapshot()
                 let merged = freshLS.merged(with: axSnapshot)
                 var updated = self.runtimeInfo
-                for item in self.apps {
+                for item in self.allCandidateAppItems() {
                     let running = AXWindowController.runningApp(bundleIdentifier: item.bundleIdentifier)
                     let badge = merged.badge(
                         forBundleID: item.bundleIdentifier,
@@ -1877,6 +2050,7 @@ public final class StageCoordinator: ObservableObject {
     private func loadInitialState() {
         if let saved = persistence.load() {
             self.settings = saved.settings
+            let didMigrateSettings = self.settings.migrateIfNeeded()
             if self.settings.isExpandedIslandVertical {
                 self.settings.islandCustomWidth = 0
             } else {
@@ -1887,6 +2061,8 @@ public final class StageCoordinator: ObservableObject {
                 $0.existsOnDisk && !Self.excludedBundleIDs.contains($0.bundleIdentifier)
             }
             self.apps = filtered
+            self.ringAppOrder = saved.ringAppOrder
+            self.syncRingAppOrder()
             self.appUsageCounts = saved.appUsageCounts
             self.appLastUsedTimestamps = saved.appLastUsedTimestamps
             self.pinnedScreenID = saved.pinnedScreenID
@@ -1896,19 +2072,20 @@ public final class StageCoordinator: ObservableObject {
             } else {
                 self.activeBundleID = nil
             }
-            if filtered.count != saved.apps.count {
+            if didMigrateSettings || filtered.count != saved.apps.count {
                 scheduleSave()
             }
         } else {
             // Manual curation: start clean and let user pick the exact apps they want
             L10n.setLanguage(self.settings.language)
             self.apps = []
+            self.ringAppOrder = []
             scheduleSave()
         }
     }
 
     public func setHotkeysSuspended(_ suspended: Bool) {
-        hotkeysSuspended = suspended
+        isHotkeysSuspended = suspended
         if suspended {
             hotkeyManager.unregisterAll()
         } else {
@@ -1917,9 +2094,10 @@ public final class StageCoordinator: ObservableObject {
     }
 
     private func applyHotkeys() {
-        guard !hotkeysSuspended else { return }
+        guard !isHotkeysSuspended else { return }
         hotkeyManager.configure(
             toggleShortcut: settings.effectiveToggleShortcut,
+            cursorIslandShortcut: settings.effectiveCursorIslandShortcut,
             moveScreenShortcut: settings.effectiveMoveScreenShortcut,
             radialShortcut: settings.activeRadialKeyboardShortcut,
             splitRingShortcut: settings.activeSplitRingShortcut,
@@ -1929,8 +2107,14 @@ public final class StageCoordinator: ObservableObject {
                 guard let self = self else { return }
                 switch action {
                 case .toggleStage:
+                    self.onRadialCancelPendingSession?()
                     self.toggleStageVisibility()
+                case .cursorIslandToggle:
+                    self.onRadialCancelPendingSession?()
+                    let mods = NSEvent.modifierFlags.intersection([.control, .option, .shift, .command])
+                    self.onCursorIslandSummonRequested?(mods.isEmpty ? nil : mods)
                 case .moveToNextScreen:
+                    self.onRadialCancelPendingSession?()
                     self.moveStageToNextScreen()
                 case .radialTriggerPressed:
                     self.onRadialKeyboardTriggerPressed?()
@@ -1941,28 +2125,10 @@ public final class StageCoordinator: ObservableObject {
                 case .splitRingReleased:
                     self.onSplitRingHotkeyReleased?()
                 case .switchToSlot(let idx):
+                    self.onRadialCancelPendingSession?()
                     self.switchToSlot(idx)
                 }
             }
-        }
-    }
-
-    private func prewarmSnapshotsIfAuthorized() {
-        guard WindowSnapshotCache.isScreenCaptureAuthorized,
-              settings.windowPopAnimationStyle != .off
-        else { return }
-        for item in apps {
-            guard let running = AXWindowController.runningApp(bundleIdentifier: item.bundleIdentifier),
-                  !running.isHidden
-            else { continue }
-            let fallback = isAccessibilityTrusted
-                ? AXWindowController.primaryWindow(for: running.processIdentifier).flatMap { AXWindowController.frame(of: $0) }
-                : nil
-            snapshotCache.captureAsync(
-                bundleID: item.bundleIdentifier,
-                pid: running.processIdentifier,
-                fallbackFrameQuartz: fallback
-            )
         }
     }
 
@@ -1973,25 +2139,33 @@ public final class StageCoordinator: ObservableObject {
                 self?.refreshRuntimeInfo()
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-            self?.prewarmSnapshotsIfAuthorized()
-        }
+    }
+
+    public func saveImmediately() {
+        saveWorkItem?.cancel()
+        saveWorkItem = nil
+        let config = buildPersistedConfig()
+        persistence.save(config)
+    }
+
+    private func buildPersistedConfig() -> PersistedStageConfig {
+        PersistedStageConfig(
+            apps: apps,
+            ringAppOrder: ringAppOrder,
+            pinnedScreenID: pinnedScreenID,
+            customDockOriginQuartz: customDockOriginQuartz.map { CodablePoint($0) },
+            lastActiveBundleID: activeBundleID,
+            settings: settings,
+            appUsageCounts: appUsageCounts,
+            appLastUsedTimestamps: appLastUsedTimestamps
+        )
     }
 
     private func scheduleSave() {
         saveWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
-            let config = PersistedStageConfig(
-                apps: self.apps,
-                pinnedScreenID: self.pinnedScreenID,
-                customDockOriginQuartz: self.customDockOriginQuartz.map { CodablePoint($0) },
-                lastActiveBundleID: self.activeBundleID,
-                settings: self.settings,
-                appUsageCounts: self.appUsageCounts,
-                appLastUsedTimestamps: self.appLastUsedTimestamps
-            )
-            self.persistence.save(config)
+            self.persistence.save(self.buildPersistedConfig())
         }
         saveWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)

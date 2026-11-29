@@ -6,6 +6,7 @@ public final class GlobalHotkeyManager {
 
     public enum Action: Equatable {
         case toggleStage
+        case cursorIslandToggle
         case moveToNextScreen
         case radialTriggerPressed
         case radialTriggerReleased
@@ -32,7 +33,8 @@ public final class GlobalHotkeyManager {
     }
 
     public func configure(
-        toggleShortcut: CustomKeyCombo,
+        toggleShortcut: CustomKeyCombo?,
+        cursorIslandShortcut: CustomKeyCombo? = nil,
         moveScreenShortcut: CustomKeyCombo,
         radialShortcut: CustomKeyCombo?,
         splitRingShortcut: CustomKeyCombo? = nil,
@@ -43,18 +45,32 @@ public final class GlobalHotkeyManager {
         installHandlerIfNeeded()
         unregisterAll()
 
-        // 1. Toggle Stage Show / Hide
-        if toggleShortcut.isValidShortcut {
+        // 1. Toggle Stage Show / Hide (optional)
+        if let toggle = toggleShortcut, toggle.isValidShortcut {
             register(
                 id: 100,
-                keyCode: toggleShortcut.keyCode,
-                modifiers: carbonModifiers(from: toggleShortcut.modifiers),
+                keyCode: toggle.keyCode,
+                modifiers: carbonModifiers(from: toggle.modifiers),
                 action: .toggleStage
             )
         }
 
+        // 1b. Toggle / Summon Cursor Island at cursor
+        if let cursorIsland = cursorIslandShortcut,
+           cursorIsland.isValidShortcut,
+           cursorIsland != toggleShortcut {
+            register(
+                id: 104,
+                keyCode: cursorIsland.keyCode,
+                modifiers: carbonModifiers(from: cursorIsland.modifiers),
+                action: .cursorIslandToggle
+            )
+        }
+
         // 2. Move Stage to Next Screen
-        if moveScreenShortcut.isValidShortcut && moveScreenShortcut != toggleShortcut {
+        if moveScreenShortcut.isValidShortcut
+            && moveScreenShortcut != toggleShortcut
+            && moveScreenShortcut != cursorIslandShortcut {
             register(
                 id: 101,
                 keyCode: moveScreenShortcut.keyCode,
@@ -67,6 +83,7 @@ public final class GlobalHotkeyManager {
         if let radial = radialShortcut,
            radial.isValidShortcut,
            radial != toggleShortcut,
+           radial != cursorIslandShortcut,
            radial != moveScreenShortcut {
             register(
                 id: 102,
@@ -80,6 +97,7 @@ public final class GlobalHotkeyManager {
         if let split = splitRingShortcut,
            split.isValidShortcut,
            split != toggleShortcut,
+           split != cursorIslandShortcut,
            split != moveScreenShortcut,
            split != radialShortcut {
             register(
@@ -102,6 +120,7 @@ public final class GlobalHotkeyManager {
             for (index, keyCode) in numKeyCodes.enumerated() {
                 let combo = CustomKeyCombo(keyCode: UInt32(keyCode), modifiers: portableMods)
                 guard combo != toggleShortcut,
+                      combo != cursorIslandShortcut,
                       combo != moveScreenShortcut,
                       combo != radialShortcut,
                       combo != splitRingShortcut
@@ -203,7 +222,7 @@ public final class GlobalHotkeyManager {
             )
         }
         if installStatus != noErr {
-            NSLog("[AIStage] InstallEventHandler failed status=\(installStatus)")
+            NSLog("[iRing] InstallEventHandler failed status=\(installStatus)")
         }
     }
 
@@ -222,7 +241,7 @@ public final class GlobalHotkeyManager {
             hotKeyRefs[id] = ref
             idToAction[id] = action
         } else {
-            NSLog("[AIStage] Hotkey registration failed for id=\(id) status=\(status)")
+            NSLog("[iRing] Hotkey registration failed for id=\(id) status=\(status)")
         }
     }
 }

@@ -1,4 +1,5 @@
-import AIStageCore
+import iRingCore
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -15,7 +16,7 @@ func expect(_ condition: Bool, _ message: String, file: StaticString = #file, li
     }
 }
 
-print("Running AIStageCore Self-Tests...")
+print("Running iRingCore Self-Tests...")
 
 // 1. Quartz <-> AppKit round-trip on primary & negative-X secondary display
 do {
@@ -234,7 +235,7 @@ do {
 // 5. Persistence & legacy settings migration
 do {
     let tmpDir = FileManager.default.temporaryDirectory
-        .appendingPathComponent("aistage-test-\(UUID().uuidString)", isDirectory: true)
+        .appendingPathComponent("iring-test-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: tmpDir) }
 
     let store = PersistenceStore(directoryURL: tmpDir)
@@ -253,7 +254,6 @@ do {
     settings.moveCursorWithWindow = true
     settings.multiScreenAppPolicy = .keepOriginalScreen
     settings.radialParticleStyle = .vortexFireworks
-    settings.windowPopAnimationStyle = .off
     settings.smoothWindowTransitions = false
     settings.splitRingHotkeyEnabled = false
     settings.splitRingShortcut = CustomKeyCombo(keyCode: 13, modifiers: CustomKeyCombo.modCommand)
@@ -324,7 +324,7 @@ do {
     expect(freshDefaults.radialTrigger == .middleClickDrag, "Default radialTrigger is middleClickDrag")
     expect(freshDefaults.radialRingDiameter == 300 && freshDefaults.radialIconSize == 46 && freshDefaults.radialThickness == 32 && freshDefaults.radialParticleEffects == true, "Upgraded 300pt/46pt/32pt radial ring, logo size & particle defaults")
     expect(freshDefaults.radialStyle == .classicTahoe && LoopRadialStyle.allCases.count == 5, "5 curated Loop radial styles available with classicTahoe default")
-    expect(freshDefaults.radialTheme == .ocean && LoopAccentTheme.allCases.count == 8 && LoopAccentTheme.allCases.contains(.appleGlass) && LoopAccentTheme.allCases.contains(.custom), "8 ring color themes available including appleGlass and custom with ocean default")
+    expect(freshDefaults.radialTheme == .ocean && LoopAccentTheme.allCases.count == 9 && LoopAccentTheme.allCases.contains(.adaptiveApp) && LoopAccentTheme.allCases.contains(.appleGlass) && LoopAccentTheme.allCases.contains(.custom), "9 ring color themes available including adaptiveApp, appleGlass and custom with ocean default")
     expect(LoopRadialStyle.squircle.defaultCornerRatio < 0.7 && LoopRadialStyle.classicTahoe.defaultCornerRatio == 1.0, "Squircle vs circle corner curvature presets")
     expect(freshDefaults.numberSwitchModifier == .disabled, "Default numberSwitchModifier is disabled (no accidental global Cmd+1..9 hijacking)")
     expect(freshDefaults.scrollWheelSwitchesApp == false, "Default scrollWheelSwitchesApp is false")
@@ -422,13 +422,17 @@ do {
         "CustomKeyCombo accepts modified keys and function keys while rejecting bare letters"
     )
     expect(
-        freshDefaults.effectiveToggleShortcut == .optionSpace
+        freshDefaults.toggleHotkey == .disabled
+            && freshDefaults.effectiveToggleShortcut == nil
+            && freshDefaults.effectiveCursorIslandShortcut == .optionSpace
+            && freshDefaults.cursorIslandEnabled
+            && freshDefaults.cursorIslandSoundEffects
             && freshDefaults.effectiveMoveScreenShortcut == .controlOptionRight
             && freshDefaults.radialKeyboardMode == .modifierHold
             && freshDefaults.activeRadialKeyboardShortcut == nil
             && freshDefaults.radialKeyboardShortcut == .optionQ
             && freshDefaults.radialModifierKey == .leftOption,
-        "Default effective shortcuts and trackpad-ready leftOption modifierHold defaults resolve cleanly"
+        "Default effective shortcuts (Cursor Island ⌥ Space, Toggle None) and trackpad-ready leftOption modifierHold defaults resolve cleanly"
     )
     var customTrig = StageSettings()
     customTrig.customToggleShortcut = cmdShiftK
@@ -525,27 +529,25 @@ do {
     """.data(using: .utf8)!
     let legacyGenieDecoded = try JSONDecoder().decode(StageSettings.self, from: legacyGeniePopJSON)
     expect(
-        WindowPopAnimationStyle.allCases == [.off, .genie]
-            && WindowPopAnimationStyle.off.duration == 0.0
-            && WindowPopAnimationStyle.genie.duration > 0.3
-            && WindowPopAnimationStyle.genie.effectiveDuration(speed: .instant) == 0.0
-            && WindowPopAnimationStyle.genie.effectiveDuration(speed: .relaxed) > WindowPopAnimationStyle.genie.effectiveDuration(speed: .fast)
-            && freshDefaults.windowPopAnimationStyle == .off
-            && minimalDecoded.windowPopAnimationStyle == .off
-            && legacyGenieDecoded.windowPopAnimationStyle == .off
+        legacyGenieDecoded.smoothWindowTransitions == true
             && freshDefaults.smoothWindowTransitions == true
             && minimalDecoded.smoothWindowTransitions == true
-            && freshDefaults.splitRingHotkeyEnabled == true
-            && minimalDecoded.splitRingHotkeyEnabled == true
+            && freshDefaults.splitRingHotkeyEnabled == false
+            && minimalDecoded.splitRingHotkeyEnabled == false
+            && freshDefaults.splitRingShortcut == nil
+            && minimalDecoded.splitRingShortcut == nil
+            && freshDefaults.activeSplitRingShortcut == nil
             && freshDefaults.effectiveSplitRingShortcut == .optionS
             && minimalDecoded.effectiveSplitRingShortcut == .optionS
-            && freshDefaults.splitMouseTrigger == .optionMiddle
-            && minimalDecoded.splitMouseTrigger == .optionMiddle
+            && freshDefaults.splitMouseTrigger == .disabled
+            && minimalDecoded.splitMouseTrigger == .disabled
+            && freshDefaults.splitKeyboardMode == .disabled
+            && minimalDecoded.splitKeyboardMode == .disabled
             && freshDefaults.ringResizeModifier == .command
             && minimalDecoded.ringResizeModifier == .command
             && abs(freshDefaults.ringColorDepth - 0.85) < 0.001
             && minimalDecoded.customRingColorHex == "#0071EC",
-        "Genie window pop is disabled cleanly across fresh and legacy configs while split triggers preserve"
+        "Legacy windowPopAnimationStyle JSON decodes cleanly and standalone split triggers default to disabled/nil"
     )
 
     // DisplayGeometry.scaledFrameQuartz (Ring + Modifier + Scroll resize)
@@ -643,16 +645,45 @@ do {
         AppearAnimationStyle.self,
         from: "\"flash\"".data(using: .utf8)!
     )
+    let expectedAppearCases: [AppearAnimationStyle] = [
+        .roll, .mirrorFlip, .flash, .fanUnfold, .irisAperture
+    ]
+    let removedLiquidAppear = try JSONDecoder().decode(AppearAnimationStyle.self, from: "\"liquid_bloom\"".data(using: .utf8)!)
+    let removedRadialAppear = try JSONDecoder().decode(AppearAnimationStyle.self, from: "\"radial_pop\"".data(using: .utf8)!)
+    let removedClockAppear = try JSONDecoder().decode(AppearAnimationStyle.self, from: "\"clockwork_cascade\"".data(using: .utf8)!)
+    let explicitNoneAppear = try JSONDecoder().decode(AppearAnimationStyle.self, from: "\"none\"".data(using: .utf8)!)
+    let encodedAppear = try JSONEncoder().encode(expectedAppearCases)
+    let decodedAppear = try JSONDecoder().decode([AppearAnimationStyle].self, from: encodedAppear)
+    L10n.setLanguage(.zhHans)
+    let allAppearHaveZhLabels = expectedAppearCases.allSatisfy { !$0.label.isEmpty && !$0.symbolName.isEmpty }
+    let zhNoneAndCoinFlipMatch = AppearAnimationStyle.flash.label == "无"
+        && AppearAnimationStyle.roll.label == "硬币翻转"
+        && AppearAnimationStyle.mirrorFlip.label == "镜面翻转"
+    L10n.setLanguage(.en)
+    let allAppearHaveEnLabels = expectedAppearCases.allSatisfy { !$0.label.isEmpty }
+    let enNoneAndCoinFlipMatch = AppearAnimationStyle.flash.label == "None"
+        && AppearAnimationStyle.roll.label == "Coin Flip"
+        && AppearAnimationStyle.mirrorFlip.label == "Mirror Flip"
+    L10n.setLanguage(.zhHans)
     expect(
         ScrollWheelBehavior.browse.switchesApp(optionHeld: false) == false
             && ScrollWheelBehavior.browse.switchesApp(optionHeld: true) == true
             && ScrollWheelBehavior.switchApps.switchesApp(optionHeld: false) == true
             && ScrollWheelBehavior.switchApps.switchesApp(optionHeld: true) == false
             && ScrollWheelBehavior.browseOnly.switchesApp(optionHeld: true) == false
-            && AppearAnimationStyle.allCases == [.roll, .flash]
+            && AppearAnimationStyle.allCases == expectedAppearCases
+            && decodedAppear == expectedAppearCases
+            && allAppearHaveZhLabels
+            && allAppearHaveEnLabels
+            && zhNoneAndCoinFlipMatch
+            && enNoneAndCoinFlipMatch
             && legacyScaleAppear == .roll
+            && removedLiquidAppear == .roll
+            && removedRadialAppear == .roll
+            && removedClockAppear == .roll
+            && explicitNoneAppear == .flash
             && explicitFlashAppear == .flash,
-        "ScrollWheelBehavior and ring-only AppearAnimationStyle [.roll, .flash] resolve accurately"
+        "ScrollWheelBehavior and all 5 AppearAnimationStyle animations (including Coin Flip, Mirror Flip & None) encode, decode, and localize cleanly"
     )
 
     // Dock badge normalization & multi-key lookup (bundleID, appPath, display/localized title)
@@ -732,17 +763,18 @@ do {
     )
 }
 
-// 5b. Radial app ordering & unlaunched filtering
+// 5b. Radial app ordering & content mode filtering
 do {
     let minData = "{}".data(using: .utf8)!
     let decodedSettings = try JSONDecoder().decode(StageSettings.self, from: minData)
     let decodedConfig = try JSONDecoder().decode(PersistedStageConfig.self, from: minData)
     expect(
         decodedSettings.radialAppOrderMode == .addedOrder
-            && decodedSettings.showInactiveAppsInRing == true
+            && decodedSettings.radialAppContent == .pinnedAll
+            && decodedConfig.ringAppOrder.isEmpty
             && decodedConfig.appUsageCounts.isEmpty
             && decodedConfig.appLastUsedTimestamps.isEmpty,
-        "RadialAppOrderMode and PersistedStageConfig usage maps decode with clean defaults"
+        "RadialAppOrderMode, RadialAppContentMode, and PersistedStageConfig.ringAppOrder decode with clean defaults"
     )
 
     let a = StageAppItem(bundleIdentifier: "com.test.a", displayName: "A", appPath: "/Applications/A.app")
@@ -752,72 +784,80 @@ do {
 
     var cfg = PersistedStageConfig(
         apps: items,
+        ringAppOrder: ["com.test.c", "com.test.a", "com.test.b"],
         settings: StageSettings(),
         appUsageCounts: ["com.test.c": 9, "com.test.a": 3],
         appLastUsedTimestamps: ["com.test.c": 200, "com.test.a": 100, "com.test.b": 300]
     )
     cfg.settings.radialAppOrderMode = .frequentFirst
-    cfg.settings.showInactiveAppsInRing = false
+    cfg.settings.radialAppContent = .pinnedRunning
     let rtData = try JSONEncoder().encode(cfg)
     let rtCfg = try JSONDecoder().decode(PersistedStageConfig.self, from: rtData)
     expect(
         rtCfg.appUsageCounts["com.test.c"] == 9
             && rtCfg.appLastUsedTimestamps["com.test.b"] == 300
+            && rtCfg.ringAppOrder == ["com.test.c", "com.test.a", "com.test.b"]
             && rtCfg.settings.radialAppOrderMode == .frequentFirst
-            && rtCfg.settings.showInactiveAppsInRing == false,
-        "PersistedStageConfig usage counts & radial ordering settings round-trip cleanly"
+            && rtCfg.settings.radialAppContent == .pinnedRunning,
+        "PersistedStageConfig ringAppOrder, usage counts & radial content settings round-trip cleanly"
     )
 
-    let addedRunningFirst = StageSettings.orderedRadialApps(
-        apps: items,
+    let addedFixed = StageSettings.composeRadialApps(
+        pinnedApps: items,
+        ringAppOrder: [],
+        runningRegularApps: [],
         runningBundleIDs: ["com.test.b"],
-        usageCounts: ["com.test.c": 10],
-        lastUsedTimestamps: [:],
+        ignoredRunningBundleIDs: [],
+        contentMode: .pinnedAll,
         orderMode: .addedOrder,
-        sortRunningFirst: true,
-        showInactiveApps: true
+        maxAppCount: 10
     )
     expect(
-        addedRunningFirst.map(\.bundleIdentifier) == ["com.test.b", "com.test.a", "com.test.c"],
-        "orderedRadialApps addedOrder keeps running first then added order"
+        addedFixed.map(\.bundleIdentifier) == ["com.test.a", "com.test.b", "com.test.c"],
+        "composeRadialApps pinnedAll + addedOrder locks positions regardless of running state"
     )
 
-    let frequentOrder = StageSettings.orderedRadialApps(
-        apps: items,
+    let frequentOrder = StageSettings.composeRadialApps(
+        pinnedApps: items,
+        ringAppOrder: [],
+        runningRegularApps: [],
         runningBundleIDs: ["com.test.a"],
-        usageCounts: ["com.test.c": 12, "com.test.a": 4, "com.test.b": 4],
-        lastUsedTimestamps: ["com.test.a": 50, "com.test.b": 90],
+        ignoredRunningBundleIDs: [],
+        contentMode: .pinnedAll,
         orderMode: .frequentFirst,
-        sortRunningFirst: true,
-        showInactiveApps: true
+        maxAppCount: 10,
+        usageCounts: ["com.test.c": 12, "com.test.a": 4, "com.test.b": 4],
+        lastUsedTimestamps: ["com.test.a": 50, "com.test.b": 90]
     )
     expect(
         frequentOrder.map(\.bundleIdentifier) == ["com.test.c", "com.test.b", "com.test.a"],
-        "orderedRadialApps frequentFirst ranks highest usage first with recency tie-breaker"
+        "composeRadialApps frequentFirst ranks highest usage first with recency tie-breaker"
     )
 
-    let filteredRunning = StageSettings.orderedRadialApps(
-        apps: items,
+    let filteredRunning = StageSettings.composeRadialApps(
+        pinnedApps: items,
+        ringAppOrder: [],
+        runningRegularApps: [],
         runningBundleIDs: ["com.test.c"],
-        usageCounts: [:],
-        lastUsedTimestamps: [:],
+        ignoredRunningBundleIDs: [],
+        contentMode: .pinnedRunning,
         orderMode: .addedOrder,
-        sortRunningFirst: true,
-        showInactiveApps: false
+        maxAppCount: 10
     )
-    let fallbackEmptyRunning = StageSettings.orderedRadialApps(
-        apps: items,
+    let fallbackEmptyRunning = StageSettings.composeRadialApps(
+        pinnedApps: items,
+        ringAppOrder: [],
+        runningRegularApps: [],
         runningBundleIDs: [],
-        usageCounts: [:],
-        lastUsedTimestamps: [:],
+        ignoredRunningBundleIDs: [],
+        contentMode: .pinnedRunning,
         orderMode: .addedOrder,
-        sortRunningFirst: true,
-        showInactiveApps: false
+        maxAppCount: 10
     )
     expect(
         filteredRunning.map(\.bundleIdentifier) == ["com.test.c"]
             && fallbackEmptyRunning.map(\.bundleIdentifier) == ["com.test.a", "com.test.b", "com.test.c"],
-        "orderedRadialApps hides unlaunched apps unless none are running (auto-fallback)"
+        "composeRadialApps pinnedRunning hides unlaunched apps unless none are running (auto-fallback)"
     )
 }
 
@@ -940,7 +980,7 @@ do {
     roundTripSettings.magnificationScale = 1.0
     roundTripSettings.indicatorStyle = .hidden
     roundTripSettings.animateOpeningApps = false
-    roundTripSettings.sortRunningAppsFirst = false
+    roundTripSettings.islandAppSource = .pinnedOnly
     roundTripSettings.islandPosition = .bottom
     roundTripSettings.scrollWheelBehavior = .switchApps
     let encodedSettings = try JSONEncoder().encode(roundTripSettings)
@@ -952,30 +992,30 @@ do {
             && decodedSettings.magnificationScale == 1.0
             && decodedSettings.indicatorStyle == .hidden
             && decodedSettings.animateOpeningApps == false
-            && decodedSettings.sortRunningAppsFirst == false
+            && decodedSettings.islandAppSource == .pinnedOnly
             && decodedSettings.islandPosition == .bottom
             && decodedSettings.scrollWheelBehavior == .switchApps,
         "Beta 2 StageSettings (language, customNumberSwitchModifiers, Dock controls) round-trip cleanly"
     )
 
-    // Collapsed Dynamic Island ordering matches slot 1..9 shortcut order (e.g. active is +1, 2nd icon is +2)
+    // Unified Dynamic Island pinned order never jumps on launch/quit
     let appAgy = StageAppItem(bundleIdentifier: "com.test.agy", displayName: "Antigravity", appPath: "/Applications/Antigravity.app")
     let appGpt = StageAppItem(bundleIdentifier: "com.test.gpt", displayName: "ChatGPT", appPath: "/Applications/ChatGPT.app")
     let appCode = StageAppItem(bundleIdentifier: "com.test.code", displayName: "VSCode", appPath: "/Applications/VSCode.app")
     let appClaude = StageAppItem(bundleIdentifier: "com.test.claude", displayName: "Claude", appPath: "/Applications/Claude.app")
     let stageOrder = [appGpt, appCode, appAgy, appClaude]
 
-    let collapsed = StageSettings.orderedCollapsedIslandApps(
-        apps: stageOrder,
-        activeBundleID: "com.test.agy",
+    let islandFixed = StageSettings.composeIslandApps(
+        pinnedApps: stageOrder,
+        runningRegularApps: [],
         runningBundleIDs: ["com.test.agy", "com.test.gpt", "com.test.code"],
-        sortRunningFirst: true
+        ignoredRunningBundleIDs: [],
+        sourceMode: .pinnedAndRunning
     )
     expect(
-        collapsed.active?.bundleIdentifier == "com.test.agy"
-            && collapsed.runningOthers.map(\.bundleIdentifier) == ["com.test.gpt", "com.test.code"]
-            && collapsed.allSlots.map(\.bundleIdentifier) == ["com.test.agy", "com.test.gpt", "com.test.code", "com.test.claude"],
-        "Collapsed island order places active at +1, second collapsed icon (ChatGPT) at +2, remaining running apps next, and inactive apps last"
+        islandFixed.pinned.map(\.bundleIdentifier) == ["com.test.gpt", "com.test.code", "com.test.agy", "com.test.claude"]
+            && islandFixed.all.map(\.bundleIdentifier) == ["com.test.gpt", "com.test.code", "com.test.agy", "com.test.claude"],
+        "Dynamic Island keeps pinned apps in strictly fixed user order without hoisting running or active apps"
     )
 
     // Magnification Off (1.0) yields 1.0 wave factor and zero headroom
@@ -1302,7 +1342,6 @@ do {
             && !motionPresetSettings.radialParticleEffects
             && motionPresetSettings.magnificationScale == 1.0
             && !motionPresetSettings.animateOpeningApps
-            && motionPresetSettings.windowPopAnimationStyle == .off
             && motionPresetSettings.appearAnimationStyle == .flash
             && !motionPresetSettings.smoothWindowTransitions
             && motionPresetSettings.animationSpeed == .fast
@@ -1321,7 +1360,6 @@ do {
             && motionPresetSettings.radialParticleEffects
             && motionPresetSettings.magnificationScale == 1.42
             && motionPresetSettings.animateOpeningApps
-            && motionPresetSettings.windowPopAnimationStyle == .off
             && motionPresetSettings.appearAnimationStyle == .roll
             && motionPresetSettings.smoothWindowTransitions
             && motionPresetSettings.animationSpeed == .fast
@@ -1399,6 +1437,402 @@ do {
             && unifiedDecoded.splitKeyboardMode == .modifierHold,
         "1-key unified control defaults cleanly, retires option_scroll, and checks app-vs-split conflicts"
     )
+
+    // v3: Adaptive Loop ring color theme, icon color extractor, & None-by-default split triggers
+    var adaptiveSettings = StageSettings()
+    adaptiveSettings.radialTheme = .adaptiveApp
+    let adaptiveData = try JSONEncoder().encode(adaptiveSettings)
+    let adaptiveDecoded = try JSONDecoder().decode(StageSettings.self, from: adaptiveData)
+    let unknownThemeDecoded = try JSONDecoder().decode(LoopAccentTheme.self, from: "\"unknown_future_theme\"".data(using: .utf8)!)
+    L10n.setLanguage(.zhHans)
+    let zhAdaptiveLabel = LoopAccentTheme.adaptiveApp.label
+    let zhSplitNoneLabel = SplitMouseTriggerMode.disabled.label
+    L10n.setLanguage(.en)
+    let enAdaptiveLabel = LoopAccentTheme.adaptiveApp.label
+    let enSplitNoneLabel = SplitMouseTriggerMode.disabled.label
+    L10n.setLanguage(.zhHans)
+    expect(
+        adaptiveDecoded.radialTheme == .adaptiveApp
+            && unknownThemeDecoded == .ocean
+            && zhAdaptiveLabel == "颜色自适应（跟随应用）"
+            && enAdaptiveLabel == "Adaptive (Follow App)"
+            && zhSplitNoneLabel == "无"
+            && enSplitNoneLabel == "None",
+        "v3 adaptiveApp theme & SplitMouseTriggerMode.disabled ('None'/'无') encode, decode, and localize cleanly"
+    )
+
+    func makeSolidIcon(_ color: NSColor, size: CGFloat = 64) -> NSImage {
+        NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            color.setFill()
+            rect.fill()
+            return true
+        }
+    }
+
+    let redIcon = makeSolidIcon(NSColor(srgbRed: 0.92, green: 0.14, blue: 0.18, alpha: 1.0))
+    let blueIcon = makeSolidIcon(NSColor(srgbRed: 0.10, green: 0.45, blue: 0.95, alpha: 1.0))
+    let whiteBgGreenEmblemIcon = NSImage(size: NSSize(width: 64, height: 64), flipped: false) { rect in
+        NSColor.white.setFill()
+        rect.fill()
+        NSColor(srgbRed: 0.12, green: 0.76, blue: 0.34, alpha: 1.0).setFill()
+        rect.insetBy(dx: 18, dy: 18).fill()
+        return true
+    }
+    let monochromeIcon = NSImage(size: NSSize(width: 64, height: 64), flipped: false) { rect in
+        NSColor(white: 0.96, alpha: 1.0).setFill()
+        rect.fill()
+        NSColor(white: 0.12, alpha: 1.0).setFill()
+        rect.insetBy(dx: 16, dy: 16).fill()
+        return true
+    }
+    let emptyIcon = NSImage(size: NSSize(width: 64, height: 64))
+
+    let redPalette = AppIconColorExtractor.extractPalette(from: redIcon)
+    let greenPalette = AppIconColorExtractor.extractPalette(from: whiteBgGreenEmblemIcon)
+    let monoPalette = AppIconColorExtractor.extractPalette(from: monochromeIcon)
+    let emptyPalette = AppIconColorExtractor.extractPalette(from: emptyIcon)
+
+    AppIconColorExtractor.shared.clearCache()
+    let cachedFirst = AppIconColorExtractor.shared.palette(for: redIcon, cacheKey: "v3-cache-test")
+    let cachedSecond = AppIconColorExtractor.shared.palette(for: blueIcon, cacheKey: "v3-cache-test")
+    AppIconColorExtractor.shared.clearCache()
+    let afterClear = AppIconColorExtractor.shared.palette(for: blueIcon, cacheKey: "v3-cache-test")
+
+    expect(
+        redPalette.primary.red > redPalette.primary.green && redPalette.primary.red > redPalette.primary.blue
+            && redPalette.secondary.red < redPalette.primary.red
+            && greenPalette.primary.green > greenPalette.primary.red && greenPalette.primary.green > greenPalette.primary.blue
+            && monoPalette == AdaptiveColorPair.neutralSlate
+            && emptyPalette == AdaptiveColorPair.neutralSlate
+            && cachedFirst == redPalette
+            && cachedSecond == cachedFirst
+            && afterClear.primary.blue > afterClear.primary.red,
+        "AppIconColorExtractor extracts dominant hues, ignores white backgrounds, falls back on monochrome/empty icons, and caches cleanly"
+    )
+
+    let explicitSplitJSON = """
+    {"splitMouseTrigger": "option_right", "splitKeyboardMode": "key_combo", "splitRingHotkeyEnabled": true, "splitRingShortcut": {"keyCode": 1, "modifiers": 2}}
+    """.data(using: .utf8)!
+    let explicitSplitDecoded = try JSONDecoder().decode(StageSettings.self, from: explicitSplitJSON)
+    let unknownSplitMouse = try JSONDecoder().decode(SplitMouseTriggerMode.self, from: "\"future_button\"".data(using: .utf8)!)
+    expect(
+        explicitSplitDecoded.splitMouseTrigger == .optionRight
+            && explicitSplitDecoded.splitKeyboardMode == .keyCombo
+            && explicitSplitDecoded.splitRingHotkeyEnabled == true
+            && explicitSplitDecoded.activeSplitRingShortcut == .optionS
+            && unknownSplitMouse == .disabled,
+        "User-customized standalone split triggers decode cleanly while unknown mouse triggers default to disabled"
+    )
+
+    // v3: Dynamic Island drag-to-split zones (primary & negative-X secondary) + Plan A unpin drop zone placement
+    let dragScreenPrimary = DisplayGeometry.ScreenInfo(
+        id: "drag-primary",
+        frameAppKit: CGRect(x: 0, y: 0, width: 1512, height: 982),
+        visibleFrameAppKit: CGRect(x: 0, y: 0, width: 1512, height: 950),
+        primaryHeight: 982
+    )
+    let dragScreenLeft = DisplayGeometry.ScreenInfo(
+        id: "drag-left",
+        frameAppKit: CGRect(x: -1920, y: 0, width: 1920, height: 1080),
+        visibleFrameAppKit: CGRect(x: -1920, y: 0, width: 1920, height: 1055),
+        primaryHeight: 982
+    )
+    let pVis = dragScreenPrimary.visibleFrameQuartz
+    let lVis = dragScreenLeft.visibleFrameQuartz
+
+    expect(
+        DisplayGeometry.islandDragSplitTarget(atQuartzPoint: CGPoint(x: pVis.minX + 80, y: pVis.minY + 80), on: dragScreenPrimary) == .topLeftQuarter
+            && DisplayGeometry.islandDragSplitTarget(atQuartzPoint: CGPoint(x: pVis.maxX - 80, y: pVis.minY + 80), on: dragScreenPrimary) == .topRightQuarter
+            && DisplayGeometry.islandDragSplitTarget(atQuartzPoint: CGPoint(x: pVis.minX + 80, y: pVis.maxY - 80), on: dragScreenPrimary) == .bottomLeftQuarter
+            && DisplayGeometry.islandDragSplitTarget(atQuartzPoint: CGPoint(x: pVis.maxX - 80, y: pVis.maxY - 80), on: dragScreenPrimary) == .bottomRightQuarter
+            && DisplayGeometry.islandDragSplitTarget(atQuartzPoint: CGPoint(x: pVis.minX + 180, y: pVis.midY), on: dragScreenPrimary) == .leftHalf
+            && DisplayGeometry.islandDragSplitTarget(atQuartzPoint: CGPoint(x: pVis.maxX - 180, y: pVis.midY), on: dragScreenPrimary) == .rightHalf
+            && DisplayGeometry.islandDragSplitTarget(atQuartzPoint: CGPoint(x: pVis.midX, y: pVis.minY + 60), on: dragScreenPrimary) == .topHalf
+            && DisplayGeometry.islandDragSplitTarget(atQuartzPoint: CGPoint(x: pVis.midX, y: pVis.maxY - 60), on: dragScreenPrimary) == .bottomHalf
+            && DisplayGeometry.islandDragSplitTarget(atQuartzPoint: CGPoint(x: pVis.midX, y: pVis.midY), on: dragScreenPrimary) == .maximize
+            && DisplayGeometry.islandDragSplitTarget(atQuartzPoint: CGPoint(x: lVis.minX + 120, y: lVis.midY), on: dragScreenLeft) == .leftHalf
+            && DisplayGeometry.islandDragSplitTarget(atQuartzPoint: CGPoint(x: lVis.midX, y: lVis.midY), on: dragScreenLeft) == .maximize,
+        "DisplayGeometry.islandDragSplitTarget resolves all 9 desktop split zones across primary and negative-X displays"
+    )
+
+    let topIslandAppKit = CGRect(x: 500, y: 890, width: 512, height: 60)
+    let botIslandAppKit = CGRect(x: 500, y: 0, width: 512, height: 60)
+    let leftIslandAppKit = CGRect(x: 0, y: 260, width: 64, height: 420)
+    let rightIslandAppKit = CGRect(x: 1448, y: 260, width: 64, height: 420)
+
+    let unpinTop = DisplayGeometry.islandUnpinZoneRectAppKit(forIslandFrameAppKit: topIslandAppKit, edge: .top, screen: dragScreenPrimary)
+    let unpinBot = DisplayGeometry.islandUnpinZoneRectAppKit(forIslandFrameAppKit: botIslandAppKit, edge: .bottom, screen: dragScreenPrimary)
+    let unpinLeft = DisplayGeometry.islandUnpinZoneRectAppKit(forIslandFrameAppKit: leftIslandAppKit, edge: .left, screen: dragScreenPrimary)
+    let unpinRight = DisplayGeometry.islandUnpinZoneRectAppKit(forIslandFrameAppKit: rightIslandAppKit, edge: .right, screen: dragScreenPrimary)
+
+    expect(
+        unpinTop.maxY < topIslandAppKit.minY
+            && abs(unpinTop.midX - topIslandAppKit.midX) <= 1
+            && unpinBot.minY > botIslandAppKit.maxY
+            && abs(unpinBot.midX - botIslandAppKit.midX) <= 1
+            && unpinLeft.minX > leftIslandAppKit.maxX
+            && abs(unpinLeft.midY - leftIslandAppKit.midY) <= 1
+            && unpinRight.maxX < rightIslandAppKit.minX
+            && abs(unpinRight.midY - rightIslandAppKit.midY) <= 1
+            && dragScreenPrimary.visibleFrameAppKit.contains(unpinTop)
+            && dragScreenPrimary.visibleFrameAppKit.contains(unpinBot)
+            && dragScreenPrimary.visibleFrameAppKit.contains(unpinLeft)
+            && dragScreenPrimary.visibleFrameAppKit.contains(unpinRight),
+        "DisplayGeometry.islandUnpinZoneRectAppKit positions Plan A unpin capsule cleanly along all 4 island edges"
+    )
+
+    // v3: Legacy app-layer settings migration & decoupled 3-tier Island / Ring architecture
+    let legacyRunningAllJSON = """
+    {"radialAppSource": "running_only", "showInactiveAppsInRing": true}
+    """.data(using: .utf8)!
+    let legacyPinnedRunningJSON = """
+    {"radialAppSource": "pinned_only", "showInactiveAppsInRing": false}
+    """.data(using: .utf8)!
+    let migratedRunningAll = try JSONDecoder().decode(StageSettings.self, from: legacyRunningAllJSON)
+    let migratedPinnedRunning = try JSONDecoder().decode(StageSettings.self, from: legacyPinnedRunningJSON)
+    let minimalContent = try JSONDecoder().decode(StageSettings.self, from: "{}".data(using: .utf8)!)
+    expect(
+        migratedRunningAll.radialAppContent == .runningAll
+            && migratedPinnedRunning.radialAppContent == .pinnedRunning
+            && minimalContent.radialAppContent == .pinnedAll,
+        "Legacy radialAppSource / showInactiveAppsInRing migrate cleanly to RadialAppContentMode"
+    )
+
+    // Clock position labels match 12-o'clock clockwise radial sectors
+    expect(
+        (0..<4).map { StageSettings.clockPositionLabel(index: $0, total: 4) } == ["12:00", "3:00", "6:00", "9:00"]
+            && (0..<6).map { StageSettings.clockPositionLabel(index: $0, total: 6) } == ["12:00", "2:00", "4:00", "6:00", "8:00", "10:00"]
+            && (0..<8).map { StageSettings.clockPositionLabel(index: $0, total: 8) } == ["12:00", "1:30", "3:00", "4:30", "6:00", "7:30", "9:00", "10:30"],
+        "StageSettings.clockPositionLabel maps radial slots cleanly to 12-hour clock directions"
+    )
+
+    // v3: One-time migration resets pre-v3 standalone split triggers (e.g. Left Control) to None, preserving post-v3 explicit edits
+    let preV3JSON = """
+    {"splitKeyboardMode": "modifier_hold", "splitModifierKey": "left_control", "splitMouseTrigger": "option_middle", "splitRingHotkeyEnabled": true, "splitRingShortcut": {"keyCode": 1, "modifiers": 2}}
+    """.data(using: .utf8)!
+    var migratedSettings = try JSONDecoder().decode(StageSettings.self, from: preV3JSON)
+    let versionBeforeMigration = migratedSettings.settingsVersion
+    let didMigrateFirst = migratedSettings.migrateIfNeeded()
+    let resetSnapshot = (
+        migratedSettings.settingsVersion == StageSettings.currentSettingsVersion
+            && migratedSettings.splitKeyboardMode == .disabled
+            && migratedSettings.splitMouseTrigger == .disabled
+            && !migratedSettings.splitRingHotkeyEnabled
+            && migratedSettings.splitRingShortcut == nil
+    )
+    migratedSettings.splitKeyboardMode = .modifierHold
+    migratedSettings.splitModifierKey = .leftControl
+    let didMigrateSecond = migratedSettings.migrateIfNeeded()
+    expect(
+        versionBeforeMigration == 2
+            && didMigrateFirst
+            && resetSnapshot
+            && !didMigrateSecond
+            && migratedSettings.splitKeyboardMode == .modifierHold
+            && migratedSettings.splitModifierKey == .leftControl,
+        "v3 migrateIfNeeded resets pre-v3 standalone split triggers once while preserving post-v3 user customizations"
+    )
+
+    // v4: Option+Space migrates to Cursor Island while preserving custom toggle shortcuts
+    let preV4DefaultJSON = """
+    {"settingsVersion": 3, "toggleHotkey": "option_space"}
+    """.data(using: .utf8)!
+    var migratedV4Default = try JSONDecoder().decode(StageSettings.self, from: preV4DefaultJSON)
+    let didMigV4 = migratedV4Default.migrateIfNeeded()
+    let customToggleCombo = CustomKeyCombo(keyCode: 40, modifiers: CustomKeyCombo.modCommand | CustomKeyCombo.modShift)
+    let preV4CustomJSON = """
+    {"settingsVersion": 3, "toggleHotkey": "option_space", "customToggleShortcut": {"keyCode": 40, "modifiers": 12}}
+    """.data(using: .utf8)!
+    var migratedV4Custom = try JSONDecoder().decode(StageSettings.self, from: preV4CustomJSON)
+    _ = migratedV4Custom.migrateIfNeeded()
+    expect(
+        didMigV4
+            && migratedV4Default.settingsVersion == StageSettings.currentSettingsVersion
+            && migratedV4Default.toggleHotkey == .disabled
+            && migratedV4Default.effectiveToggleShortcut == nil
+            && migratedV4Default.effectiveCursorIslandShortcut == .optionSpace
+            && migratedV4Custom.effectiveToggleShortcut == customToggleCombo
+            && migratedV4Custom.effectiveCursorIslandShortcut == .optionSpace,
+        "v4 migrateIfNeeded promotes Option+Space to Cursor Island while preserving customized Toggle Dynamic Island shortcuts"
+    )
+
+    // DisplayGeometry.cursorIslandFrameAppKit: centering, anchorRatioX, edge clamping & secondary display
+    let primaryCursorScr = DisplayGeometry.ScreenInfo(
+        id: "cursor-primary",
+        frameAppKit: CGRect(x: 0, y: 0, width: 1512, height: 982),
+        visibleFrameAppKit: CGRect(x: 0, y: 0, width: 1512, height: 944),
+        primaryHeight: 982
+    )
+    let extCursorScr = DisplayGeometry.ScreenInfo(
+        id: "cursor-ext",
+        frameAppKit: CGRect(x: -1920, y: 0, width: 1920, height: 1080),
+        visibleFrameAppKit: CGRect(x: -1920, y: 0, width: 1920, height: 1055),
+        primaryHeight: 982
+    )
+    let centeredCI = DisplayGeometry.cursorIslandFrameAppKit(
+        anchorAppKit: CGPoint(x: 756, y: 460),
+        islandSize: CGSize(width: 420, height: 68),
+        topHeadroom: 54,
+        screen: primaryCursorScr
+    )
+    let leftEdgeCI = DisplayGeometry.cursorIslandFrameAppKit(
+        anchorAppKit: CGPoint(x: 18, y: 400),
+        islandSize: CGSize(width: 420, height: 68),
+        topHeadroom: 54,
+        screen: primaryCursorScr
+    )
+    let topRightCI = DisplayGeometry.cursorIslandFrameAppKit(
+        anchorAppKit: CGPoint(x: 1500, y: 940),
+        islandSize: CGSize(width: 420, height: 68),
+        topHeadroom: 54,
+        screen: primaryCursorScr
+    )
+    let extCI = DisplayGeometry.cursorIslandFrameAppKit(
+        anchorAppKit: CGPoint(x: -1880, y: 500),
+        islandSize: CGSize(width: 420, height: 68),
+        topHeadroom: 54,
+        screen: extCursorScr
+    )
+    expect(
+        abs(centeredCI.capsule.midX - 756) <= 1
+            && abs(centeredCI.anchorRatioX - 0.5) < 0.02
+            && primaryCursorScr.visibleFrameAppKit.contains(centeredCI.panel)
+            && leftEdgeCI.capsule.minX >= primaryCursorScr.visibleFrameAppKit.minX + 12
+            && leftEdgeCI.anchorRatioX <= 0.12
+            && primaryCursorScr.visibleFrameAppKit.contains(topRightCI.panel)
+            && topRightCI.anchorRatioX >= 0.88
+            && extCursorScr.visibleFrameAppKit.contains(extCI.panel)
+            && extCI.capsule.minX >= extCursorScr.visibleFrameAppKit.minX + 12,
+        "DisplayGeometry.cursorIslandFrameAppKit centers under cursor, clears top headroom, and clamps cleanly across primary and secondary edges"
+    )
+
+    // Decoupled 3-tier AppListSourceMode + RadialAppContentMode + per-app pinInIsland / pinInRing + independent ringAppOrder
+    let legacyAppJSON = """
+    {"bundleIdentifier": "com.legacy.app", "displayName": "Legacy", "appPath": "/Applications/Legacy.app"}
+    """.data(using: .utf8)!
+    let decodedLegacyApp = try JSONDecoder().decode(StageAppItem.self, from: legacyAppJSON)
+    let splitPinApp = StageAppItem(
+        bundleIdentifier: "com.split.pin",
+        displayName: "SplitPin",
+        appPath: "/Applications/SplitPin.app",
+        pinInIsland: true,
+        pinInRing: false
+    )
+    let decodedSplitPinApp = try JSONDecoder().decode(StageAppItem.self, from: try JSONEncoder().encode(splitPinApp))
+    L10n.setLanguage(.zhHans)
+    let zhSourceLabelsOK = AppListSourceMode.allCases.allSatisfy { !$0.label.isEmpty && !$0.detail.isEmpty }
+        && RadialAppContentMode.allCases.allSatisfy { !$0.label.isEmpty && !$0.detail.isEmpty }
+        && AppManagerTab.allCases.allSatisfy { !$0.label.isEmpty }
+    L10n.setLanguage(.en)
+    let enSourceLabelsOK = AppListSourceMode.allCases.allSatisfy { !$0.label.isEmpty && !$0.detail.isEmpty }
+        && RadialAppContentMode.allCases.allSatisfy { !$0.label.isEmpty && !$0.detail.isEmpty }
+        && AppManagerTab.allCases.allSatisfy { !$0.label.isEmpty }
+    L10n.setLanguage(.zhHans)
+    let defaultSourceSettings = StageSettings()
+    expect(
+        decodedLegacyApp.pinInIsland
+            && decodedLegacyApp.pinInRing
+            && decodedSplitPinApp.pinInIsland
+            && !decodedSplitPinApp.pinInRing
+            && zhSourceLabelsOK
+            && enSourceLabelsOK
+            && defaultSourceSettings.islandAppSource == .pinnedAndRunning
+            && defaultSourceSettings.radialAppContent == .pinnedAll
+            && defaultSourceSettings.radialMaxAppCount == 10,
+        "StageAppItem decoupled pin flags, localized layer enums, and StageSettings defaults encode/decode cleanly"
+    )
+
+    let pinBoth = StageAppItem(bundleIdentifier: "com.app.both", displayName: "Both", appPath: "/A/Both.app", pinInIsland: true, pinInRing: true)
+    let pinIslandOnly = StageAppItem(bundleIdentifier: "com.app.island", displayName: "IslandOnly", appPath: "/A/I.app", pinInIsland: true, pinInRing: false)
+    let pinRingOnly = StageAppItem(bundleIdentifier: "com.app.ring", displayName: "RingOnly", appPath: "/A/R.app", pinInIsland: false, pinInRing: true)
+    let pinRing2 = StageAppItem(bundleIdentifier: "com.app.ring2", displayName: "Ring2", appPath: "/A/R2.app", pinInIsland: true, pinInRing: true)
+    let trans1 = StageAppItem(bundleIdentifier: "com.app.trans1", displayName: "Trans1", appPath: "/A/T1.app")
+    let trans2 = StageAppItem(bundleIdentifier: "com.app.trans2", displayName: "Trans2", appPath: "/A/T2.app")
+    let transIgnored = StageAppItem(bundleIdentifier: "com.app.ignored", displayName: "Ignored", appPath: "/A/Ig.app")
+    let pinnedPool = [pinBoth, pinIslandOnly, pinRingOnly, pinRing2]
+    let runningPool = [pinBoth, pinRingOnly, trans1, trans2, transIgnored]
+    let runningIDSet: Set<String> = ["com.app.both", "com.app.ring", "com.app.trans1", "com.app.trans2", "com.app.ignored"]
+    let ignoredSet: Set<String> = ["com.app.ignored"]
+    let mruTimes: [String: Double] = ["com.app.trans2": 900, "com.app.trans1": 300, "com.app.ring": 600, "com.app.both": 200]
+
+    // Independent ringAppOrder preserves Ring order distinct from apps (Island) order and appends new Ring items
+    let customRingOrder = ["com.app.ring2", "com.app.ring"]
+    let resolvedRing = StageSettings.resolvedRingPinnedApps(pinnedApps: pinnedPool, ringAppOrder: customRingOrder)
+    expect(
+        resolvedRing.map(\.bundleIdentifier) == ["com.app.ring2", "com.app.ring", "com.app.both"],
+        "StageSettings.resolvedRingPinnedApps maintains independent Ring order and excludes non-Ring items"
+    )
+
+    let islandHybrid = StageSettings.composeIslandApps(
+        pinnedApps: pinnedPool,
+        runningRegularApps: runningPool,
+        runningBundleIDs: runningIDSet,
+        ignoredRunningBundleIDs: ignoredSet,
+        sourceMode: .pinnedAndRunning
+    )
+    let islandPinnedOnly = StageSettings.composeIslandApps(
+        pinnedApps: pinnedPool,
+        runningRegularApps: runningPool,
+        runningBundleIDs: runningIDSet,
+        ignoredRunningBundleIDs: ignoredSet,
+        sourceMode: .pinnedOnly
+    )
+    let islandRunningOnly = StageSettings.composeIslandApps(
+        pinnedApps: pinnedPool,
+        runningRegularApps: runningPool,
+        runningBundleIDs: runningIDSet,
+        ignoredRunningBundleIDs: ignoredSet,
+        sourceMode: .runningOnly
+    )
+    expect(
+        islandHybrid.pinned.map(\.bundleIdentifier) == ["com.app.both", "com.app.island", "com.app.ring2"]
+            && islandHybrid.transientRunning.map(\.bundleIdentifier) == ["com.app.ring", "com.app.trans1", "com.app.trans2"]
+            && islandPinnedOnly.transientRunning.isEmpty
+            && islandPinnedOnly.all.map(\.bundleIdentifier) == ["com.app.both", "com.app.island", "com.app.ring2"]
+            && islandRunningOnly.pinned.map(\.bundleIdentifier) == ["com.app.both"]
+            && islandRunningOnly.all.map(\.bundleIdentifier) == ["com.app.both", "com.app.ring", "com.app.trans1", "com.app.trans2"],
+        "StageSettings.composeIslandApps keeps strictly fixed Island order, decouples pinInIsland & filters ignored apps"
+    )
+
+    let radialPinnedAll = StageSettings.composeRadialApps(
+        pinnedApps: pinnedPool,
+        ringAppOrder: customRingOrder,
+        runningRegularApps: runningPool,
+        runningBundleIDs: runningIDSet,
+        ignoredRunningBundleIDs: ignoredSet,
+        contentMode: .pinnedAll,
+        orderMode: .addedOrder,
+        maxAppCount: 6,
+        lastUsedTimestamps: mruTimes
+    )
+    let radialPinnedRunning = StageSettings.composeRadialApps(
+        pinnedApps: pinnedPool,
+        ringAppOrder: customRingOrder,
+        runningRegularApps: runningPool,
+        runningBundleIDs: runningIDSet,
+        ignoredRunningBundleIDs: ignoredSet,
+        contentMode: .pinnedRunning,
+        orderMode: .addedOrder,
+        maxAppCount: 6,
+        lastUsedTimestamps: mruTimes
+    )
+    let radialRunningAll = StageSettings.composeRadialApps(
+        pinnedApps: pinnedPool,
+        ringAppOrder: customRingOrder,
+        runningRegularApps: runningPool,
+        runningBundleIDs: runningIDSet,
+        ignoredRunningBundleIDs: ignoredSet,
+        contentMode: .runningAll,
+        orderMode: .addedOrder,
+        maxAppCount: 6,
+        lastUsedTimestamps: mruTimes
+    )
+    expect(
+        radialPinnedAll.map(\.bundleIdentifier) == ["com.app.ring2", "com.app.ring", "com.app.both"]
+            && radialPinnedRunning.map(\.bundleIdentifier) == ["com.app.ring", "com.app.both"]
+            && radialRunningAll.map(\.bundleIdentifier) == ["com.app.trans2", "com.app.ring", "com.app.trans1", "com.app.both"],
+        "StageSettings.composeRadialApps enforces independent ringAppOrder across pinnedAll, pinnedRunning & spatial runningAll MRU modes"
+    )
 }
 
 // 6. Manual curation check: scanAllInstalledApps works cleanly for manual picker
@@ -1406,6 +1840,65 @@ do {
     let discovery = AppDiscoveryService()
     let all = discovery.scanAllInstalledApps()
     expect(all.count >= 5, "Installed apps scanner available for manual '+' picker (\(all.count) apps)")
+}
+
+// 7. Regression tests for v4 customToggleShortcut migration & 3-tier StageCoordinator invariants
+do {
+    var legacyCustomOptionSpace = StageSettings()
+    legacyCustomOptionSpace.settingsVersion = 3
+    legacyCustomOptionSpace.toggleHotkey = .optionSpace
+    legacyCustomOptionSpace.customToggleShortcut = .optionSpace
+    legacyCustomOptionSpace.migrateIfNeeded()
+
+    var legacyCustomOther = StageSettings()
+    legacyCustomOther.settingsVersion = 3
+    legacyCustomOther.customToggleShortcut = CustomKeyCombo(keyCode: 12, modifiers: CustomKeyCombo.modControl | CustomKeyCombo.modOption)
+    legacyCustomOther.migrateIfNeeded()
+
+    expect(
+        legacyCustomOptionSpace.customToggleShortcut == nil
+            && legacyCustomOptionSpace.toggleHotkey == .disabled
+            && legacyCustomOptionSpace.effectiveToggleShortcut == nil
+            && legacyCustomOptionSpace.effectiveCursorIslandShortcut == .optionSpace
+            && legacyCustomOther.customToggleShortcut == CustomKeyCombo(keyCode: 12, modifiers: CustomKeyCombo.modControl | CustomKeyCombo.modOption)
+            && legacyCustomOther.effectiveToggleShortcut != nil,
+        "v4 migrateIfNeeded clears colliding custom Option+Space toggle shortcut while preserving distinct custom toggles"
+    )
+
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("iring-selftest-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    MainActor.assumeIsolated {
+        let store = PersistenceStore(directoryURL: tmpDir)
+        let coord = StageCoordinator(persistence: store)
+        let islandA = StageAppItem(bundleIdentifier: "com.test.islandA", displayName: "Island A", appPath: "/Applications/Safari.app", pinInIsland: true, pinInRing: false)
+        let islandB = StageAppItem(bundleIdentifier: "com.test.islandB", displayName: "Island B", appPath: "/Applications/TextEdit.app", pinInIsland: true, pinInRing: false)
+        let ringOnly = StageAppItem(bundleIdentifier: "com.test.ringOnly", displayName: "Ring Only", appPath: "/Applications/Preview.app", pinInIsland: false, pinInRing: true)
+
+        coord.addApp(islandA, pinInIsland: true, pinInRing: false)
+        coord.addApp(islandB, pinInIsland: true, pinInRing: false)
+        coord.addApp(ringOnly, pinInIsland: false, pinInRing: true)
+        coord.ignoreRunningApp(bundleID: ringOnly.bundleIdentifier)
+        coord.setPinState(for: ringOnly, inIsland: true)
+
+        let clearedIgnore = !coord.settings.ignoredRunningBundleIDs.contains(ringOnly.bundleIdentifier)
+        let pinnedNow = coord.isPinnedInIsland(ringOnly.bundleIdentifier)
+
+        // Reset ringOnly back to Ring-only and ensure moveApp does not reorder a pinned Island item onto a non-Island target
+        coord.setPinState(for: ringOnly, inIsland: false, inRing: true)
+        let orderBefore = coord.apps.map(\.bundleIdentifier)
+        coord.moveApp(fromBundleID: islandA.bundleIdentifier, toBundleID: ringOnly.bundleIdentifier)
+        let orderAfter = coord.apps.map(\.bundleIdentifier)
+
+        coord.saveImmediately()
+        let savedExists = FileManager.default.fileExists(atPath: store.configURL.path)
+
+        expect(
+            clearedIgnore && pinnedNow && orderBefore == orderAfter && savedExists,
+            "StageCoordinator setPinState clears ignoredRunningBundleIDs, moveApp protects pinned Island order, and saveImmediately persists"
+        )
+    }
 }
 
 print("\nResults: \(passed) passed, \(failed) failed.")

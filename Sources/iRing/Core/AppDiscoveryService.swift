@@ -3,76 +3,9 @@ import Darwin
 import Foundation
 
 public final class AppDiscoveryService {
-    /// Priority-ordered known mainstream AI desktop apps on macOS.
-    private static let knownBundleIDs: [(bundleID: String, preferredName: String)] = [
-        ("com.openai.codex", "ChatGPT"),
-        ("com.openai.chat", "ChatGPT"),
-        ("com.anthropic.claudefordesktop", "Claude"),
-        ("com.google.GeminiMacOS", "Gemini"),
-        ("com.bot.pc.doubao", "豆包"),
-        ("com.tencent.yuanbao", "元宝"),
-        ("com.anysphere.sand", "Grok Bot"),
-        ("ai.perplexity.mac", "Perplexity"),
-        ("com.moonshot.kimi", "Kimi"),
-        ("com.deepseek.chat", "DeepSeek"),
-        ("com.kangfenmao.CherryStudio", "Cherry Studio"),
-        ("xyz.chatboxapp.app", "Chatbox"),
-        ("com.todesktop.230313mzl4w4u92", "Cursor"),
-        ("com.codeium.windsurf", "Windsurf"),
-        ("com.trae.app", "Trae")
-    ]
-
-    private static let keywordHints = [
-        "chatgpt", "claude", "gemini", "doubao", "豆包", "yuanbao", "元宝",
-        "grok", "perplexity", "kimi", "deepseek", "cherry studio", "chatbox",
-        "cursor", "poe", "monica", "ollama", "lm studio", "jan"
-    ]
-
     private var iconCache: [String: NSImage] = [:]
 
     public init() {}
-
-    /// Discover installed AI desktop apps from `/Applications` and `~/Applications`.
-    public func discoverInstalledAIApps() -> [StageAppItem] {
-        let allApps = scanAllInstalledApps()
-        var byBundleID: [String: StageAppItem] = [:]
-        for item in allApps {
-            if byBundleID[item.bundleIdentifier] == nil {
-                byBundleID[item.bundleIdentifier] = item
-            }
-        }
-
-        var result: [StageAppItem] = []
-        var seen: Set<String> = []
-
-        // 1. Add known AI apps in curated priority order
-        for known in Self.knownBundleIDs {
-            if var found = byBundleID[known.bundleID], !seen.contains(found.bundleIdentifier) {
-                if found.displayName.isEmpty {
-                    found.displayName = known.preferredName
-                }
-                result.append(found)
-                seen.insert(found.bundleIdentifier)
-            }
-        }
-
-        // 2. Add any additional installed apps matching AI name/bundle hints (excluding browsers & iRing itself by default)
-        let excludedKeywords = ["browser", "chrome", "safari", "edge", "firefox", "aistage", "iring", "ide", "antigravity"]
-        for item in allApps {
-            guard !seen.contains(item.bundleIdentifier) else { continue }
-            let lowerName = item.displayName.lowercased()
-            let lowerBID = item.bundleIdentifier.lowercased()
-            if excludedKeywords.contains(where: { lowerName.contains($0) || lowerBID.contains($0) }) {
-                continue
-            }
-            if Self.keywordHints.contains(where: { lowerName.contains($0) || lowerBID.contains($0) }) {
-                result.append(item)
-                seen.insert(item.bundleIdentifier)
-            }
-        }
-
-        return result
-    }
 
     /// Scan all `.app` bundles inside `/Applications` and `~/Applications`.
     public func scanAllInstalledApps() -> [StageAppItem] {

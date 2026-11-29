@@ -2,21 +2,21 @@
 import PackageDescription
 
 let package = Package(
-    name: "AIStage",
+    name: "iRing",
     platforms: [
         .macOS(.v15)
     ],
     products: [
-        .executable(name: "AIStage", targets: ["AIStage"]),
-        .library(name: "AIStageCore", targets: ["AIStageCore"])
+        .executable(name: "iRing", targets: ["iRing"]),
+        .library(name: "iRingCore", targets: ["iRingCore"])
     ],
     dependencies: [
         .package(path: "Packages/Vortex")
     ],
     targets: [
         .target(
-            name: "AIStageCore",
-            path: "Sources/AIStage",
+            name: "iRingCore",
+            path: "Sources/iRing",
             exclude: ["App", "UI"],
             swiftSettings: [
                 .swiftLanguageMode(.v5)
@@ -25,17 +25,16 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("Carbon"),
-                .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("ServiceManagement")
             ]
         ),
         .executableTarget(
-            name: "AIStage",
+            name: "iRing",
             dependencies: [
-                "AIStageCore",
+                "iRingCore",
                 .product(name: "Vortex", package: "Vortex")
             ],
-            path: "Sources/AIStage",
+            path: "Sources/iRing",
             exclude: ["Models", "Core"],
             swiftSettings: [
                 .swiftLanguageMode(.v5)
@@ -45,16 +44,13 @@ let package = Package(
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("Carbon"),
-                .linkedFramework("Metal"),
-                .linkedFramework("MetalKit"),
-                .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("ServiceManagement")
             ]
         ),
         .executableTarget(
-            name: "AIStageSelfTest",
-            dependencies: ["AIStageCore"],
-            path: "Tests/AIStageSelfTest",
+            name: "iRingSelfTest",
+            dependencies: ["iRingCore"],
+            path: "Tests/iRingSelfTest",
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]

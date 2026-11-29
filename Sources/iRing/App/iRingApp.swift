@@ -1,22 +1,23 @@
-import AIStageCore
+import iRingCore
 import AppKit
 import Foundation
 
 @main
 @MainActor
-final class AIStageAppDelegate: NSObject, NSApplicationDelegate {
+final class iRingAppDelegate: NSObject, NSApplicationDelegate {
     private var coordinator: StageCoordinator!
     private var dockController: DockPanelController!
+    private var cursorIslandController: CursorIslandController!
     private var loopRadialController: LoopRadialController!
     private var menuBarController: MenuBarController!
 
-    private static var retainedDelegate: AIStageAppDelegate?
+    private static var retainedDelegate: iRingAppDelegate?
 
     static func main() {
         let app = NSApplication.shared
-        // Accessory app: keeps the left-edge Liquid Glass Dock non-activating (zero focus steal on switch)
+        // Accessory app: keeps the Dynamic Island non-activating (zero focus steal on switch)
         app.setActivationPolicy(.accessory)
-        let delegate = AIStageAppDelegate()
+        let delegate = iRingAppDelegate()
         retainedDelegate = delegate
         app.delegate = delegate
         withExtendedLifetime(delegate) {
@@ -29,7 +30,7 @@ final class AIStageAppDelegate: NSObject, NSApplicationDelegate {
             let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
                 .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
             if !others.isEmpty {
-                NSLog("[AIStage] Another instance is already running; bringing existing instance forward.")
+                NSLog("[iRing] Another instance is already running; bringing existing instance forward.")
                 others.first?.activate(options: [])
                 NSApp.terminate(nil)
                 return
@@ -38,7 +39,28 @@ final class AIStageAppDelegate: NSObject, NSApplicationDelegate {
 
         coordinator = StageCoordinator()
         dockController = DockPanelController(coordinator: coordinator)
+        cursorIslandController = CursorIslandController(
+            coordinator: coordinator,
+            onOpenAddApp: { [weak self] in
+                self?.dockController.showAddAppWindow(initialTab: .island)
+            },
+            onOpenSettings: { [weak self] in
+                self?.dockController.showSettingsWindow()
+            }
+        )
+        coordinator.onCursorIslandSummonRequested = { [weak self] holdModifier in
+            self?.cursorIslandController.toggleOrSummon(holdModifier: holdModifier)
+        }
+        coordinator.onCursorIslandDismissRequested = { [weak self] in
+            self?.cursorIslandController.dismiss(animated: true, committed: false)
+        }
+        coordinator.onCursorIslandKeyEvent = { [weak self] keyCode, flags in
+            self?.cursorIslandController.handleKeyEvent(keyCode: keyCode, flags: flags) ?? false
+        }
         loopRadialController = LoopRadialController(coordinator: coordinator)
+        coordinator.onRadialCancelPendingSession = { [weak self] in
+            self?.loopRadialController.cancelSessionIfNeeded()
+        }
         coordinator.onAccessibilityTrustChanged = { [weak self] trusted in
             if trusted {
                 self?.loopRadialController.refreshEventTapIfTrusted()
@@ -55,5 +77,9 @@ final class AIStageAppDelegate: NSObject, NSApplicationDelegate {
             dockController?.showSettingsWindow()
         }
         return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        coordinator?.saveImmediately()
     }
 }

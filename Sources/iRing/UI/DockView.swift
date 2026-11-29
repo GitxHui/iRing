@@ -1,9 +1,8 @@
-import AIStageCore
+import iRingCore
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
-private struct DockCellCentersKey: PreferenceKey {
+struct DockCellCentersKey: PreferenceKey {
     static let defaultValue: [String: CGPoint] = [:]
     static func reduce(value: inout [String: CGPoint], nextValue: () -> [String: CGPoint]) {
         value.merge(nextValue()) { _, new in new }
@@ -19,10 +18,12 @@ public struct DockView: View {
     let currentPanelFrameAppKit: () -> CGRect
     let onOpenAddApp: () -> Void
     let onOpenSettings: () -> Void
+    let onBeginIconDrag: (StageAppItem, CGPoint) -> Void
+    let onUpdateIconDrag: (CGPoint) -> Void
+    let onEndIconDrag: (CGPoint) -> Void
 
     @Namespace private var glassSelectionNS
     @State private var hoveredBundleID: String?
-    @State private var draggingBundleID: String?
     @State private var cellCenters: [String: CGPoint] = [:]
 
     private var iconSize: CGFloat { CGFloat(coordinator.settings.iconSize) }
@@ -84,6 +85,7 @@ public struct DockView: View {
             }
             if changed {
                 cellCenters = updated
+                interactionState.cellCentersInPanel = updated
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: rootAlignment)
@@ -92,6 +94,7 @@ public struct DockView: View {
     private func magnificationScale(for bundleID: String) -> CGFloat {
         guard coordinator.settings.dockShape == .dynamicIsland,
               coordinator.settings.magnificationScale > 1.01,
+              !interactionState.isDraggingAppIcon,
               let pointer = interactionState.pointerInPanel,
               let center = cellCenters[bundleID]
         else { return 1.0 }
@@ -361,7 +364,14 @@ public struct DockView: View {
             .interpolation(.high)
             .scaledToFit()
             .frame(width: size, height: size)
-            .opacity(isActive ? 1.0 : 0.86)
+            .opacity(isActive ? 1.0 : 0.78)
+            .padding(isActive ? 2 : 0)
+            .background {
+                if isActive {
+                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                        .fill(isAppleGlassIsland ? Color.primary.opacity(0.14) : Color.white.opacity(0.20))
+                }
+            }
             .shadow(color: Color.black.opacity(isActive ? 0.22 : 0.0), radius: 1.5, y: 0.5)
             .overlay(alignment: .topTrailing) {
                 if let badge, !badge.isEmpty {
@@ -377,38 +387,35 @@ public struct DockView: View {
     }
 
     @ViewBuilder
-    private func collapsedActiveIcon(_ item: StageAppItem?, size: CGFloat, labelColor: Color) -> some View {
-        if let item {
-            collapsedIcon(item, size: size, isActive: true)
-                .id(item.bundleIdentifier)
-                .transition(.scale(scale: 0.6).combined(with: .opacity))
-        } else {
-            HStack(spacing: 4) {
-                Image(systemName: "plus.circle.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                if !isCollapsedVertical && !(islandEdge == .top && coordinator.screenHasNotch) {
-                    Text(L10n.t("添加应用", "Add Apps"))
-                        .font(.system(size: 11, weight: .medium))
-                        .lineLimit(1)
-                }
+    private func collapsedEmptyAddPrompt(labelColor: Color) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "plus.circle.fill")
+                .font(.system(size: 13, weight: .semibold))
+            if !isCollapsedVertical && !(islandEdge == .top && coordinator.screenHasNotch) {
+                Text(L10n.t("添加应用", "Add Apps"))
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
             }
-            .foregroundStyle(labelColor.opacity(0.88))
         }
+        .foregroundStyle(labelColor.opacity(0.88))
     }
 
     private var collapsedDynamicIslandContent: some View {
-        let (activeItem, otherRunningApps) = coordinator.collapsedIconApps
+        let collapsedApps = coordinator.collapsedDisplayedApps
+        let activeID = coordinator.activeBundleID
         let statusColor = collapsedStatusDotColor
         let labelColor: Color = isAppleGlassIsland ? .primary : .white
-        let activeSize: CGFloat = 20
-        let otherSize: CGFloat = 15
 
         return ZStack {
             if isCollapsedVertical {
                 VStack(spacing: 6) {
-                    collapsedActiveIcon(activeItem, size: activeSize, labelColor: labelColor)
-                    ForEach(otherRunningApps.prefix(4), id: \.bundleIdentifier) { item in
-                        collapsedIcon(item, size: otherSize, isActive: false)
+                    if collapsedApps.isEmpty {
+                        collapsedEmptyAddPrompt(labelColor: labelColor)
+                    } else {
+                        ForEach(collapsedApps.prefix(5), id: \.bundleIdentifier) { item in
+                            let isActive = (item.bundleIdentifier == activeID)
+                            collapsedIcon(item, size: isActive ? 19 : 15, isActive: isActive)
+                        }
                     }
                     Spacer(minLength: 0)
                     Circle()
@@ -418,11 +425,15 @@ public struct DockView: View {
                 }
                 .padding(.vertical, 12)
             } else if islandEdge == .top && coordinator.screenHasNotch {
-                // The camera notch splits the island: current app on the left wing,
-                // the other running apps on the right wing.
+                // Notch splits the island into left & right wings while preserving the unified app order.
                 HStack(spacing: 0) {
                     HStack(spacing: 0) {
-                        collapsedActiveIcon(activeItem, size: activeSize, labelColor: labelColor)
+                        if let first = collapsedApps.first {
+                            let isActive = (first.bundleIdentifier == activeID)
+                            collapsedIcon(first, size: isActive ? 19 : 16, isActive: isActive)
+                        } else {
+                            collapsedEmptyAddPrompt(labelColor: labelColor)
+                        }
                         Spacer(minLength: 0)
                     }
                     .padding(.leading, 8)
@@ -433,9 +444,9 @@ public struct DockView: View {
 
                     HStack(spacing: 4) {
                         Spacer(minLength: 0)
-                        // The wing beside the notch is 58pt: two icons plus the dot fit.
-                        ForEach(otherRunningApps.prefix(2), id: \.bundleIdentifier) { item in
-                            collapsedIcon(item, size: 14, isActive: false)
+                        ForEach(Array(collapsedApps.dropFirst().prefix(2)), id: \.bundleIdentifier) { item in
+                            let isActive = (item.bundleIdentifier == activeID)
+                            collapsedIcon(item, size: isActive ? 16 : 14, isActive: isActive)
                         }
                         Circle()
                             .fill(statusColor)
@@ -448,9 +459,13 @@ public struct DockView: View {
                 .padding(.horizontal, 10)
             } else {
                 HStack(spacing: 7) {
-                    collapsedActiveIcon(activeItem, size: activeSize, labelColor: labelColor)
-                    ForEach(otherRunningApps.prefix(5), id: \.bundleIdentifier) { item in
-                        collapsedIcon(item, size: otherSize, isActive: false)
+                    if collapsedApps.isEmpty {
+                        collapsedEmptyAddPrompt(labelColor: labelColor)
+                    } else {
+                        ForEach(collapsedApps.prefix(6), id: \.bundleIdentifier) { item in
+                            let isActive = (item.bundleIdentifier == activeID)
+                            collapsedIcon(item, size: isActive ? 19 : 15, isActive: isActive)
+                        }
                     }
                     Spacer(minLength: 2)
                     Circle()
@@ -462,7 +477,7 @@ public struct DockView: View {
             }
 
             whitespaceDragSurface(onTap: {
-                if coordinator.apps.isEmpty {
+                if coordinator.displayedApps.isEmpty {
                     onOpenAddApp()
                 } else {
                     coordinator.setDynamicIslandExpanded(true)
@@ -501,10 +516,10 @@ public struct DockView: View {
 
     private func estimatedExpandedTraySpan() -> CGFloat {
         let count = CGFloat(max(1, coordinator.displayedApps.count))
-        let showSep = coordinator.settings.sortRunningAppsFirst
-            && !coordinator.runningDisplayedApps.isEmpty
-            && !coordinator.inactiveDisplayedApps.isEmpty
-        let sepExtra: CGFloat = showSep ? 7 : 0
+        let pinnedApps = coordinator.islandDisplayedPinnedApps
+        let transient = coordinator.islandTransientRunningApps
+        let showTransientSep = coordinator.settings.islandAppSource == .pinnedAndRunning && !pinnedApps.isEmpty && !transient.isEmpty
+        let sepExtra: CGFloat = showTransientSep ? 7 : 0
         let pitch = pillWidth + iconSpacing
         return islandContentPadding * 2 + (count + 2) * pitch - iconSpacing + sepExtra
     }
@@ -647,11 +662,9 @@ public struct DockView: View {
 
     @ViewBuilder
     private var groupedAppCells: some View {
-        let runningApps = coordinator.runningDisplayedApps
-        let inactiveApps = coordinator.inactiveDisplayedApps
-        let showSeparator = coordinator.settings.sortRunningAppsFirst
-            && !runningApps.isEmpty
-            && !inactiveApps.isEmpty
+        let pinnedApps = coordinator.islandDisplayedPinnedApps
+        let transientRunning = coordinator.islandTransientRunningApps
+        let showTransientSep = coordinator.settings.islandAppSource == .pinnedAndRunning && !pinnedApps.isEmpty && !transientRunning.isEmpty
         let slotLookup = Dictionary(
             uniqueKeysWithValues: coordinator.numberShortcutApps.enumerated().map { ($0.element.bundleIdentifier, $0.offset) }
         )
@@ -659,33 +672,33 @@ public struct DockView: View {
         Group {
             if isExpandedVertical {
                 VStack(alignment: .center, spacing: iconSpacing) {
-                    ForEach(runningApps, id: \.bundleIdentifier) { item in
-                        makeIconCell(item: item, shortcutSlotIndex: slotLookup[item.bundleIdentifier])
+                    ForEach(pinnedApps, id: \.bundleIdentifier) { item in
+                        makeIconCell(item: item, shortcutSlotIndex: slotLookup[item.bundleIdentifier], isTransient: false)
                     }
-                    if showSeparator {
+                    if showTransientSep {
                         Capsule()
-                            .fill(Color.primary.opacity(0.22))
-                            .frame(width: max(18, iconSize * 0.62), height: 1)
+                            .fill(Color.primary.opacity(0.24))
+                            .frame(width: max(20, iconSize * 0.68), height: 1.2)
                             .padding(.vertical, 2)
                     }
-                    ForEach(inactiveApps, id: \.bundleIdentifier) { item in
-                        makeIconCell(item: item, shortcutSlotIndex: slotLookup[item.bundleIdentifier])
+                    ForEach(transientRunning, id: \.bundleIdentifier) { item in
+                        makeIconCell(item: item, shortcutSlotIndex: slotLookup[item.bundleIdentifier], isTransient: true)
                     }
                 }
             } else {
                 HStack(alignment: islandEdge == .bottom ? .bottom : .top, spacing: iconSpacing) {
-                    ForEach(runningApps, id: \.bundleIdentifier) { item in
-                        makeIconCell(item: item, shortcutSlotIndex: slotLookup[item.bundleIdentifier])
+                    ForEach(pinnedApps, id: \.bundleIdentifier) { item in
+                        makeIconCell(item: item, shortcutSlotIndex: slotLookup[item.bundleIdentifier], isTransient: false)
                     }
-                    if showSeparator {
+                    if showTransientSep {
                         Capsule()
-                            .fill(Color.primary.opacity(0.22))
-                            .frame(width: 1, height: max(18, iconSize * 0.62))
+                            .fill(Color.primary.opacity(0.24))
+                            .frame(width: 1.2, height: max(20, iconSize * 0.68))
                             .padding(.horizontal, 2)
                             .frame(height: pillHeight)
                     }
-                    ForEach(inactiveApps, id: \.bundleIdentifier) { item in
-                        makeIconCell(item: item, shortcutSlotIndex: slotLookup[item.bundleIdentifier])
+                    ForEach(transientRunning, id: \.bundleIdentifier) { item in
+                        makeIconCell(item: item, shortcutSlotIndex: slotLookup[item.bundleIdentifier], isTransient: true)
                     }
                 }
             }
@@ -694,7 +707,7 @@ public struct DockView: View {
         .animation(islandSpring(baseResponse: 0.32, damping: 0.84), value: coordinator.displayedApps.map(\.bundleIdentifier))
     }
 
-    private func makeIconCell(item: StageAppItem, shortcutSlotIndex: Int?) -> some View {
+    private func makeIconCell(item: StageAppItem, shortcutSlotIndex: Int?, isTransient: Bool) -> some View {
         let waveScale = magnificationScale(for: item.bundleIdentifier)
         let showDot = coordinator.settings.indicatorStyle != .hidden
         let dotFootprint: CGFloat = showDot ? max(4, adaptiveIndicatorSize) : 0
@@ -714,6 +727,9 @@ public struct DockView: View {
         case .left: isExpandedVertical ? .leading : .center
         case .right: isExpandedVertical ? .trailing : .center
         }
+        let isPinnedInIsland = coordinator.isPinnedInIsland(item.bundleIdentifier)
+        let isPinnedInRing = coordinator.isPinnedInRing(item.bundleIdentifier)
+        let isInAppsList = coordinator.apps.contains(where: { $0.bundleIdentifier == item.bundleIdentifier })
 
         return DockAppIconCell(
             item: item,
@@ -734,6 +750,11 @@ public struct DockView: View {
             isSplitMode: coordinator.layoutMode == .split2,
             isLaunching: coordinator.launchingBundleIDs.contains(item.bundleIdentifier),
             isHovered: hoveredBundleID == item.bundleIdentifier,
+            isBeingDragged: interactionState.draggingBundleID == item.bundleIdentifier,
+            isTransient: isTransient,
+            isPinnedInIsland: isPinnedInIsland,
+            isPinnedInRing: isPinnedInRing,
+            isInAppsList: isInAppsList,
             bounceTrigger: (coordinator.lastSwitchedBundleID == item.bundleIdentifier) ? coordinator.switchBounceTick : 0,
             glassNamespace: glassSelectionNS,
             onClick: { isCmd, isOpt in
@@ -761,6 +782,11 @@ public struct DockView: View {
                     )
                 }
             },
+            onBeginDrag: { startMouseAppKit in
+                onBeginIconDrag(item, startMouseAppKit)
+            },
+            onUpdateDrag: onUpdateIconDrag,
+            onEndDrag: onEndIconDrag,
             onPullToCurrentScreen: {
                 withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
                     coordinator.switchToApp(bundleID: item.bundleIdentifier, forceAlignToDockScreen: true)
@@ -782,6 +808,15 @@ public struct DockView: View {
             },
             onRelaunch: { coordinator.relaunchApp(bundleID: item.bundleIdentifier) },
             onQuit: { coordinator.quitApp(bundleID: item.bundleIdentifier) },
+            onTogglePinIsland: {
+                coordinator.setPinState(for: item, inIsland: !isPinnedInIsland)
+            },
+            onTogglePinRing: {
+                coordinator.setPinState(for: item, inRing: !isPinnedInRing)
+            },
+            onIgnoreTransient: {
+                coordinator.ignoreRunningApp(bundleID: item.bundleIdentifier)
+            },
             onReveal: { coordinator.revealInFinder(bundleID: item.bundleIdentifier) },
             onRemove: { coordinator.removeApp(bundleID: item.bundleIdentifier) }
         )
@@ -802,21 +837,9 @@ public struct DockView: View {
                 hoveredBundleID = hovering ? item.bundleIdentifier : (hoveredBundleID == item.bundleIdentifier ? nil : hoveredBundleID)
             }
         }
-        .onDrag {
-            draggingBundleID = item.bundleIdentifier
-            return NSItemProvider(object: item.bundleIdentifier as NSString)
-        }
-        .onDrop(
-            of: [UTType.text],
-            delegate: DockIconDropDelegate(
-                targetBundleID: item.bundleIdentifier,
-                draggingBundleID: $draggingBundleID,
-                coordinator: coordinator
-            )
-        )
     }
 
-    private static let addButtonCellKey = "__aistage_add_button__"
+    private static let addButtonCellKey = "__iring_add_button__"
 
     private func addButtonProximity() -> CGFloat {
         guard let pointer = interactionState.pointerInPanel,
@@ -889,7 +912,7 @@ public struct DockView: View {
 
 // MARK: - App Icon Cell inside Dynamic Island
 
-private struct DockAppIconCell: View {
+struct DockAppIconCell: View {
     @Environment(\.colorScheme) private var systemColorScheme
     let item: StageAppItem
     let shortcutSlotIndex: Int?
@@ -909,15 +932,26 @@ private struct DockAppIconCell: View {
     let isSplitMode: Bool
     let isLaunching: Bool
     let isHovered: Bool
+    let isBeingDragged: Bool
+    let isTransient: Bool
+    let isPinnedInIsland: Bool
+    let isPinnedInRing: Bool
+    let isInAppsList: Bool
     let bounceTrigger: Int
     let glassNamespace: Namespace.ID
 
     let onClick: (Bool, Bool) -> Void
+    let onBeginDrag: (CGPoint) -> Void
+    let onUpdateDrag: (CGPoint) -> Void
+    let onEndDrag: (CGPoint) -> Void
     let onPullToCurrentScreen: () -> Void
     let onSplitWithCurrent: () -> Void
     let onExitSplit: () -> Void
     let onRelaunch: () -> Void
     let onQuit: () -> Void
+    let onTogglePinIsland: () -> Void
+    let onTogglePinRing: () -> Void
+    let onIgnoreTransient: () -> Void
     let onReveal: () -> Void
     let onRemove: () -> Void
 
@@ -947,7 +981,11 @@ private struct DockAppIconCell: View {
         if let badge = runtime.badgeLabel, !badge.isEmpty {
             parts.append(L10n.t("未读 \(badge)", "\(badge) unread"))
         }
-        parts.append(L10n.t("⌘+点击双屏", "⌘+Click Split"))
+        if isTransient {
+            parts.append(L10n.t("临时运行 · 拖入常驻区即可固定 · 拖出可分屏 / 退出", "Temporary · Drag into pinned zone to pin · Drag out to Split / Quit"))
+        } else {
+            parts.append(L10n.t("拖出可分屏 / 取消固定 / 退出 · ⌘+点击双屏", "Drag to Split / Unpin / Quit · ⌘+Click Split"))
+        }
         return parts.joined(separator: " · ")
     }
 
@@ -1072,6 +1110,9 @@ private struct DockAppIconCell: View {
             }
         }
         .contentShape(Rectangle())
+        .opacity(isBeingDragged ? 0.26 : 1.0)
+        .scaleEffect(isBeingDragged ? 0.88 : 1.0)
+        .animation(.spring(response: 0.20, dampingFraction: 0.78), value: isBeingDragged)
         .onChange(of: bounceTrigger) {
             guard settings.animateOpeningApps, bounceTrigger > 0 else { return }
             withAnimation(.spring(response: 0.18, dampingFraction: 0.50)) {
@@ -1083,19 +1124,20 @@ private struct DockAppIconCell: View {
                 }
             }
         }
-        .onTapGesture {
-            let flags = NSEvent.modifierFlags
-            let cmdPressed = flags.contains(.command)
-            let optPressed = flags.contains(.option)
-            withAnimation(.spring(response: 0.15, dampingFraction: 0.70)) {
-                isPressed = true
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) {
-                withAnimation(.spring(response: 0.22, dampingFraction: 0.72)) {
-                    isPressed = false
-                }
-            }
-            onClick(cmdPressed, optPressed)
+        .overlay {
+            IslandIconDragTarget(
+                onPressChanged: { pressed in
+                    withAnimation(.spring(response: 0.15, dampingFraction: 0.70)) {
+                        isPressed = pressed
+                    }
+                },
+                onTap: { cmdPressed, optPressed in
+                    onClick(cmdPressed, optPressed)
+                },
+                onBeginDrag: onBeginDrag,
+                onUpdateDrag: onUpdateDrag,
+                onEndDrag: onEndDrag
+            )
         }
         .help(tooltipText)
         .contextMenu {
@@ -1112,14 +1154,36 @@ private struct DockAppIconCell: View {
                 if runtime.memoryMB > 0 {
                     Text(L10n.t("当前内存占用：\(runtime.memoryMB) MB", "Memory Usage: \(runtime.memoryMB) MB"))
                 }
+                Button(L10n.t("退出应用", "Quit App"), systemImage: "power") { onQuit() }
                 Button(L10n.t("重新启动", "Relaunch")) { onRelaunch() }
-                Button(L10n.t("彻底退出（释放内存）", "Quit App")) { onQuit() }
             } else {
                 Button(L10n.t("启动应用", "Launch App")) { onClick(false, false) }
             }
             Divider()
+            Button(
+                isPinnedInIsland
+                    ? L10n.t("从灵动岛取消固定", "Unpin from Dynamic Island")
+                    : L10n.t("固定到灵动岛（Dock 常驻）", "Pin to Dynamic Island")
+            ) {
+                onTogglePinIsland()
+            }
+            Button(
+                isPinnedInRing
+                    ? L10n.t("移出圆环高频", "Remove from Loop Ring")
+                    : L10n.t("加入圆环极高频", "Add to Loop Ring")
+            ) {
+                onTogglePinRing()
+            }
+            if isTransient {
+                Button(L10n.t("在临时运行区忽略", "Ignore in Live Running List")) {
+                    onIgnoreTransient()
+                }
+            }
+            Divider()
             Button(L10n.t("在访达中显示", "Show in Finder")) { onReveal() }
-            Button(L10n.t("从列表移除", "Remove from iRing"), role: .destructive) { onRemove() }
+            if isInAppsList {
+                Button(L10n.t("从 iRing 完全移除", "Remove from iRing"), role: .destructive) { onRemove() }
+            }
         }
     }
 
@@ -1231,25 +1295,79 @@ private struct MacDockRedBadge: View {
     }
 }
 
-private struct DockIconDropDelegate: DropDelegate {
-    let targetBundleID: String
-    @Binding var draggingBundleID: String?
-    let coordinator: StageCoordinator
+private struct IslandIconDragTarget: NSViewRepresentable {
+    let onPressChanged: (Bool) -> Void
+    let onTap: (Bool, Bool) -> Void
+    let onBeginDrag: (CGPoint) -> Void
+    let onUpdateDrag: (CGPoint) -> Void
+    let onEndDrag: (CGPoint) -> Void
 
-    func dropEntered(info: DropInfo) {
-        guard let dragging = draggingBundleID, dragging != targetBundleID else { return }
-        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
-            coordinator.moveApp(fromBundleID: dragging, toBundleID: targetBundleID)
+    func makeNSView(context: Context) -> IslandIconDragNSView {
+        let view = IslandIconDragNSView()
+        view.onPressChanged = onPressChanged
+        view.onTap = onTap
+        view.onBeginDrag = onBeginDrag
+        view.onUpdateDrag = onUpdateDrag
+        view.onEndDrag = onEndDrag
+        return view
+    }
+
+    func updateNSView(_ nsView: IslandIconDragNSView, context: Context) {
+        nsView.onPressChanged = onPressChanged
+        nsView.onTap = onTap
+        nsView.onBeginDrag = onBeginDrag
+        nsView.onUpdateDrag = onUpdateDrag
+        nsView.onEndDrag = onEndDrag
+    }
+}
+
+private final class IslandIconDragNSView: NSView {
+    var onPressChanged: ((Bool) -> Void)?
+    var onTap: ((Bool, Bool) -> Void)?
+    var onBeginDrag: ((CGPoint) -> Void)?
+    var onUpdateDrag: ((CGPoint) -> Void)?
+    var onEndDrag: ((CGPoint) -> Void)?
+
+    private var downMouseAppKit: NSPoint?
+    private var hasStartedDrag = false
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        downMouseAppKit = NSEvent.mouseLocation
+        hasStartedDrag = false
+        onPressChanged?(true)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = downMouseAppKit else { return }
+        let current = NSEvent.mouseLocation
+        if !hasStartedDrag {
+            guard hypot(current.x - start.x, current.y - start.y) >= 6.0 else { return }
+            hasStartedDrag = true
+            onPressChanged?(false)
+            NSCursor.closedHand.set()
+            onBeginDrag?(current)
+            return
         }
+        onUpdateDrag?(current)
     }
 
-    func performDrop(info: DropInfo) -> Bool {
-        draggingBundleID = nil
-        return true
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
+    override func mouseUp(with event: NSEvent) {
+        let current = NSEvent.mouseLocation
+        let didDrag = hasStartedDrag
+        downMouseAppKit = nil
+        hasStartedDrag = false
+        onPressChanged?(false)
+        if didDrag {
+            NSCursor.arrow.set()
+            onEndDrag?(current)
+        } else {
+            let flags = event.modifierFlags
+            onTap?(flags.contains(.command), flags.contains(.option))
+        }
     }
 }
 
@@ -1528,7 +1646,7 @@ private final class DockDragNSView: NSView {
 
 /// Direct settings button drawn in the same circle language as the inline "+" button: a faint plate
 /// at rest that brightens on hover.
-private struct IslandSettingsButton: View {
+struct IslandSettingsButton: View {
     let tint: Color
     let size: CGFloat
     let animationSpeed: AnimationSpeedPreset

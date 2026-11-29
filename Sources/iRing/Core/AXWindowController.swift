@@ -620,8 +620,7 @@ public final class AXWindowController {
             "com.apple.systemuiserver",
             "com.apple.notificationcenterui",
             "com.apple.WindowManager",
-            "com.iring.mac",
-            "com.aistage.mac"
+            "com.iring.mac"
         ]
         let screens = DisplayGeometry.allScreens()
 

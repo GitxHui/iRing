@@ -1,4 +1,4 @@
-import AIStageCore
+import iRingCore
 import AppKit
 import QuartzCore
 import SwiftUI
@@ -8,6 +8,9 @@ import SwiftUI
 public final class DockInteractionState: ObservableObject {
     @Published public var pointerInPanel: CGPoint? = nil
     @Published public var islandExpandProgress: CGFloat = 0.0
+    @Published public var draggingBundleID: String? = nil
+    public var isDraggingAppIcon: Bool { draggingBundleID != nil }
+    public var cellCentersInPanel: [String: CGPoint] = [:]
     public init() {}
 }
 
@@ -77,8 +80,9 @@ public final class DockPanelController: NSObject {
 
     private var settingsWindow: NSWindow?
     private var addAppWindow: NSWindow?
+    private let appManagerState = AppManagerWindowState()
     private var onboardingWindow: NSWindow?
-    private let metalTransitionController = MetalWindowTransitionController()
+    private var islandDragController: IslandDragSplitController!
     nonisolated(unsafe) private var scrollEventMonitor: Any?
     nonisolated(unsafe) private var localMouseMonitor: Any?
     nonisolated(unsafe) private var globalMouseMonitor: Any?
@@ -125,7 +129,9 @@ public final class DockPanelController: NSObject {
     /// True while one of our menus (the island "…" menu) is open; the island must not collapse
     /// underneath it, or the menu's anchor disappears and the island looks like it vanished.
     private var isMenuTracking = false
+    private var onboardingCloseDelegate: OnboardingWindowCloseDelegate?
     nonisolated(unsafe) private var menuTrackingObservers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var screenParamsObserver: NSObjectProtocol?
 
     public init(coordinator: StageCoordinator) {
         self.coordinator = coordinator
@@ -137,14 +143,33 @@ public final class DockPanelController: NSObject {
 
         let initialRect = NSRect(x: 16, y: 200, width: coordinator.settings.dockWidth, height: 480)
         self.panel = StageDockPanel(contentRect: initialRect)
+        self.islandDragController = IslandDragSplitController(coordinator: coordinator, interactionState: interactionState)
         super.init()
 
+        self.islandDragController.onDragFinished = { [weak self] in
+            self?.processPointerLocation()
+        }
         setupGlassContent()
         bindCoordinatorCallbacks()
         applyWindowLevel(isTopDynamicIsland: coordinator.settings.dockShape == .dynamicIsland && coordinator.settings.islandPosition == .top)
         installScrollWheelMonitor()
         installMouseTrackingMonitors()
         installMenuTrackingObservers()
+        installScreenParametersObserver()
+    }
+
+    private func installScreenParametersObserver() {
+        screenParamsObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.finishSpringImmediately()
+                self.coordinator.syncDockFrame(animated: false)
+            }
+        }
     }
 
     private func installMenuTrackingObservers() {
@@ -172,6 +197,9 @@ public final class DockPanelController: NSObject {
         for token in menuTrackingObservers {
             NotificationCenter.default.removeObserver(token)
         }
+        if let screenParamsObserver {
+            NotificationCenter.default.removeObserver(screenParamsObserver)
+        }
         if let monitor = scrollEventMonitor {
             NSEvent.removeMonitor(monitor)
         }
@@ -190,9 +218,30 @@ public final class DockPanelController: NSObject {
                 coordinator: coordinator,
                 interactionState: interactionState,
                 currentDockSize: { [weak self] in self?.currentVisibleFrame.size ?? CGSize(width: 64, height: 420) },
-                currentPanelFrameAppKit: { [weak self] in self?.panel.frame ?? .zero },
-                onOpenAddApp: { [weak self] in self?.showAddAppWindow() },
-                onOpenSettings: { [weak self] in self?.showSettingsWindow() }
+                currentPanelFrameAppKit: { [weak self] in self?.currentVisibleFrame ?? .zero },
+                onOpenAddApp: { [weak self] in self?.showAddAppWindow(initialTab: .island) },
+                onOpenSettings: { [weak self] in self?.showSettingsWindow() },
+                onBeginIconDrag: { [weak self] item, mouseAppKit in
+                    guard let self else { return }
+                    self.islandDragController.beginDrag(
+                        item: item,
+                        startMouseAppKit: mouseAppKit,
+                        islandFrameAppKit: self.currentBackgroundFrame,
+                        panelFrameAppKit: self.currentVisibleFrame,
+                        islandEdge: self.coordinator.settings.islandPosition
+                    )
+                },
+                onUpdateIconDrag: { [weak self] mouseAppKit in
+                    guard let self else { return }
+                    self.islandDragController.updateDrag(
+                        mouseAppKit: mouseAppKit,
+                        islandFrameAppKit: self.currentBackgroundFrame,
+                        panelFrameAppKit: self.currentVisibleFrame
+                    )
+                },
+                onEndIconDrag: { [weak self] mouseAppKit in
+                    self?.islandDragController.endDrag(mouseAppKit: mouseAppKit)
+                }
             )
         )
         let hostingView = NSHostingView(rootView: rootView)
@@ -239,9 +288,19 @@ public final class DockPanelController: NSObject {
             guard let self = self else { return }
             switch mode {
             case .floatingFront:
+                guard !self.coordinator.isStageHidden && self.coordinator.settings.dockShape != .radialOnly else {
+                    self.finishSpringImmediately()
+                    self.panel.orderOut(nil)
+                    return
+                }
                 self.applyWindowLevel(isTopDynamicIsland: self.coordinator.settings.dockShape == .dynamicIsland && self.coordinator.settings.islandPosition == .top)
                 self.panel.orderFrontRegardless()
             case .normalBelow(let frontWindowNumber):
+                guard !self.coordinator.isStageHidden && self.coordinator.settings.dockShape != .radialOnly else {
+                    self.finishSpringImmediately()
+                    self.panel.orderOut(nil)
+                    return
+                }
                 if self.panel.level != .normal {
                     self.panel.level = .normal
                 }
@@ -258,33 +317,19 @@ public final class DockPanelController: NSObject {
             self?.showSettingsWindow()
         }
 
-        coordinator.onOpenAddAppRequested = { [weak self] in
-            self?.showAddAppWindow()
+        coordinator.onOpenAddAppRequested = { [weak self] tab in
+            self?.showAddAppWindow(initialTab: tab)
+        }
+
+        coordinator.onReplayOnboardingRequested = { [weak self] in
+            self?.showOnboardingWindow(force: true)
         }
 
         coordinator.onLanguageDidChange = { [weak self] in
             guard let self else { return }
             self.settingsWindow?.title = L10n.t("iRing 偏好设置", "iRing Settings")
-            self.addAppWindow?.title = L10n.t("添加应用到 iRing", "Add Apps to iRing")
+            self.addAppWindow?.title = L10n.t("应用分层管理", "Manage Apps")
             self.onboardingWindow?.title = L10n.t("欢迎使用 iRing", "Welcome to iRing")
-        }
-
-        coordinator.onPlayWindowPopTransition = { [weak self] style, item, image, fromIconRect, toWindowRect, duration, completion in
-            guard let self else {
-                completion()
-                return
-            }
-            let icon = self.coordinator.discovery.icon(for: item)
-            self.metalTransitionController.playTransition(
-                style: style,
-                image: image,
-                appName: item.displayName,
-                icon: icon,
-                fromIconRectAppKit: fromIconRect,
-                toWindowRectAppKit: toWindowRect,
-                duration: duration,
-                completion: completion
-            )
         }
     }
 
@@ -564,7 +609,7 @@ public final class DockPanelController: NSObject {
 
         // Resize the window only when the island would leave the current canvas
         // (normally once per transition), then move the island inside it in SwiftUI.
-        if canvasRect == nil || !(canvasRect!.contains(nextRect)) {
+        if canvasRect == nil || !(canvasRect!.insetBy(dx: -0.5, dy: -0.5).contains(nextRect)) {
             let canvas = makeCanvas(covering: nextRect)
             canvasRect = canvas
             panel.setFrame(canvas, display: false)
@@ -654,7 +699,17 @@ public final class DockPanelController: NSObject {
             let screens = DisplayGeometry.allScreens()
             if let mouseScreen = DisplayGeometry.screen(containingQuartzPoint: mouseQuartz, screens: screens),
                mouseScreen.id != coordinator.pinnedScreenID {
-                if mouseQuartz.y <= mouseScreen.frameQuartz.minY + 48 {
+                let nearPinnedEdge: Bool = switch coordinator.settings.islandPosition {
+                case .top:
+                    mouseQuartz.y <= mouseScreen.frameQuartz.minY + 48
+                case .bottom:
+                    mouseQuartz.y >= mouseScreen.frameQuartz.maxY - 48
+                case .left:
+                    mouseQuartz.x <= mouseScreen.frameQuartz.minX + 48
+                case .right:
+                    mouseQuartz.x >= mouseScreen.frameQuartz.maxX - 48
+                }
+                if nearPinnedEdge {
                     screenFollowWorkItem?.cancel()
                     screenFollowWorkItem = nil
                     coordinator.followToScreen(mouseScreen, animated: false)
@@ -730,16 +785,18 @@ public final class DockPanelController: NSObject {
 
         // 2. Dynamic Island Hover-to-Expand with Hysteresis
         if coordinator.settings.dockShape == .dynamicIsland {
-            if coordinator.isDraggingDock || coordinator.settings.dynamicIslandPinned {
+            if coordinator.isDraggingDock || coordinator.settings.dynamicIslandPinned || interactionState.isDraggingAppIcon {
                 islandExpandWorkItem?.cancel()
+                islandExpandWorkItem = nil
                 islandCollapseWorkItem?.cancel()
+                islandCollapseWorkItem = nil
                 return
             }
 
             let expanded = coordinator.isDynamicIslandExpanded
             if !expanded {
                 let triggerRect = bgFrame.insetBy(dx: -10, dy: -8)
-                if triggerRect.contains(mouseAppKit) {
+                if !mouseButtonsPressed && !coordinator.isCursorIslandVisible && triggerRect.contains(mouseAppKit) {
                     islandCollapseWorkItem?.cancel()
                     islandCollapseWorkItem = nil
                     if islandExpandWorkItem == nil {
@@ -880,8 +937,8 @@ public final class DockPanelController: NSObject {
         let win = NSWindow(contentViewController: hosting)
         win.title = L10n.t("iRing 偏好设置", "iRing Settings")
         win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        win.setContentSize(NSSize(width: 660, height: 560))
-        win.minSize = NSSize(width: 580, height: 480)
+        win.setContentSize(NSSize(width: 720, height: 600))
+        win.minSize = NSSize(width: 620, height: 500)
         win.center()
         win.isReleasedWhenClosed = false
         self.settingsWindow = win
@@ -890,21 +947,23 @@ public final class DockPanelController: NSObject {
         win.makeKeyAndOrderFront(nil)
     }
 
-    public func showAddAppWindow() {
+    public func showAddAppWindow(initialTab: AppManagerTab = .island) {
+        appManagerState.selectedTab = initialTab
         if let existing = addAppWindow {
             NSApp.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
             return
         }
 
-        let view = AddAppSheetView(coordinator: coordinator) { [weak self] in
+        let view = AddAppSheetView(coordinator: coordinator, windowState: appManagerState) { [weak self] in
             self?.addAppWindow?.close()
         }
         let hosting = NSHostingController(rootView: view)
         let win = NSWindow(contentViewController: hosting)
-        win.title = L10n.t("添加应用到 iRing", "Add Apps to iRing")
+        win.title = L10n.t("应用分层管理", "Manage Apps")
         win.styleMask = [.titled, .closable, .resizable]
-        win.setContentSize(NSSize(width: 440, height: 520))
+        win.setContentSize(NSSize(width: 480, height: 560))
+        win.minSize = NSSize(width: 440, height: 480)
         win.center()
         win.isReleasedWhenClosed = false
         self.addAppWindow = win
@@ -914,37 +973,85 @@ public final class DockPanelController: NSObject {
     }
 
     public func showOnboardingWindowIfNeeded() {
-        guard !coordinator.settings.hasCompletedOnboarding else { return }
-        if coordinator.isAccessibilityTrusted && !coordinator.apps.isEmpty {
-            coordinator.updateSettings { $0.hasCompletedOnboarding = true }
-            return
+        showOnboardingWindow(force: false)
+    }
+
+    public func showOnboardingWindow(force: Bool = false) {
+        if !force {
+            guard !coordinator.settings.hasCompletedOnboarding else { return }
+            if coordinator.isAccessibilityTrusted && !coordinator.apps.isEmpty {
+                coordinator.updateSettings { $0.hasCompletedOnboarding = true }
+                return
+            }
         }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            guard let self,
-                  !self.coordinator.settings.hasCompletedOnboarding,
-                  (!self.coordinator.isAccessibilityTrusted || self.coordinator.apps.isEmpty)
-            else { return }
+        let delay: TimeInterval = force ? 0 : 0.35
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            if !force {
+                guard !self.coordinator.settings.hasCompletedOnboarding,
+                      (!self.coordinator.isAccessibilityTrusted || self.coordinator.apps.isEmpty)
+                else { return }
+            }
+
+            let rootView = OnboardingPermissionView(coordinator: self.coordinator) { [weak self] in
+                guard let self else { return }
+                let win = self.onboardingWindow
+                self.onboardingWindow = nil
+                win?.delegate = nil
+                self.onboardingCloseDelegate = nil
+                win?.contentViewController = nil
+                win?.close()
+            }
+
             if let existing = self.onboardingWindow {
+                existing.contentViewController = NSHostingController(rootView: rootView)
+                existing.center()
                 NSApp.activate(ignoringOtherApps: true)
                 existing.makeKeyAndOrderFront(nil)
                 return
             }
 
-            let view = OnboardingPermissionView(coordinator: self.coordinator) { [weak self] in
-                self?.onboardingWindow?.close()
-            }
-            let hosting = NSHostingController(rootView: view)
+            let hosting = NSHostingController(rootView: rootView)
             let win = NSWindow(contentViewController: hosting)
             win.title = L10n.t("欢迎使用 iRing", "Welcome to iRing")
-            win.styleMask = [.titled, .closable]
-            win.setContentSize(NSSize(width: 480, height: 420))
+            win.styleMask = [.titled, .closable, .fullSizeContentView]
+            win.titlebarAppearsTransparent = true
+            win.titleVisibility = .hidden
+            win.isMovableByWindowBackground = true
+            win.isOpaque = false
+            win.backgroundColor = .clear
+            win.setContentSize(NSSize(width: 560, height: 460))
             win.center()
             win.isReleasedWhenClosed = false
+            let closeDelegate = OnboardingWindowCloseDelegate { [weak self] closedWin in
+                guard let self else { return }
+                closedWin.contentViewController = nil
+                if self.onboardingWindow === closedWin {
+                    self.onboardingWindow = nil
+                    self.onboardingCloseDelegate = nil
+                }
+            }
+            win.delegate = closeDelegate
+            self.onboardingCloseDelegate = closeDelegate
             self.onboardingWindow = win
 
             NSApp.activate(ignoringOtherApps: true)
             win.makeKeyAndOrderFront(nil)
         }
+    }
+}
+
+private final class OnboardingWindowCloseDelegate: NSObject, NSWindowDelegate {
+    private let onClose: (NSWindow) -> Void
+
+    init(onClose: @escaping (NSWindow) -> Void) {
+        self.onClose = onClose
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let win = notification.object as? NSWindow else { return }
+        win.delegate = nil
+        onClose(win)
     }
 }

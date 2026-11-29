@@ -16,10 +16,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.2/iRing-v0.1.0-beta.2-macOS-arm64.dmg"><img src="docs/media/btn-download-en.svg" alt="Download the Mac beta (.dmg)" /></a>
+  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.3/iRing-v0.1.0-beta.3-macOS-arm64.dmg"><img src="docs/media/btn-download-en.svg" alt="Download the Mac beta (.dmg)" /></a>
   <br />
-  <a href="https://gitxhui.github.io/iRing/?lang=en">Website</a> · <a href="#install">Homebrew</a> · <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.2/iRing-v0.1.0-beta.2-macOS-arm64.zip">ZIP</a><br />
-  <sub>Free public beta · macOS 15+ · Apple silicon · <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.2">Beta 2 release notes</a></sub>
+  <a href="https://gitxhui.github.io/iRing/?lang=en">Website</a> · <a href="#install">Homebrew</a> · <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.3/iRing-v0.1.0-beta.3-macOS-arm64.zip">ZIP</a><br />
+  <sub>Free public beta · macOS 15+ · Apple silicon · <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.3">Beta 3 release notes</a></sub>
 </p>
 
 <p align="center">
@@ -99,9 +99,9 @@ With the ring open, swipe two fingers or scroll the mouse wheel to resize the se
 
 <p align="center"><img src="docs/media/film/resize-en.webp" width="720" alt="Two-finger swipe resizing a window from 100% to 58% to 84%" /></p>
 
-### The island: your apps, by the notch
+### The Dynamic Island & Cursor Island (`⌥ + Space`)
 
-Collapsed, it's a slim bar around the notch. Hover to expand your favourite apps, with unread badges. Drag it to any screen edge, toggle it with **⌥ + Space**, and send it to the next display with **⌃ + ⌥ + →**. Turn on number-key switching to jump by slot with a modifier + **1–9** (off by default).
+Collapsed, the Dynamic Island sits slim around the notch and expands on hover with unread badges. Drag any icon off the island to **preview and tile into 9 screen zones** or unpin/quit it cleanly. Press **`⌥ + Space`** anywhere to summon **Cursor Island** — teleporting your full Liquid Glass dock straight to the pointer for slide switching, instant `Q` quit, or drag-to-split, all organized with 3-tier app layering, a 5-tab Settings window, and a 5-layer onboarding walkthrough.
 
 <p align="center"><img src="docs/media/film/island-en.webp" width="720" alt="The island expanding by the notch, switching by slot and docking to the screen edges" /></p>
 
@@ -148,9 +148,10 @@ Collapsed, it's a slim bar around the notch. Hover to expand your favourite apps
 | Switch apps | Hold left **⌥** or the middle mouse button, point at an app, release |
 | Tile a window | While holding **⌥**, press **Tab** or tap the trackpad; or **⌥ + middle mouse button** |
 | Resize a window | With the ring open, swipe two fingers or scroll the mouse wheel |
-| Show or hide the island | **⌥ + Space** |
+| Summon Cursor Island at pointer | **⌥ + Space** (glide-select, `Q` to quit, or drag off to tile) |
 | Move the island to the next display | **⌃ + ⌥ + →**, or drag it to another display |
-| Jump to an app by island slot | Modifier + **1–9** (off by default; choose ⌘, ⌥, ⌃ and more in Shortcuts settings) |
+| Toggle the edge Dynamic Island | Off by default; assign in Controls → More Shortcuts |
+| Jump to an app by island slot | Modifier + **1–9** (off by default; choose ⌘, ⌥, ⌃ and more in Controls settings) |
 
 You can also enable a dedicated tiling shortcut in Shortcuts settings, which warns you about conflicts. "Auto-Fit Window on Switch" and "Pull Apps from Other Displays" are separate toggles, both off by default.
 
@@ -237,7 +238,7 @@ You can also enable a dedicated tiling shortcut in Shortcuts settings, which war
 
 ## Install
 
-- **Manual install.** Download from the [website](https://gitxhui.github.io/iRing/?lang=en) or get the [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.2/iRing-v0.1.0-beta.2-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.2/iRing-v0.1.0-beta.2-macOS-arm64.zip) directly. Drag **iRing.app** to **Applications**.
+- **Manual install.** Download from the [website](https://gitxhui.github.io/iRing/?lang=en) or get the [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.3/iRing-v0.1.0-beta.3-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.3/iRing-v0.1.0-beta.3-macOS-arm64.zip) directly. Drag **iRing.app** to **Applications**.
 - **Homebrew.** Install the same beta from the project's [tap](https://github.com/GitxHui/homebrew-tap).
 
 ```sh
@@ -247,7 +248,7 @@ brew install --cask gitxhui/tap/iring
 Open iRing and enable it in **System Settings → Privacy & Security → Accessibility**.
 
 > [!NOTE]
-> The beta is ad hoc signed and has yet to be notarized by Apple. If macOS blocks the first launch, first check the download against the SHA-256 checksum on the [release page](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.2). For a verified copy, run the following command and reopen the app.
+> The beta is ad hoc signed and has yet to be notarized by Apple. If macOS blocks the first launch, first check the download against the SHA-256 checksum on the [release page](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.3). For a verified copy, run the following command and reopen the app.
 >
 > ```bash
 > xattr -cr /Applications/iRing.app
@@ -302,7 +303,7 @@ Quit iRing, drag it from Applications to the Trash, then remove its entry in **S
 Requires macOS 15+ and Swift 6.2+. Run these commands from the repository root.
 
 ```bash
-swift run AIStageSelfTest
+swift run iRingSelfTest
 ./Scripts/build_app.sh
 ./Scripts/release.sh
 ```
@@ -314,5 +315,5 @@ Use `SKIP_INSTALL=1 ./Scripts/build_app.sh` to build without installing into App
 <p align="center"><img src="docs/media/divider.svg" width="820" alt="" /></p>
 
 <p align="center">
-  <sub><a href="CHANGELOG.md">Changelog</a> · <a href="LICENSE">MIT License</a> · <a href="https://github.com/GitxHui/iRing/issues">Report an issue</a></sub>
+  <sub><a href="docs/PRODUCT_OVERVIEW.md">Product Overview (中文)</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="LICENSE">MIT License</a> · <a href="https://github.com/GitxHui/iRing/issues">Report an issue</a></sub>
 </p>

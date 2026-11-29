@@ -1,4 +1,4 @@
-import AIStageCore
+import iRingCore
 import AppKit
 import Foundation
 
@@ -34,12 +34,22 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         statusItem.button?.toolTip = L10n.t("iRing — 灵动岛与快捷圆环", "iRing — Dynamic Island & Radial Ring")
 
         // 1. Core Island & Screen Controls
-        let toggleShortcut = coordinator.settings.effectiveToggleShortcut.displayString
+        if let cursorShortcut = coordinator.settings.effectiveCursorIslandShortcut?.displayString {
+            let cursorItem = NSMenuItem(
+                title: L10n.t("光标处召唤浮岛  (\(cursorShortcut))", "Summon Cursor Island  (\(cursorShortcut))"),
+                action: #selector(handleSummonCursorIsland),
+                keyEquivalent: ""
+            )
+            cursorItem.target = self
+            menu.addItem(cursorItem)
+        }
+
         let toggleBase = coordinator.isStageHidden
             ? L10n.t("显示灵动岛", "Show Dynamic Island")
             : L10n.t("隐藏灵动岛", "Hide Dynamic Island")
+        let toggleTitle = coordinator.settings.effectiveToggleShortcut.map { "\(toggleBase)  (\($0.displayString))" } ?? toggleBase
         let toggleItem = NSMenuItem(
-            title: "\(toggleBase)  (\(toggleShortcut))",
+            title: toggleTitle,
             action: #selector(handleToggleStage),
             keyEquivalent: ""
         )
@@ -88,6 +98,10 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         let prefsItem = NSMenuItem(title: L10n.t("偏好设置…", "Settings…"), action: #selector(handleSettings), keyEquivalent: ",")
         prefsItem.target = self
         menu.addItem(prefsItem)
+
+        let guideItem = NSMenuItem(title: L10n.t("入门引导…", "Walkthrough…"), action: #selector(handleReplayOnboarding), keyEquivalent: "")
+        guideItem.target = self
+        menu.addItem(guideItem)
 
         if !coordinator.isAccessibilityTrusted {
             menu.addItem(.separator())
@@ -189,6 +203,10 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         return img
     }
 
+    @objc private func handleSummonCursorIsland() {
+        coordinator.onCursorIslandSummonRequested?(nil)
+    }
+
     @objc private func handleToggleStage() {
         coordinator.toggleStageVisibility()
     }
@@ -206,11 +224,15 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func handleAddApp() {
-        dockController.showAddAppWindow()
+        dockController.showAddAppWindow(initialTab: .island)
     }
 
     @objc private func handleSettings() {
         dockController.showSettingsWindow()
+    }
+
+    @objc private func handleReplayOnboarding() {
+        dockController.showOnboardingWindow(force: true)
     }
 
     @objc private func handleRequestPermission() {

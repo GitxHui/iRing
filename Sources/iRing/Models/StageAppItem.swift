@@ -6,11 +6,30 @@ public struct StageAppItem: Identifiable, Codable, Equatable, Hashable, Sendable
     public let bundleIdentifier: String
     public var displayName: String
     public var appPath: String
+    public var pinInIsland: Bool
+    public var pinInRing: Bool
 
-    public init(bundleIdentifier: String, displayName: String, appPath: String) {
+    public init(
+        bundleIdentifier: String,
+        displayName: String,
+        appPath: String,
+        pinInIsland: Bool = true,
+        pinInRing: Bool = true
+    ) {
         self.bundleIdentifier = bundleIdentifier
         self.displayName = displayName
         self.appPath = appPath
+        self.pinInIsland = pinInIsland
+        self.pinInRing = pinInRing
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.bundleIdentifier = try c.decode(String.self, forKey: .bundleIdentifier)
+        self.displayName = try c.decode(String.self, forKey: .displayName)
+        self.appPath = try c.decode(String.self, forKey: .appPath)
+        self.pinInIsland = try c.decodeIfPresent(Bool.self, forKey: .pinInIsland) ?? true
+        self.pinInRing = try c.decodeIfPresent(Bool.self, forKey: .pinInRing) ?? true
     }
 
     public var appURL: URL {
