@@ -1015,4 +1015,24 @@ public enum DisplayGeometry {
         let anchorRatioX = min(0.92, max(0.08, (anchorAppKit.x - capsule.minX) / max(1, capsule.width)))
         return (panel: panel, capsule: capsule, anchorRatioX: anchorRatioX)
     }
+
+    /// Returns true only when `pointAppKit` physically touches the visible collapsed Dynamic Island body,
+    /// excluding concave outer flare wings so adjacent menu-bar items never trigger expansion by accident.
+    public static func collapsedDynamicIslandContains(
+        pointAppKit: CGPoint,
+        backgroundFrameAppKit: CGRect,
+        edge: DockEdgePosition,
+        topFlare: CGFloat = 9
+    ) -> Bool {
+        guard backgroundFrameAppKit.contains(pointAppKit) else { return false }
+        let span = edge.isVertical ? backgroundFrameAppKit.height : backgroundFrameAppKit.width
+        let flare = min(topFlare, span * 0.14)
+        if edge.isVertical {
+            return pointAppKit.y >= backgroundFrameAppKit.minY + flare
+                && pointAppKit.y <= backgroundFrameAppKit.maxY - flare
+        } else {
+            return pointAppKit.x >= backgroundFrameAppKit.minX + flare
+                && pointAppKit.x <= backgroundFrameAppKit.maxX - flare
+        }
+    }
 }

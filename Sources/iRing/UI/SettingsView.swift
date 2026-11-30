@@ -803,18 +803,44 @@ public struct SettingsView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
             }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(L10n.t("外观模式", "Appearance"))
+                    Spacer()
+                    Picker(L10n.t("外观模式", "Appearance"), selection: Binding(
+                        get: { coordinator.settings.appearanceMode },
+                        set: { val in coordinator.updateSettings { $0.appearanceMode = val } }
+                    )) {
+                        ForEach(AppAppearanceMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: 240)
+                }
+
+                Text(L10n.t(
+                    "夜间模式自动针对灵动岛、光标浮岛、圆环、分屏预览与角标进行低眩光视觉调校。",
+                    "Dark Mode automatically applies low-glare optical tuning across islands, rings, previews & badges."
+                ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 2)
         }
 
         Section(L10n.t("动效与感官反馈", "Motion & Feedback")) {
-            let isMinimalMotion = coordinator.settings.isMinimalMotionPreset
+            let isCleanMode = coordinator.settings.isCleanModePreset
             let isVividMotion = coordinator.settings.isVividMotionPreset
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text(L10n.t("动效预设", "Motion Preset"))
+                    Text(L10n.t("体验预设", "Experience Preset"))
                     Spacer()
                     Text(
-                        isMinimalMotion
-                            ? L10n.t("极简极速", "Minimal & Snappy")
+                        isCleanMode
+                            ? L10n.t("简洁模式", "Clean Mode")
                             : (isVividMotion ? L10n.t("灵动模式", "Vivid") : L10n.t("自定义", "Custom"))
                     )
                         .font(.caption.weight(.medium))
@@ -834,14 +860,28 @@ public struct SettingsView: View {
                     .tint(isVividMotion ? .accentColor : .secondary.opacity(0.35))
 
                     Button {
-                        coordinator.updateSettings { $0.applyMinimalMotionPreset() }
+                        coordinator.updateSettings { $0.applyCleanModePreset() }
                     } label: {
-                        Label(L10n.t("极简极速", "Minimal & Snappy"), systemImage: "bolt.fill")
+                        Label(L10n.t("简洁模式", "Clean Mode"), systemImage: "bolt.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(isMinimalMotion ? .accentColor : .secondary.opacity(0.35))
+                    .tint(isCleanMode ? .accentColor : .secondary.opacity(0.35))
                 }
+
+                Text(
+                    isCleanMode
+                        ? L10n.t(
+                            "简洁模式已启用：关闭粒子、悬停放大、弹跳与浮岛音效扫光，专注极速跟手。",
+                            "Clean Mode active: disables particles, magnification, bounce, sound & glint for pure speed."
+                        )
+                        : L10n.t(
+                            "一键切换：灵动模式保留全套粒子与玻璃光影；简洁模式关闭修饰动效与音效，极速干脆。",
+                            "Vivid keeps full particles & optical flair; Clean Mode turns off decorative motion & sound for pure speed."
+                        )
+                )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             .padding(.vertical, 2)
 
@@ -1006,6 +1046,18 @@ public struct SettingsView: View {
         case .optionRight: parts.append(L10n.t("⌥右键", "⌥Right"))
         case .customMouse: parts.append(L10n.t("自定义键", "Mouse"))
         case .optionScroll, .disabled: break
+        }
+        let hasTwoFingerMouseChord = s.splitMouseTrigger == .disabled
+            && (s.radialTrigger == .middleClickDrag || (s.radialTrigger == .customMouse && s.radialCustomMouseButton != 1))
+        if hasTwoFingerMouseChord {
+            let chordLabel = s.radialTrigger == .middleClickDrag
+                ? L10n.t("中键+右键", "Mid+Right")
+                : L10n.t("环内右键", "Ring Right")
+            if s.radialKeyboardMode == .disabled {
+                parts.insert(chordLabel, at: 0)
+            } else {
+                parts.append(chordLabel)
+            }
         }
         let ringActive = activeRingTriggerBadgeText != L10n.t("未开启", "Off")
         if parts.isEmpty && ringActive {
@@ -1248,24 +1300,56 @@ public struct SettingsView: View {
 
             Divider()
 
-            HStack(spacing: 8) {
-                Text(L10n.t("窗口分屏环（通用）", "Split Ring (Universal)"))
-                Spacer()
-                Text("⌥ Tab")
-                    .font(.system(.callout, design: .rounded).weight(.medium))
-                    .monospacedDigit()
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Color.secondary.opacity(0.12))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(Color.secondary.opacity(0.25), lineWidth: 0.75)
-                    )
+            let supportsTwoFingerChord = coordinator.settings.radialTrigger == .middleClickDrag
+                || (coordinator.settings.radialTrigger == .customMouse && coordinator.settings.radialCustomMouseButton != 1)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    Text(L10n.t("窗口分屏环（通用）", "Split Ring (Universal)"))
+                    Spacer()
+                    Text("⌥ Tab")
+                        .font(.system(.callout, design: .rounded).weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.secondary.opacity(0.12))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(Color.secondary.opacity(0.25), lineWidth: 0.75)
+                        )
+
+                    if supportsTwoFingerChord {
+                        Text(coordinator.settings.radialTrigger == .middleClickDrag
+                             ? L10n.t("中键 + 右键", "Mid + Right")
+                             : L10n.t("环内轻点右键", "Ring + Right"))
+                            .font(.system(.callout, design: .rounded).weight(.medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(Color.accentColor.opacity(0.12))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(Color.accentColor.opacity(0.30), lineWidth: 0.75)
+                            )
+                    }
+                }
+                if supportsTwoFingerChord {
+                    Text(L10n.t(
+                        "两指快捷：按住中键时轻点右键即可秒切分屏环（再次轻点切回），不弹右键菜单。",
+                        "Two-finger chord: while holding Middle-Click, tap Right-Click to toggle Split Ring cleanly."
+                    ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
+            .padding(.vertical, 2)
 
             DisclosureGroup(L10n.t("自定义单独分屏按键（可选）", "Standalone Split Triggers (Optional)"), isExpanded: $showCustomSplitTriggers) {
                 Picker(L10n.t("单独鼠标呼出", "Mouse Trigger"), selection: Binding(

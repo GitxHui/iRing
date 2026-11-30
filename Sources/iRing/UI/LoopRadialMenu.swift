@@ -258,6 +258,8 @@ public final class LoopRadialController {
     private var keyboardPressUptime: TimeInterval = 0
     private var activeButtonNumber: Int = -1
     private var downMouseAppKit: CGPoint = .zero
+    private var swallowNextRightMouseUp = false
+    private var swallowRightMouseUpDeadline: TimeInterval = 0
     private var ringCenterAppKit: CGPoint = .zero
     private var holdTimer: DispatchWorkItem?
     private var sessionGeneration: UInt64 = 0
@@ -328,13 +330,12 @@ public final class LoopRadialController {
 
     public func refreshEventTapIfTrusted() {
         guard cgEventTap == nil, AXWindowController.isAccessibilityTrusted(promptIfNeeded: false) else { return }
-        let mask: CGEventMask = (1 << CGEventType.otherMouseDown.rawValue)
-            | (1 << CGEventType.otherMouseDragged.rawValue)
-            | (1 << CGEventType.otherMouseUp.rawValue)
-            | (1 << CGEventType.leftMouseDown.rawValue)
-            | (1 << CGEventType.flagsChanged.rawValue)
-            | (1 << CGEventType.scrollWheel.rawValue)
-            | (1 << CGEventType.keyDown.rawValue)
+        let eventTypes: [CGEventType] = [
+            .otherMouseDown, .otherMouseDragged, .otherMouseUp,
+            .rightMouseDown, .rightMouseDragged, .rightMouseUp,
+            .leftMouseDown, .flagsChanged, .scrollWheel, .keyDown
+        ]
+        let mask: CGEventMask = eventTypes.reduce(0) { $0 | (1 << $1.rawValue) }
 
         let refcon = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
         guard let tap = CGEvent.tapCreate(
@@ -359,14 +360,7 @@ public final class LoopRadialController {
                     if btn >= 2 {
                         let nsFlags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
                         MainActor.assumeIsolated {
-                            switch controller.tapShouldStartOtherMouseDown(buttonNumber: btn, flags: nsFlags) {
-                            case .splitLayout(let b):
-                                controller.beginSplitMouseSession(buttonNumber: b)
-                            case .appSwitcher(let b):
-                                controller.beginTriggerSession(buttonNumber: b)
-                            case .none:
-                                break
-                            }
+                            controller.handleTapOtherMouseDown(buttonNumber: btn, flags: nsFlags)
                         }
                     }
                     return Unmanaged.passUnretained(event)
@@ -392,6 +386,28 @@ public final class LoopRadialController {
                     // eating the up leaves the session believing the button is still held
                     // (NSEvent.pressedMouseButtons stuck), which blocks island auto-collapse.
                     return Unmanaged.passUnretained(event)
+
+                case .rightMouseDown:
+                    let nsFlags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
+                    let swallow = MainActor.assumeIsolated {
+                        controller.handleTapRightMouseDown(flags: nsFlags)
+                    }
+                    return swallow ? nil : Unmanaged.passUnretained(event)
+
+                case .rightMouseDragged:
+                    let quartz = event.location
+                    let swallow = MainActor.assumeIsolated {
+                        controller.handleTapRightMouseDragged(quartzLocation: quartz)
+                    }
+                    return swallow ? nil : Unmanaged.passUnretained(event)
+
+                case .rightMouseUp:
+                    let quartz = event.location
+                    let nsFlags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
+                    let swallow = MainActor.assumeIsolated {
+                        controller.handleTapRightMouseUp(quartzLocation: quartz, flags: nsFlags)
+                    }
+                    return swallow ? nil : Unmanaged.passUnretained(event)
 
                 case .leftMouseDown:
                     if controller.tapShouldConsumeLeftClick() {
@@ -503,6 +519,135 @@ public final class LoopRadialController {
         case .optionRightDrag, .disabled:
             return .none
         }
+    }
+
+    private func tapShouldStartRightMouseDown(flags: NSEvent.ModifierFlags) -> TriggerStartKind {
+        guard !coordinator.isHotkeysSuspended else { return .none }
+        switch coordinator.settings.splitMouseTrigger {
+        case .optionRight:
+            if flags.contains(.option) {
+                return .splitLayout(buttonNumber: 1)
+            }
+        case .customMouse:
+            if coordinator.settings.splitCustomMouseButton == 1
+                && portableModifiers(from: flags) == coordinator.settings.splitCustomMouseModifiers {
+                return .splitLayout(buttonNumber: 1)
+            }
+        case .optionMiddle, .optionScroll, .disabled:
+            break
+        }
+
+        switch coordinator.settings.radialTrigger {
+        case .optionRightDrag:
+            return flags.contains(.option) ? .appSwitcher(buttonNumber: 1) : .none
+        case .customMouse:
+            let match = coordinator.settings.radialCustomMouseButton == 1
+                && portableModifiers(from: flags) == coordinator.settings.radialCustomMouseModifiers
+            return match ? .appSwitcher(buttonNumber: 1) : .none
+        case .middleClickDrag, .optionMiddleClick, .disabled:
+            return .none
+        }
+    }
+
+    private func preemptPendingModifierHoldForMouseTrigger() {
+        if case .modifierHold = triggerSource, !state.isVisible {
+            endTriggerSession(commit: false)
+        }
+    }
+
+    private func switchVisibleRingToSplitMode() {
+        if state.mode == .appSwitcher && state.selectedIndex == nil {
+            configureSplitCursorHitTest()
+            updatePreview()
+        } else {
+            toggleSplitRingMode()
+        }
+    }
+
+    private func handleMouseChordRightClick() {
+        if !state.isVisible {
+            holdTimer?.cancel()
+            holdTimer = nil
+            downMouseAppKit = NSEvent.mouseLocation
+            configureSplitCursorHitTest()
+            revealRing(centeredNear: downMouseAppKit)
+            updatePreview()
+        } else {
+            switchVisibleRingToSplitMode()
+        }
+    }
+
+    private func handleTapOtherMouseDown(buttonNumber: Int, flags: NSEvent.ModifierFlags) {
+        switch tapShouldStartOtherMouseDown(buttonNumber: buttonNumber, flags: flags) {
+        case .splitLayout(let b):
+            if case .modifierHold(_, isSplit: false) = triggerSource, state.isVisible, state.mode == .appSwitcher {
+                switchVisibleRingToSplitMode()
+            } else {
+                preemptPendingModifierHoldForMouseTrigger()
+                beginSplitMouseSession(buttonNumber: b)
+            }
+        case .appSwitcher(let b):
+            preemptPendingModifierHoldForMouseTrigger()
+            beginTriggerSession(buttonNumber: b)
+        case .none:
+            if case .mouse = triggerSource {
+                return
+            }
+            _ = tapCancelPendingModifierHoldIfNeeded()
+        }
+    }
+
+    private func handleTapRightMouseDown(flags: NSEvent.ModifierFlags) -> Bool {
+        // Ergonomic two-finger mouse chord: while holding Middle-Click or a side button for the Ring,
+        // tapping Right-Click toggles directly into/out of Split Ring without leaking a context menu.
+        if case .mouse(let activeBtn) = triggerSource, activeBtn != 1, isHoldingTrigger {
+            swallowNextRightMouseUp = true
+            swallowRightMouseUpDeadline = ProcessInfo.processInfo.systemUptime + 5.0
+            handleMouseChordRightClick()
+            return true
+        }
+
+        switch tapShouldStartRightMouseDown(flags: flags) {
+        case .splitLayout(let b):
+            swallowNextRightMouseUp = true
+            swallowRightMouseUpDeadline = ProcessInfo.processInfo.systemUptime + 5.0
+            if case .modifierHold(_, isSplit: false) = triggerSource, state.isVisible, state.mode == .appSwitcher {
+                switchVisibleRingToSplitMode()
+            } else {
+                preemptPendingModifierHoldForMouseTrigger()
+                beginSplitMouseSession(buttonNumber: b)
+            }
+            return true
+        case .appSwitcher(let b):
+            preemptPendingModifierHoldForMouseTrigger()
+            beginTriggerSession(buttonNumber: b)
+            return false
+        case .none:
+            _ = tapCancelPendingModifierHoldIfNeeded()
+            return false
+        }
+    }
+
+    private func handleTapRightMouseDragged(quartzLocation: CGPoint) -> Bool {
+        if swallowNextRightMouseUp || (state.isVisible && triggerSource == .mouse(buttonNumber: 1)) {
+            DispatchQueue.main.async { self.handlePointerMoved(quartzLocation: quartzLocation) }
+            return true
+        }
+        return false
+    }
+
+    private func handleTapRightMouseUp(quartzLocation: CGPoint, flags: NSEvent.ModifierFlags) -> Bool {
+        if triggerSource == .mouse(buttonNumber: 1), !isResizeModifierLatched {
+            lastPointerAppKit = appKitPoint(fromQuartz: quartzLocation)
+            handleMouseTriggerUp(flags: flags)
+        }
+        if swallowNextRightMouseUp {
+            let withinDeadline = ProcessInfo.processInfo.systemUptime <= swallowRightMouseUpDeadline
+            swallowNextRightMouseUp = false
+            swallowRightMouseUpDeadline = 0
+            return withinDeadline
+        }
+        return false
     }
 
     private nonisolated func tapShouldStartOptionScrollSplit(flags: NSEvent.ModifierFlags) -> Bool {
@@ -750,12 +895,15 @@ public final class LoopRadialController {
     private func handleMouseEvent(_ event: NSEvent) {
         switch event.type {
         case .otherMouseDown, .rightMouseDown:
+            if cgEventTap != nil, (event.type == .rightMouseDown || event.buttonNumber >= 2) { return }
             refreshEventTapIfTrusted()
             guard !coordinator.isHotkeysSuspended else { return }
             switch matchesTrigger(event) {
             case .splitLayout(let btn):
+                preemptPendingModifierHoldForMouseTrigger()
                 beginSplitMouseSession(buttonNumber: btn)
             case .appSwitcher(let btn):
+                preemptPendingModifierHoldForMouseTrigger()
                 beginTriggerSession(buttonNumber: btn)
             case .none:
                 break
@@ -770,7 +918,7 @@ public final class LoopRadialController {
             handlePointerMoved()
 
         case .otherMouseUp, .rightMouseUp:
-            if event.type == .otherMouseUp, cgEventTap != nil, event.buttonNumber >= 2 { return }
+            if cgEventTap != nil, (event.type == .rightMouseUp || event.buttonNumber >= 2) { return }
             guard !isResizeModifierLatched, case .mouse(let activeBtn) = triggerSource else { return }
             let btn = (event.type == .rightMouseUp) ? 1 : event.buttonNumber
             if btn == activeBtn {
@@ -2512,12 +2660,12 @@ public struct LoopRadialArtwork: View {
             : .squircleDonut(diameter: d, cornerRadius: cr, thickness: thickness)
         let frost = settings.glassOpacity
         let spec = settings.glassSpecularIntensity
-        let innerRimColor: Color = .white.opacity(colorScheme == .dark ? spec * (isAppleGlassTheme ? 0.68 : 0.50) : spec * (isAppleGlassTheme ? 1.0 : 0.92))
-        let outerRimColor: Color = .white.opacity(colorScheme == .dark ? spec * (isAppleGlassTheme ? 0.68 : 0.45) : spec * (isAppleGlassTheme ? 1.0 : 0.88))
+        let innerRimColor: Color = .white.opacity(colorScheme == .dark ? spec * (isAppleGlassTheme ? 0.56 : 0.40) : spec * (isAppleGlassTheme ? 1.0 : 0.92))
+        let outerRimColor: Color = .white.opacity(colorScheme == .dark ? spec * (isAppleGlassTheme ? 0.52 : 0.36) : spec * (isAppleGlassTheme ? 1.0 : 0.88))
         // Near-opaque frosted body: the glass slider only fine-tunes it, so a very low
         // setting can no longer turn the ring into a grey, see-through smear.
         let ringTint: Color = colorScheme == .dark
-            ? Color(white: 0.20).opacity(0.72 + frost * 0.24)
+            ? Color(red: 0.10, green: 0.11, blue: 0.14).opacity(0.76 + frost * 0.20)
             : Color(red: 0.95, green: 0.955, blue: 0.965).opacity(0.80 + frost * 0.18)
 
         return ZStack {
@@ -2666,9 +2814,9 @@ public struct LoopRadialArtwork: View {
         let frost = settings.glassOpacity
         let spec = settings.glassSpecularIntensity
         let discTint: Color = colorScheme == .dark
-            ? Color(white: 0.20).opacity(0.72 + frost * 0.24)
+            ? Color(red: 0.09, green: 0.10, blue: 0.13).opacity(0.76 + frost * 0.20)
             : Color(red: 0.95, green: 0.955, blue: 0.965).opacity(0.80 + frost * 0.18)
-        let discRim: Color = .white.opacity(colorScheme == .dark ? spec * 0.65 : spec * 0.95)
+        let discRim: Color = .white.opacity(colorScheme == .dark ? spec * 0.50 : spec * 0.95)
 
         return ZStack {
             backdropBlurView(
@@ -2704,7 +2852,9 @@ public struct LoopRadialArtwork: View {
         let hasSelection = (mode == .splitLayout) ? (splitSectorIndex != nil) : (selectedIndex != nil)
         let frost = settings.glassOpacity
         let spec = settings.glassSpecularIntensity
-        let haloBase: Color = colorScheme == .dark ? .white.opacity(frost * 0.48) : .white.opacity(frost * 0.90)
+        let haloBase: Color = colorScheme == .dark
+            ? Color.white.opacity(0.08 + frost * 0.34)
+            : .white.opacity(frost * 0.90)
 
         return ZStack {
             backdropBlurView(
@@ -4196,6 +4346,7 @@ private struct LoopRedBadge: View {
 // MARK: - Loop Preview View (120Hz Screen-Space Morphing Frosted Glass Card)
 
 private struct LoopPreviewView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var coordinator: StageCoordinator
     @ObservedObject var state: LoopRadialState
 
@@ -4250,15 +4401,27 @@ private struct LoopPreviewView: View {
         let targetRect = state.previewTargetRectLocal
 
         GeometryReader { _ in
+            let isDark = (colorScheme == .dark)
             if targetRect.width > 12, targetRect.height > 12 {
                 ZStack {
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .fill(previewMaterial)
                         .overlay(
+                            Group {
+                                if isDark {
+                                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                        .fill(Color.black.opacity(0.32))
+                                }
+                            }
+                        )
+                        .overlay(
                             RoundedRectangle(cornerRadius: radius, style: .continuous)
                                 .fill(
                                     LinearGradient(
-                                        colors: [palette.primary.opacity(0.12), palette.secondary.opacity(0.06)],
+                                        colors: [
+                                            palette.primary.opacity(isDark ? 0.14 : 0.12),
+                                            palette.secondary.opacity(isDark ? 0.07 : 0.06)
+                                        ],
                                         startPoint: .topLeading,
                                         endPoint: .bottomTrailing
                                     )
@@ -4304,20 +4467,20 @@ private struct LoopPreviewView: View {
                     }
 
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(.white.opacity(0.26), lineWidth: 1)
+                        .strokeBorder(.white.opacity(isDark ? 0.14 : 0.26), lineWidth: 1)
 
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .strokeBorder(
                             LinearGradient(
                                 colors: coordinator.settings.radialTheme == .appleGlass
-                                    ? [Color.white.opacity(0.90), palette.secondary.opacity(0.80)]
+                                    ? [Color.white.opacity(isDark ? 0.58 : 0.90), palette.secondary.opacity(isDark ? 0.65 : 0.80)]
                                     : [palette.primary, palette.secondary],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
                             lineWidth: borderW
                         )
-                        .shadow(color: palette.primary.opacity(0.32), radius: 14)
+                        .shadow(color: palette.primary.opacity(isDark ? 0.22 : 0.32), radius: 14)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
                 .frame(width: targetRect.width, height: targetRect.height)

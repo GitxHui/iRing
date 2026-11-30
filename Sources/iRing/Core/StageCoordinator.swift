@@ -190,6 +190,7 @@ public final class StageCoordinator: ObservableObject {
     public var onDockWindowLevelShouldUpdate: ((Bool) -> Void)?
     public var onMenuBarVisibilityShouldChange: ((Bool) -> Void)?
     public var onLanguageDidChange: (() -> Void)?
+    public var onAppearanceDidChange: ((AppAppearanceMode) -> Void)?
     public var onRadialKeyboardTriggerPressed: (() -> Void)?
     public var onRadialKeyboardTriggerReleased: (() -> Void)?
     public var onRadialCancelPendingSession: (() -> Void)?
@@ -1344,6 +1345,7 @@ public final class StageCoordinator: ObservableObject {
         let oldNumMod = settings.numberSwitchModifier
         let oldCustomNumMods = settings.customNumberSwitchModifiers
         let oldLanguage = settings.language
+        let oldAppearance = settings.appearanceMode
         let oldIconSize = settings.iconSize
         let oldWidth = settings.dockWidth
         let oldHorizH = settings.horizontalDockHeight
@@ -1387,6 +1389,9 @@ public final class StageCoordinator: ObservableObject {
         if oldLanguage != settings.language {
             L10n.setLanguage(settings.language)
             onLanguageDidChange?()
+        }
+        if oldAppearance != settings.appearanceMode {
+            onAppearanceDidChange?(settings.appearanceMode)
         }
 
         if oldHotkey != settings.toggleHotkey

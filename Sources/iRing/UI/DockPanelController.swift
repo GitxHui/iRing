@@ -744,10 +744,19 @@ public final class DockPanelController: NSObject {
 
         let frame = currentVisibleFrame
         let bgFrame = currentBackgroundFrame
+        let isExpandedNow = (coordinator.settings.dockShape != .dynamicIsland) || coordinator.isDynamicIslandExpanded
 
         // 1. Parabolic Magnification Pointer Tracking
-        let inPanel = bgFrame.contains(mouseAppKit)
-        let inMagnificationCatchZone = bgFrame.insetBy(dx: -8, dy: -8).contains(mouseAppKit)
+        let inPanel = isExpandedNow
+            ? bgFrame.contains(mouseAppKit)
+            : DisplayGeometry.collapsedDynamicIslandContains(
+                pointAppKit: mouseAppKit,
+                backgroundFrameAppKit: bgFrame,
+                edge: coordinator.settings.islandPosition
+            )
+        let inMagnificationCatchZone = isExpandedNow
+            ? bgFrame.insetBy(dx: -8, dy: -8).contains(mouseAppKit)
+            : inPanel
 
         if inPanel {
             let localPoint = CGPoint(
@@ -795,8 +804,12 @@ public final class DockPanelController: NSObject {
 
             let expanded = coordinator.isDynamicIslandExpanded
             if !expanded {
-                let triggerRect = bgFrame.insetBy(dx: -10, dy: -8)
-                if !mouseButtonsPressed && !coordinator.isCursorIslandVisible && triggerRect.contains(mouseAppKit) {
+                let isTouchingCollapsedIsland = DisplayGeometry.collapsedDynamicIslandContains(
+                    pointAppKit: mouseAppKit,
+                    backgroundFrameAppKit: bgFrame,
+                    edge: coordinator.settings.islandPosition
+                )
+                if !mouseButtonsPressed && !coordinator.isCursorIslandVisible && isTouchingCollapsedIsland {
                     islandCollapseWorkItem?.cancel()
                     islandCollapseWorkItem = nil
                     if islandExpandWorkItem == nil {

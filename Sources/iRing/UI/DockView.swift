@@ -2,6 +2,42 @@ import iRingCore
 import AppKit
 import SwiftUI
 
+enum NocturnalGlassPalette {
+    static func glassBodySheenColors(tintVeil: Double) -> [Color] {
+        [
+            Color(red: 0.11, green: 0.12, blue: 0.15).opacity(0.24 + tintVeil * 0.42),
+            Color(red: 0.04, green: 0.045, blue: 0.06).opacity(0.16 + tintVeil * 0.34),
+            Color(red: 0.08, green: 0.09, blue: 0.115).opacity(0.20 + tintVeil * 0.38)
+        ]
+    }
+
+    static func obsidianBodyColors(opacity: Double = 0.95) -> [Color] {
+        [
+            Color(red: 0.045, green: 0.05, blue: 0.065).opacity(opacity),
+            Color(red: 0.015, green: 0.018, blue: 0.025).opacity(opacity)
+        ]
+    }
+
+    static func rimAngularGradient(peak: Double, mid: Double) -> AngularGradient {
+        let coolSilver = Color(red: 0.84, green: 0.90, blue: 0.98)
+        let slateSilver = Color(red: 0.66, green: 0.76, blue: 0.90)
+        return AngularGradient(
+            gradient: Gradient(stops: [
+                .init(color: coolSilver.opacity(mid), location: 0.00),
+                .init(color: Color.white.opacity(peak * 0.90), location: 0.125),
+                .init(color: slateSilver.opacity(mid * 1.1), location: 0.25),
+                .init(color: coolSilver.opacity(peak * 0.72), location: 0.375),
+                .init(color: slateSilver.opacity(mid * 1.05), location: 0.50),
+                .init(color: Color.white.opacity(peak), location: 0.625),
+                .init(color: coolSilver.opacity(mid), location: 0.75),
+                .init(color: slateSilver.opacity(peak * 0.76), location: 0.875),
+                .init(color: coolSilver.opacity(mid), location: 1.00)
+            ]),
+            center: .center
+        )
+    }
+}
+
 struct DockCellCentersKey: PreferenceKey {
     static let defaultValue: [String: CGPoint] = [:]
     static func reduce(value: inout [String: CGPoint], nextValue: () -> [String: CGPoint]) {
@@ -266,11 +302,7 @@ public struct DockView: View {
             let layers = StageSettings.glassLayerOpacities(forFrost: frost)
             let rim = StageSettings.glassRimMetrics(forFrost: frost, isDark: isDark)
             let bodySheenColors: [Color] = isDark
-                ? [
-                    Color(white: 0.22).opacity(0.18 + layers.tintVeil * 0.38),
-                    Color(white: 0.08).opacity(0.10 + layers.tintVeil * 0.28),
-                    Color(white: 0.14).opacity(0.14 + layers.tintVeil * 0.34)
-                ]
+                ? NocturnalGlassPalette.glassBodySheenColors(tintVeil: layers.tintVeil)
                 : [
                     Color.white.opacity(0.14 + layers.tintVeil * 0.48),
                     Color.white.opacity(0.05 + layers.tintVeil * 0.28),
@@ -315,7 +347,9 @@ public struct DockView: View {
                 openRim
                     .inset(by: 1.3)
                     .stroke(
-                        glassRimAngularGradient(peak: rim.bevelPeakAlpha, mid: rim.bevelMidAlpha),
+                        isDark
+                            ? NocturnalGlassPalette.rimAngularGradient(peak: rim.bevelPeakAlpha, mid: rim.bevelMidAlpha)
+                            : glassRimAngularGradient(peak: rim.bevelPeakAlpha, mid: rim.bevelMidAlpha),
                         style: StrokeStyle(lineWidth: rim.bevelWidth, lineCap: .round, lineJoin: .round)
                     )
                     .blur(radius: rim.bevelBlur)
@@ -325,7 +359,9 @@ public struct DockView: View {
                 openRim
                     .inset(by: 0.75)
                     .stroke(
-                        glassRimAngularGradient(peak: rim.specularPeakAlpha, mid: rim.specularMidAlpha),
+                        isDark
+                            ? NocturnalGlassPalette.rimAngularGradient(peak: rim.specularPeakAlpha, mid: rim.specularMidAlpha)
+                            : glassRimAngularGradient(peak: rim.specularPeakAlpha, mid: rim.specularMidAlpha),
                         style: StrokeStyle(lineWidth: 1.05, lineCap: .round, lineJoin: .round)
                     )
                     .clipShape(shape)
@@ -341,21 +377,32 @@ public struct DockView: View {
         } else {
             // Interpolate everything with progress so rim never pops at a threshold.
             let isNotchTop = (islandEdge == .top && coordinator.screenHasNotch)
+            let isCollapsedNotch = isNotchTop && t < 0.08
             let rimAlpha = isNotchTop ? 0.14 * min(1, t * 2.5) : 0.14
+            let obsidianFill: AnyShapeStyle = isCollapsedNotch
+                ? AnyShapeStyle(Color.black)
+                : AnyShapeStyle(
+                    LinearGradient(
+                        colors: NocturnalGlassPalette.obsidianBodyColors(opacity: 0.95),
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
             shape
-                .fill(isNotchTop ? Color.black : Color.black.opacity(0.94))
+                .fill(obsidianFill)
                 .overlay(
                     openRim
                         .inset(by: 0.35)
                         .stroke(
                             Color.white.opacity(rimAlpha),
-                            style: StrokeStyle(lineWidth: 0.7, lineCap: .round, lineJoin: .round)
+                            style: StrokeStyle(lineWidth: 0.75, lineCap: .round, lineJoin: .round)
                         )
                 )
         }
     }
 
     private func collapsedIcon(_ item: StageAppItem, size: CGFloat, isActive: Bool) -> some View {
+        let isDarkSurface = !isAppleGlassIsland || systemColorScheme == .dark
         let badge: String? = coordinator.settings.showNotificationBadges
             ? coordinator.runtimeInfo[item.bundleIdentifier]?.badgeLabel
             : nil
@@ -369,16 +416,16 @@ public struct DockView: View {
             .background {
                 if isActive {
                     RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                        .fill(isAppleGlassIsland ? Color.primary.opacity(0.14) : Color.white.opacity(0.20))
+                        .fill(isDarkSurface ? Color.white.opacity(0.14) : Color.primary.opacity(0.12))
                 }
             }
             .shadow(color: Color.black.opacity(isActive ? 0.22 : 0.0), radius: 1.5, y: 0.5)
             .overlay(alignment: .topTrailing) {
                 if let badge, !badge.isEmpty {
                     Circle()
-                        .fill(Color(red: 1.0, green: 0.23, blue: 0.19))
+                        .fill(Color(red: isDarkSurface ? 0.92 : 1.0, green: 0.23, blue: 0.19))
                         .frame(width: 6.5, height: 6.5)
-                        .overlay(Circle().strokeBorder(Color.white.opacity(0.85), lineWidth: 0.8))
+                        .overlay(Circle().strokeBorder(Color.white.opacity(isDarkSurface ? 0.45 : 0.85), lineWidth: 0.75))
                         .shadow(color: Color.black.opacity(0.30), radius: 1.5, y: 0.5)
                         .offset(x: 2, y: -2)
                 }
@@ -571,7 +618,7 @@ public struct DockView: View {
                 if needsVScroll {
                     VStack(spacing: 0) {
                         if islandEdge == .top && coordinator.screenHasNotch {
-                            Color.clear
+                            whitespaceDragSurface()
                                 .frame(height: max(32, coordinator.screenNotchHeight))
                         }
                         GeometryReader { proxy in
@@ -605,6 +652,7 @@ public struct DockView: View {
                 let innerHAvail = max(40, bgWidth - (!islandEdge.isVertical ? flareInset * 2 : 0))
                 let needsHScroll = estimatedSpan > innerHAvail + 1
                 let vCellAlign: VerticalAlignment = islandEdge == .bottom ? .bottom : (islandEdge == .top ? .top : .center)
+                let scrollSafeTopBand: CGFloat = (islandEdge == .top && needsHScroll) ? topBand : 0
                 let hStack = HStack(alignment: vCellAlign, spacing: iconSpacing) {
                     groupedAppCells
                     inlineAddButton(size: actionButtonSize)
@@ -613,32 +661,46 @@ public struct DockView: View {
                         .padding(.bottom, horizActionBotPad)
                 }
                 .padding(.horizontal, islandContentPadding)
-                .padding(.top, topBand)
+                .padding(.top, needsHScroll ? (topBand - scrollSafeTopBand) : topBand)
                 .padding(.bottom, horizDotOuterPad)
 
                 if needsHScroll {
-                    GeometryReader { proxy in
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            hStack
-                                .frame(
-                                    minWidth: max(0, proxy.size.width),
-                                    minHeight: max(0, proxy.size.height),
-                                    alignment: islandEdge == .bottom ? .bottom : (islandEdge == .top ? .top : .center)
-                                )
-                                .background {
-                                    whitespaceDragSurface()
-                                }
+                    VStack(spacing: 0) {
+                        if scrollSafeTopBand > 0 {
+                            whitespaceDragSurface()
+                                .frame(width: bgWidth, height: scrollSafeTopBand)
+                        }
+                        GeometryReader { proxy in
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                hStack
+                                    .frame(
+                                        minWidth: max(0, proxy.size.width),
+                                        minHeight: max(0, proxy.size.height),
+                                        alignment: islandEdge == .bottom ? .bottom : (islandEdge == .top ? .top : .center)
+                                    )
+                                    .background {
+                                        whitespaceDragSurface()
+                                    }
+                            }
+                        }
+                        .padding(.horizontal, !islandEdge.isVertical ? flareInset : 2)
+                    }
+                    .frame(width: panelWidth, height: panelHeight, alignment: rootAlignment)
+                } else {
+                    ZStack(alignment: rootAlignment) {
+                        hStack
+                            .frame(
+                                width: max(0, bgWidth - (!islandEdge.isVertical ? flareInset * 2 : 4)),
+                                height: panelHeight,
+                                alignment: islandEdge == .bottom ? .bottom : (islandEdge == .top ? .top : .center)
+                            )
+
+                        if islandEdge == .top && topBand > 4 {
+                            whitespaceDragSurface()
+                                .frame(width: bgWidth, height: topBand)
                         }
                     }
-                    .padding(.horizontal, !islandEdge.isVertical ? flareInset : 2)
-                    .frame(width: panelWidth, height: panelHeight)
-                } else {
-                    hStack
-                        .frame(
-                            width: max(0, bgWidth - (!islandEdge.isVertical ? flareInset * 2 : 4)),
-                            height: panelHeight,
-                            alignment: islandEdge == .bottom ? .bottom : (islandEdge == .top ? .top : .center)
-                        )
+                    .frame(width: panelWidth, height: panelHeight, alignment: rootAlignment)
                 }
             }
         }
@@ -1019,10 +1081,10 @@ struct DockAppIconCell: View {
 
         let iconTile = ZStack {
             if isPrimaryActive {
-                let fillTop = isDarkSurface ? Color.white.opacity(0.18) : Color.white.opacity(0.52)
-                let fillBot = isDarkSurface ? Color.white.opacity(0.06) : Color.white.opacity(0.20)
-                let rimTop = isDarkSurface ? Color.white.opacity(0.34) : Color.white.opacity(0.82)
-                let rimBot = isDarkSurface ? Color.white.opacity(0.08) : Color.white.opacity(0.20)
+                let fillTop = isDarkSurface ? Color.white.opacity(0.13) : Color.white.opacity(0.52)
+                let fillBot = isDarkSurface ? Color.white.opacity(0.04) : Color.white.opacity(0.20)
+                let rimTop = isDarkSurface ? Color.white.opacity(0.24) : Color.white.opacity(0.82)
+                let rimBot = isDarkSurface ? Color.white.opacity(0.06) : Color.white.opacity(0.20)
                 RoundedRectangle(cornerRadius: pillCornerRadius, style: .continuous)
                     .fill(LinearGradient(colors: [fillTop, fillBot], startPoint: .top, endPoint: .bottom))
                     .overlay(
@@ -1265,33 +1327,34 @@ struct DockAppIconCell: View {
 }
 
 private struct MacDockRedBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
     let label: String
     var iconSize: CGFloat = 46
     private var displayLabel: String { label.count > 3 ? "99+" : label }
 
     var body: some View {
+        let isDark = colorScheme == .dark
         let isSingleChar = displayLabel.count <= 1
         let side = max(15, min(20, round(iconSize * 0.36)))
         Text(displayLabel)
             .font(.system(size: round(side * 0.62), weight: .bold, design: .rounded))
-            .foregroundStyle(.white)
+            .foregroundStyle(Color.white.opacity(isDark ? 0.94 : 1.0))
             .padding(.horizontal, isSingleChar ? 0 : round(side * 0.28))
             .frame(minWidth: side, minHeight: side)
             .background(
                 Capsule()
                     .fill(
                         LinearGradient(
-                            colors: [
-                                Color(red: 1.0, green: 0.27, blue: 0.23),
-                                Color(red: 0.90, green: 0.16, blue: 0.14)
-                            ],
+                            colors: isDark
+                                ? [Color(red: 0.88, green: 0.21, blue: 0.19), Color(red: 0.74, green: 0.13, blue: 0.12)]
+                                : [Color(red: 1.0, green: 0.27, blue: 0.23), Color(red: 0.90, green: 0.16, blue: 0.14)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     )
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.5))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(isDark ? 0.16 : 0.28), lineWidth: 0.5))
             )
-            .shadow(color: Color.black.opacity(0.28), radius: 2.5, y: 1)
+            .shadow(color: Color.black.opacity(isDark ? 0.40 : 0.28), radius: 2.5, y: 1)
     }
 }
 
@@ -1607,6 +1670,10 @@ private final class DockDragNSView: NSView {
     private var dragStartMouseAppKit: NSPoint?
     private var hasStartedDrag = false
 
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func mouseDown(with event: NSEvent) {
         dragStartMouseAppKit = NSEvent.mouseLocation
         hasStartedDrag = !requiresDragThreshold
@@ -1622,7 +1689,7 @@ private final class DockDragNSView: NSView {
         let dx = current.x - start.x
         let dyQuartz = -(current.y - start.y)
         if !hasStartedDrag {
-            guard hypot(dx, dyQuartz) >= 6.0 else { return }
+            guard hypot(dx, dyQuartz) >= 4.0 else { return }
             hasStartedDrag = true
             NSCursor.closedHand.set()
             onDragStart?()

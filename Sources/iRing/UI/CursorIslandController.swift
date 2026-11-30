@@ -367,7 +367,7 @@ public final class CursorIslandController: NSObject {
         coordinator.onboardingCursorIslandSummonCount &+= 1
         state.isVisible = true
         state.arrivalSweepStartDate = Date()
-        state.arrivalSweepActive = !(coordinator.settings.islandAnimationSpeed.isInstant || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        state.arrivalSweepActive = !(coordinator.settings.isCleanModePreset || coordinator.settings.islandAnimationSpeed.isInstant || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
 
         sweepEndWork?.cancel()
         if state.arrivalSweepActive {
@@ -918,11 +918,7 @@ private struct CursorIslandView: View {
                 let layers = StageSettings.glassLayerOpacities(forFrost: frost)
                 let rim = StageSettings.glassRimMetrics(forFrost: frost, isDark: isDark)
                 let bodySheenColors: [Color] = isDark
-                    ? [
-                        Color(white: 0.22).opacity(0.18 + layers.tintVeil * 0.38),
-                        Color(white: 0.08).opacity(0.10 + layers.tintVeil * 0.28),
-                        Color(white: 0.14).opacity(0.14 + layers.tintVeil * 0.34)
-                    ]
+                    ? NocturnalGlassPalette.glassBodySheenColors(tintVeil: layers.tintVeil)
                     : [
                         Color.white.opacity(0.14 + layers.tintVeil * 0.48),
                         Color.white.opacity(0.05 + layers.tintVeil * 0.28),
@@ -968,7 +964,9 @@ private struct CursorIslandView: View {
                 shape
                     .inset(by: 1.3)
                     .stroke(
-                        glassRimAngularGradient(peak: rim.bevelPeakAlpha, mid: rim.bevelMidAlpha),
+                        isDark
+                            ? NocturnalGlassPalette.rimAngularGradient(peak: rim.bevelPeakAlpha, mid: rim.bevelMidAlpha)
+                            : glassRimAngularGradient(peak: rim.bevelPeakAlpha, mid: rim.bevelMidAlpha),
                         style: StrokeStyle(lineWidth: rim.bevelWidth, lineCap: .round, lineJoin: .round)
                     )
                     .blur(radius: rim.bevelBlur)
@@ -978,7 +976,9 @@ private struct CursorIslandView: View {
                 shape
                     .inset(by: 0.75)
                     .stroke(
-                        glassRimAngularGradient(peak: rim.specularPeakAlpha, mid: rim.specularMidAlpha),
+                        isDark
+                            ? NocturnalGlassPalette.rimAngularGradient(peak: rim.specularPeakAlpha, mid: rim.specularMidAlpha)
+                            : glassRimAngularGradient(peak: rim.specularPeakAlpha, mid: rim.specularMidAlpha),
                         style: StrokeStyle(lineWidth: 1.05, lineCap: .round, lineJoin: .round)
                     )
                     .clipShape(shape)
@@ -992,19 +992,26 @@ private struct CursorIslandView: View {
                     )
             } else {
                 shape
-                    .fill(Color.black.opacity(0.94))
+                    .fill(
+                        LinearGradient(
+                            colors: NocturnalGlassPalette.obsidianBodyColors(opacity: 0.95),
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
                     .overlay(
                         shape
                             .inset(by: 0.35)
                             .stroke(
                                 Color.white.opacity(0.14),
-                                style: StrokeStyle(lineWidth: 0.7, lineCap: .round, lineJoin: .round)
+                                style: StrokeStyle(lineWidth: 0.75, lineCap: .round, lineJoin: .round)
                             )
                     )
             }
 
             // One-shot diagonal specular glint sweeping across the rim on teleport arrival
             if state.arrivalSweepActive {
+                let sweepPeakAlpha = (systemColorScheme == .dark || !isAppleGlass) ? 0.32 : 0.55
                 TimelineView(.animation(paused: false)) { timeline in
                     let elapsed = max(0, timeline.date.timeIntervalSince(state.arrivalSweepStartDate))
                     let progress = min(1.0, elapsed / 0.38)
@@ -1014,7 +1021,7 @@ private struct CursorIslandView: View {
                             LinearGradient(
                                 colors: [
                                     Color.white.opacity(0),
-                                    Color.white.opacity(0.55 * (1.0 - progress)),
+                                    Color.white.opacity(sweepPeakAlpha * (1.0 - progress)),
                                     Color.white.opacity(0)
                                 ],
                                 startPoint: .leading,

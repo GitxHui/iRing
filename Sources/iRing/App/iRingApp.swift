@@ -38,6 +38,10 @@ final class iRingAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         coordinator = StageCoordinator()
+        NSApp.appearance = coordinator.settings.appearanceMode.nsAppearance
+        coordinator.onAppearanceDidChange = { mode in
+            NSApp.appearance = mode.nsAppearance
+        }
         dockController = DockPanelController(coordinator: coordinator)
         cursorIslandController = CursorIslandController(
             coordinator: coordinator,

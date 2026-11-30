@@ -149,7 +149,7 @@ private struct OnboardingCursorRippleView: View {
                     let coreRect = CGRect(x: center.x - coreR, y: center.y - coreR, width: coreR * 2, height: coreR * 2)
                     ctx.fill(
                         Circle().path(in: coreRect),
-                        with: .color(Color.white.opacity(0.42 * coreFade))
+                        with: .color(Color.white.opacity(0.28 * coreFade))
                     )
                 }
 
@@ -218,6 +218,7 @@ private enum OnboardingDevicePreset: String, CaseIterable {
 }
 
 public struct OnboardingPermissionView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var coordinator: StageCoordinator
     public var onDismiss: () -> Void
 
@@ -256,13 +257,24 @@ public struct OnboardingPermissionView: View {
 
     public var body: some View {
         ZStack {
+            let rimColors: [Color] = (colorScheme == .dark)
+                ? [Color.white.opacity(0.18), Color.white.opacity(0.05)]
+                : [Color.white.opacity(0.32), Color.white.opacity(0.08)]
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .fill(.ultraThinMaterial)
+                .overlay(
+                    Group {
+                        if colorScheme == .dark {
+                            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                .fill(Color(red: 0.06, green: 0.07, blue: 0.10).opacity(0.36))
+                        }
+                    }
+                )
                 .overlay(
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .strokeBorder(
                             LinearGradient(
-                                colors: [Color.white.opacity(0.32), Color.white.opacity(0.08)],
+                                colors: rimColors,
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
@@ -667,8 +679,8 @@ public struct OnboardingPermissionView: View {
                         preset: .mouse,
                         icon: "computermouse.fill",
                         title: L10n.t("外接鼠标为主", "Mouse First"),
-                        badge: L10n.t("中键 + ⌥", "Middle + ⌥"),
-                        detail: L10n.t("中键拖动呼出圆环 · ⌥+中键一秒分屏", "Middle-Drag for Ring · ⌥+Middle for Split")
+                        badge: L10n.t("中键 + 右键", "Mid + Right"),
+                        detail: L10n.t("按住中键呼出圆环 · 轻点右键秒切分屏", "Hold Middle for Ring · Tap Right for Split")
                     )
                 }
             }
@@ -1055,7 +1067,7 @@ public struct OnboardingPermissionView: View {
                     color: .indigo,
                     title: L10n.t("8 方向分屏圆环", "8-Way Split Ring"),
                     shortcut: splitRingBadge,
-                    instruction: L10n.t("呼出应用圆环后按 Tab（或拖动浮岛图标上滑），秒切半屏 / 四分屏 / 最大化。", "Tap Tab while the Ring is open (or drag off the Island) to snap windows cleanly."),
+                    instruction: L10n.t("按 ⌥+Tab 或按住中键轻点右键，即可原地呼出分屏环，秒切半屏 / 四分屏 / 最大化。", "Press ⌥+Tab or hold Middle-Click and tap Right-Click to snap windows into halves, quarters, or maximize."),
                     unlocked: triedSplitRing
                 )
 
@@ -1267,7 +1279,7 @@ public struct OnboardingPermissionView: View {
                 s.radialModifierKey = .leftOption
                 s.splitKeyboardMode = .disabled
                 s.splitRingHotkeyEnabled = false
-                s.splitMouseTrigger = .optionMiddle
+                s.splitMouseTrigger = .disabled
                 s.ringScrollResizeEnabled = true
             }
         }

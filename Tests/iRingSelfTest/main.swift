@@ -1330,13 +1330,13 @@ do {
         "LaunchServices badge parser & snapshot merge resolve unread counts reliably and center status dots"
     )
 
-    // Motion Presets (Vivid vs Minimal & Snappy)
+    // Motion Presets (Vivid vs Clean Mode / 简洁模式)
     var motionPresetSettings = StageSettings()
     expect(
-        motionPresetSettings.isVividMotionPreset && !motionPresetSettings.isMinimalMotionPreset,
+        motionPresetSettings.isVividMotionPreset && !motionPresetSettings.isCleanModePreset && motionPresetSettings.cursorIslandSoundEffects,
         "Default StageSettings starts in Vivid motion preset"
     )
-    motionPresetSettings.applyMinimalMotionPreset()
+    motionPresetSettings.applyCleanModePreset()
     expect(
         motionPresetSettings.radialParticleStyle == .off
             && !motionPresetSettings.radialParticleEffects
@@ -1344,14 +1344,16 @@ do {
             && !motionPresetSettings.animateOpeningApps
             && motionPresetSettings.appearAnimationStyle == .flash
             && !motionPresetSettings.smoothWindowTransitions
+            && !motionPresetSettings.cursorIslandSoundEffects
             && motionPresetSettings.animationSpeed == .fast
             && motionPresetSettings.isMinimalMotionPreset
+            && motionPresetSettings.isCleanModePreset
             && !motionPresetSettings.isVividMotionPreset,
-        "applyMinimalMotionPreset disables distracting effects and keeps snappy fast speed"
+        "applyCleanModePreset disables distracting effects, sound & glint and keeps snappy fast speed"
     )
     motionPresetSettings.magnificationScale = 1.3
     expect(
-        !motionPresetSettings.isMinimalMotionPreset && !motionPresetSettings.isVividMotionPreset,
+        !motionPresetSettings.isCleanModePreset && !motionPresetSettings.isVividMotionPreset,
         "Tweaking a single motion option after preset switches detection to custom state"
     )
     motionPresetSettings.applyVividMotionPreset()
@@ -1362,10 +1364,96 @@ do {
             && motionPresetSettings.animateOpeningApps
             && motionPresetSettings.appearAnimationStyle == .roll
             && motionPresetSettings.smoothWindowTransitions
+            && motionPresetSettings.cursorIslandSoundEffects
             && motionPresetSettings.animationSpeed == .fast
             && motionPresetSettings.isVividMotionPreset
-            && !motionPresetSettings.isMinimalMotionPreset,
-        "applyVividMotionPreset restores standard expressive motion defaults"
+            && !motionPresetSettings.isCleanModePreset,
+        "applyVividMotionPreset restores standard expressive motion & sound defaults"
+    )
+
+    // Appearance Mode (System / Light / Dark) & backward-compatible settings decoding
+    var nightSettings = StageSettings()
+    let defaultAppearanceCheck = nightSettings.appearanceMode == .system
+        && AppAppearanceMode.system.nsAppearance == nil
+        && AppAppearanceMode.light.nsAppearance != nil
+        && AppAppearanceMode.dark.nsAppearance != nil
+    nightSettings.appearanceMode = .dark
+    let nightData = try JSONEncoder().encode(nightSettings)
+    let nightDecoded = try JSONDecoder().decode(StageSettings.self, from: nightData)
+    let legacyNightDecoded = try JSONDecoder().decode(
+        StageSettings.self,
+        from: "{\"nightAmbiance\":\"aurora_night\"}".data(using: .utf8)!
+    )
+    expect(
+        defaultAppearanceCheck
+            && nightDecoded.appearanceMode == .dark
+            && legacyNightDecoded.appearanceMode == .system,
+        "AppAppearanceMode maps NSAppearance cleanly, persists, and ignores legacy nightAmbiance keys"
+    )
+
+    // Strict Collapsed Dynamic Island Hit-Test (excludes outward margins and concave flare corners)
+    let topIslandBg = CGRect(x: 500, y: 1044, width: 220, height: 36)
+    let bottomIslandBg = CGRect(x: 500, y: 0, width: 220, height: 36)
+    let leftIslandBg = CGRect(x: 0, y: 400, width: 36, height: 220)
+    let rightIslandBg = CGRect(x: 1404, y: 400, width: 36, height: 220)
+    let strictHitChecks =
+        // Outside frame by 1pt -> must NOT trigger
+        !DisplayGeometry.collapsedDynamicIslandContains(
+            pointAppKit: CGPoint(x: 610, y: 1043),
+            backgroundFrameAppKit: topIslandBg,
+            edge: .top
+        )
+        // Inside concave flare ear on left (x = 502 within [500, 509)) -> must NOT trigger
+        && !DisplayGeometry.collapsedDynamicIslandContains(
+            pointAppKit: CGPoint(x: 502, y: 1060),
+            backgroundFrameAppKit: topIslandBg,
+            edge: .top
+        )
+        // Inside concave flare ear on right (x = 716 within (711, 720]) -> must NOT trigger
+        && !DisplayGeometry.collapsedDynamicIslandContains(
+            pointAppKit: CGPoint(x: 716, y: 1060),
+            backgroundFrameAppKit: topIslandBg,
+            edge: .top
+        )
+        // Inside visible body -> MUST trigger across all 4 edges
+        && DisplayGeometry.collapsedDynamicIslandContains(
+            pointAppKit: CGPoint(x: 610, y: 1060),
+            backgroundFrameAppKit: topIslandBg,
+            edge: .top
+        )
+        && DisplayGeometry.collapsedDynamicIslandContains(
+            pointAppKit: CGPoint(x: 610, y: 18),
+            backgroundFrameAppKit: bottomIslandBg,
+            edge: .bottom
+        )
+        && !DisplayGeometry.collapsedDynamicIslandContains(
+            pointAppKit: CGPoint(x: 503, y: 18),
+            backgroundFrameAppKit: bottomIslandBg,
+            edge: .bottom
+        )
+        && DisplayGeometry.collapsedDynamicIslandContains(
+            pointAppKit: CGPoint(x: 18, y: 510),
+            backgroundFrameAppKit: leftIslandBg,
+            edge: .left
+        )
+        && !DisplayGeometry.collapsedDynamicIslandContains(
+            pointAppKit: CGPoint(x: 18, y: 403),
+            backgroundFrameAppKit: leftIslandBg,
+            edge: .left
+        )
+        && DisplayGeometry.collapsedDynamicIslandContains(
+            pointAppKit: CGPoint(x: 1422, y: 510),
+            backgroundFrameAppKit: rightIslandBg,
+            edge: .right
+        )
+        && !DisplayGeometry.collapsedDynamicIslandContains(
+            pointAppKit: CGPoint(x: 1422, y: 617),
+            backgroundFrameAppKit: rightIslandBg,
+            edge: .right
+        )
+    expect(
+        strictHitChecks,
+        "DisplayGeometry.collapsedDynamicIslandContains excludes outward buffer and concave flare ears across all 4 edges"
     )
 
     // Trackpad 1-finger slide & 2-finger continuous scroll resize scaling

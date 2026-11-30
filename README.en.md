@@ -16,10 +16,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.3/iRing-v0.1.0-beta.3-macOS-arm64.dmg"><img src="docs/media/btn-download-en.svg" alt="Download the Mac beta (.dmg)" /></a>
+  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.4/iRing-v0.1.0-beta.4-macOS-arm64.dmg"><img src="docs/media/btn-download-en.svg" alt="Download the Mac beta (.dmg)" /></a>
   <br />
-  <a href="https://gitxhui.github.io/iRing/?lang=en">Website</a> · <a href="#install">Homebrew</a> · <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.3/iRing-v0.1.0-beta.3-macOS-arm64.zip">ZIP</a><br />
-  <sub>Free public beta · macOS 15+ · Apple silicon · <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.3">Beta 3 release notes</a></sub>
+  <a href="https://gitxhui.github.io/iRing/?lang=en">Website</a> · <a href="#install">Homebrew</a> · <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.4/iRing-v0.1.0-beta.4-macOS-arm64.zip">ZIP</a><br />
+  <sub>Free public beta · macOS 15+ · Apple silicon · <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.4">Beta 4 release notes</a></sub>
 </p>
 
 <p align="center">
@@ -114,8 +114,8 @@ Collapsed, the Dynamic Island sits slim around the notch and expands on hover wi
 <table>
   <tr>
     <td width="33%" valign="top"><b>Multi-display aware</b><br /><sub>Switching leaves windows on their own displays, so reference material stays on your second screen.</sub></td>
-    <td width="33%" valign="top"><b>Liquid Glass &amp; Obsidian</b><br /><sub>Two looks for the ring and the island, with adjustable transparency.</sub></td>
-    <td width="33%" valign="top"><b>Particles &amp; motion</b><br /><sub>Separate animation speeds for the ring and the island, plus Vivid and Minimal &amp; Snappy presets.</sub></td>
+    <td width="33%" valign="top"><b>Liquid Glass &amp; Low-Glare Night Mode</b><br /><sub>System / Light / Dark switching with unified nocturnal optical calibration across islands, rings, badges, split previews, and glint effects.</sub></td>
+    <td width="33%" valign="top"><b>Particles &amp; Clean Mode</b><br /><sub>Separate animation speeds for the ring and the island, plus Vivid and distraction-free Clean Mode presets.</sub></td>
   </tr>
   <tr>
     <td width="33%" valign="top"><b>App order</b><br /><sub>Sort by the order you added apps or by how often you use them, with running apps first.</sub></td>
@@ -238,7 +238,7 @@ You can also enable a dedicated tiling shortcut in Shortcuts settings, which war
 
 ## Install
 
-- **Manual install.** Download from the [website](https://gitxhui.github.io/iRing/?lang=en) or get the [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.3/iRing-v0.1.0-beta.3-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.3/iRing-v0.1.0-beta.3-macOS-arm64.zip) directly. Drag **iRing.app** to **Applications**.
+- **Manual install.** Download from the [website](https://gitxhui.github.io/iRing/?lang=en) or get the [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.4/iRing-v0.1.0-beta.4-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.4/iRing-v0.1.0-beta.4-macOS-arm64.zip) directly. Drag **iRing.app** to **Applications**.
 - **Homebrew.** Install the same beta from the project's [tap](https://github.com/GitxHui/homebrew-tap).
 
 ```sh
@@ -248,7 +248,7 @@ brew install --cask gitxhui/tap/iring
 Open iRing and enable it in **System Settings → Privacy & Security → Accessibility**.
 
 > [!NOTE]
-> The beta is ad hoc signed and has yet to be notarized by Apple. If macOS blocks the first launch, first check the download against the SHA-256 checksum on the [release page](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.3). For a verified copy, run the following command and reopen the app.
+> The beta is ad hoc signed and has yet to be notarized by Apple. If macOS blocks the first launch, first check the download against the SHA-256 checksum on the [release page](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.4). For a verified copy, run the following command and reopen the app.
 >
 > ```bash
 > xattr -cr /Applications/iRing.app

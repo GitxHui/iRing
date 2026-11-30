@@ -91,6 +91,35 @@ public enum DynamicIslandTheme: String, Codable, CaseIterable, Identifiable, Sen
     }
 }
 
+public enum AppAppearanceMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case system = "system"
+    case light = "light"
+    case dark = "dark"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .system: return L10n.t("跟随系统", "System")
+        case .light: return L10n.t("浅色", "Light")
+        case .dark: return L10n.t("夜间", "Dark")
+        }
+    }
+
+    public var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = AppAppearanceMode(rawValue: raw) ?? .system
+    }
+}
+
 public enum RadialAppOrderMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case addedOrder = "added_order"
     case frequentFirst = "frequent_first"
@@ -1194,6 +1223,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
     public var autoScaleIndicator: Bool = true
     public var dynamicIslandPinned: Bool = false
     public var dynamicIslandTheme: DynamicIslandTheme = .obsidian
+    public var appearanceMode: AppAppearanceMode = .system
     public var islandPosition: DockEdgePosition = .top
     public var islandExpandAxis: IslandExpandAxis = .alongEdge
     public var islandCustomWidth: Double = 0
@@ -1638,11 +1668,11 @@ public struct StageSettings: Codable, Equatable, Sendable {
             return GlassRimMetrics(
                 bevelWidth: bevelWidth,
                 bevelBlur: bevelBlur,
-                bevelPeakAlpha: 0.24 + f * 0.12,
-                bevelMidAlpha: 0.04 + f * 0.08,
-                specularPeakAlpha: 0.56 - f * 0.14,
-                specularMidAlpha: 0.05 + f * 0.10,
-                outerContactAlpha: 0.40 - f * 0.14
+                bevelPeakAlpha: 0.20 + f * 0.10,
+                bevelMidAlpha: 0.03 + f * 0.06,
+                specularPeakAlpha: 0.44 - f * 0.10,
+                specularMidAlpha: 0.04 + f * 0.08,
+                outerContactAlpha: 0.46 - f * 0.14
             )
         } else {
             return GlassRimMetrics(
@@ -1674,8 +1704,13 @@ public struct StageSettings: Codable, Equatable, Sendable {
             && !animateOpeningApps
             && appearAnimationStyle == .flash
             && !smoothWindowTransitions
+            && !cursorIslandSoundEffects
             && (islandAnimationSpeed == .instant || islandAnimationSpeed == .fast)
             && (ringAnimationSpeed == .instant || ringAnimationSpeed == .fast)
+    }
+
+    public var isCleanModePreset: Bool {
+        isMinimalMotionPreset
     }
 
     public var isVividMotionPreset: Bool {
@@ -1685,6 +1720,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
             && animateOpeningApps
             && appearAnimationStyle == .roll
             && smoothWindowTransitions
+            && cursorIslandSoundEffects
     }
 
     public mutating func applyMinimalMotionPreset() {
@@ -1694,9 +1730,14 @@ public struct StageSettings: Codable, Equatable, Sendable {
         animateOpeningApps = false
         appearAnimationStyle = .flash
         smoothWindowTransitions = false
+        cursorIslandSoundEffects = false
         animationSpeed = .fast
         islandAnimationSpeed = .fast
         ringAnimationSpeed = .fast
+    }
+
+    public mutating func applyCleanModePreset() {
+        applyMinimalMotionPreset()
     }
 
     public mutating func applyVividMotionPreset() {
@@ -1706,6 +1747,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
         animateOpeningApps = true
         appearAnimationStyle = .roll
         smoothWindowTransitions = true
+        cursorIslandSoundEffects = true
         animationSpeed = .fast
         islandAnimationSpeed = .fast
         ringAnimationSpeed = .fast
@@ -1784,6 +1826,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
         self.autoScaleIndicator = try c.decodeIfPresent(Bool.self, forKey: .autoScaleIndicator) ?? true
         self.dynamicIslandPinned = try c.decodeIfPresent(Bool.self, forKey: .dynamicIslandPinned) ?? false
         self.dynamicIslandTheme = try c.decodeIfPresent(DynamicIslandTheme.self, forKey: .dynamicIslandTheme) ?? .obsidian
+        self.appearanceMode = try c.decodeIfPresent(AppAppearanceMode.self, forKey: .appearanceMode) ?? .system
         self.islandPosition = try c.decodeIfPresent(DockEdgePosition.self, forKey: .islandPosition) ?? .top
         self.islandExpandAxis = try c.decodeIfPresent(IslandExpandAxis.self, forKey: .islandExpandAxis) ?? .alongEdge
         self.islandCustomWidth = try c.decodeIfPresent(Double.self, forKey: .islandCustomWidth) ?? 0

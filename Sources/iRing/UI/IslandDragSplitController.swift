@@ -793,6 +793,7 @@ private struct IslandDragGhostView: View {
 }
 
 private struct IslandUnpinDropZoneView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var state: IslandDragOverlayState
 
     private func actionPill(
@@ -834,18 +835,28 @@ private struct IslandUnpinDropZoneView: View {
             } else {
                 Capsule()
                     .fill(.ultraThinMaterial)
-                    .overlay(Capsule().fill(baseColor.opacity(0.10)))
+                    .overlay(
+                        Capsule().fill(
+                            colorScheme == .dark
+                                ? Color.black.opacity(0.28)
+                                : baseColor.opacity(0.10)
+                        )
+                    )
             }
         }
         .overlay(
             Capsule()
                 .strokeBorder(
-                    armed ? Color.white.opacity(0.68) : accentColor.opacity(0.55),
+                    armed
+                        ? Color.white.opacity(colorScheme == .dark ? 0.46 : 0.68)
+                        : accentColor.opacity(colorScheme == .dark ? 0.42 : 0.55),
                     lineWidth: armed ? 1.4 : 1.0
                 )
         )
         .shadow(
-            color: armed ? baseColor.opacity(0.48) : Color.black.opacity(0.22),
+            color: armed
+                ? baseColor.opacity(colorScheme == .dark ? 0.36 : 0.48)
+                : Color.black.opacity(colorScheme == .dark ? 0.42 : 0.22),
             radius: armed ? 14 : 8,
             y: armed ? 4 : 2
         )
@@ -952,6 +963,7 @@ private struct IslandUnpinDropZoneView: View {
 }
 
 private struct IslandDragSplitPreviewView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var coordinator: StageCoordinator
     @ObservedObject var state: IslandDragOverlayState
 
@@ -974,10 +986,19 @@ private struct IslandDragSplitPreviewView: View {
         let targetRect = state.previewTargetRectLocal
 
         GeometryReader { _ in
+            let isDark = (colorScheme == .dark)
             if targetRect.width > 12, targetRect.height > 12 {
                 ZStack {
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .fill(previewMaterial)
+                        .overlay(
+                            Group {
+                                if isDark {
+                                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                        .fill(Color.black.opacity(0.32))
+                                }
+                            }
+                        )
                         .overlay(
                             RoundedRectangle(cornerRadius: radius, style: .continuous)
                                 .fill(
@@ -1021,20 +1042,20 @@ private struct IslandDragSplitPreviewView: View {
                     }
 
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(.white.opacity(0.26), lineWidth: 1)
+                        .strokeBorder(.white.opacity(isDark ? 0.14 : 0.26), lineWidth: 1)
 
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .strokeBorder(
                             LinearGradient(
                                 colors: coordinator.settings.radialTheme == .appleGlass
-                                    ? [Color.white.opacity(0.90), palette.secondary.opacity(0.80)]
+                                    ? [Color.white.opacity(isDark ? 0.58 : 0.90), palette.secondary.opacity(isDark ? 0.65 : 0.80)]
                                     : [palette.primary, palette.secondary],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
                             lineWidth: borderW
                         )
-                        .shadow(color: palette.primary.opacity(0.32), radius: 14)
+                        .shadow(color: palette.primary.opacity(isDark ? 0.22 : 0.32), radius: 14)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
                 .frame(width: targetRect.width, height: targetRect.height)

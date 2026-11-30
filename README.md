@@ -16,10 +16,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.3/iRing-v0.1.0-beta.3-macOS-arm64.dmg"><img src="docs/media/btn-download-zh.svg" alt="下载 macOS Beta（.dmg）" /></a>
+  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.4/iRing-v0.1.0-beta.4-macOS-arm64.dmg"><img src="docs/media/btn-download-zh.svg" alt="下载 macOS Beta（.dmg）" /></a>
   <br />
-  <a href="https://gitxhui.github.io/iRing/?lang=zh">官网</a> · <a href="#下载与安装">Homebrew</a> · <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.3/iRing-v0.1.0-beta.3-macOS-arm64.zip">ZIP</a> · <a href="docs/PRODUCT_OVERVIEW.md">产品全景手册</a><br />
-  <sub>免费公测 · macOS 15+ · Apple 芯片 · <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.3">Beta 3 版本说明</a></sub>
+  <a href="https://gitxhui.github.io/iRing/?lang=zh">官网</a> · <a href="#下载与安装">Homebrew</a> · <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.4/iRing-v0.1.0-beta.4-macOS-arm64.zip">ZIP</a> · <a href="docs/PRODUCT_OVERVIEW.md">产品全景手册</a><br />
+  <sub>免费公测 · macOS 15+ · Apple 芯片 · <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.4">Beta 4 版本说明</a></sub>
 </p>
 
 <p align="center">
@@ -113,11 +113,11 @@
 <table>
   <tr>
     <td width="50%" valign="top"><b>多屏友好 & 拖拽分屏</b><br /><sub>切换应用默认保留所在屏幕；从顶部灵动岛或光标浮岛拖出图标即可跨屏投递并 9 区分屏预览。</sub></td>
-    <td width="50%" valign="top"><b>Liquid Glass 与曜石黑</b><br /><sub>两种外观同步灵动岛、光标浮岛与圆环，通透度、圆环大小、音效与震动都可精细调节。</sub></td>
+    <td width="50%" valign="top"><b>Liquid Glass 与护眼夜间光学</b><br /><sub>支持跟随系统 / 浅色 / 夜间切换，全界面光敏元素（双岛玻璃、边缘高光、红点角标、圆环与分屏遮罩）统一低眩光夜间精调。</sub></td>
   </tr>
   <tr>
     <td width="50%" valign="top"><b>三层应用架构 & 5 栏设置</b><br /><sub>圆环仅放 4～8 个极高频应用保障盲划肌肉记忆，灵动岛常驻 + 临时运行自动分流；全新 5 层引导即开即上手。</sub></td>
-    <td width="50%" valign="top"><b>粒子与动效</b><br /><sub>圆环带粒子动效，灵动岛和圆环动画速度分别可调，内置「灵动模式」与「极简极速」两种预设。</sub></td>
+    <td width="50%" valign="top"><b>粒子与预设体验</b><br /><sub>圆环带粒子动效，灵动岛和圆环动画速度分别可调，内置「灵动模式」与「简洁模式」两种预设。</sub></td>
   </tr>
   <tr>
     <td width="50%" valign="top"><b>切换行为</b><br /><sub>切窗时自动铺满屏幕、多屏时将应用拉回当前屏幕、切窗时鼠标自动跟随，都是可选开关。</sub></td>
@@ -129,7 +129,7 @@
 
 ## 快速上手
 
-1. [下载 iRing](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.3/iRing-v0.1.0-beta.3-macOS-arm64.dmg)，将 **iRing.app** 拖入「应用程序」。
+1. [下载 iRing](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.4/iRing-v0.1.0-beta.4-macOS-arm64.dmg)，将 **iRing.app** 拖入「应用程序」。
 2. 打开 iRing，按 **5 层入门引导** 开启「系统设置 → 隐私与安全性 → 辅助功能」权限，并在桌面光标处体验三大入口。
 3. 按住左 **⌥** 呼出快捷圆环，或按 **`⌥ + Space`** 原地召唤光标浮岛。
 
@@ -241,7 +241,7 @@
 
 ## 下载与安装
 
-- **手动安装**：从[官网](https://gitxhui.github.io/iRing/?lang=zh)下载，或直接下载 [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.3/iRing-v0.1.0-beta.3-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.3/iRing-v0.1.0-beta.3-macOS-arm64.zip)，将 **iRing.app** 拖入「应用程序」。
+- **手动安装**：从[官网](https://gitxhui.github.io/iRing/?lang=zh)下载，或直接下载 [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.4/iRing-v0.1.0-beta.4-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.4/iRing-v0.1.0-beta.4-macOS-arm64.zip)，将 **iRing.app** 拖入「应用程序」。
 - **Homebrew**：从项目的 [Tap](https://github.com/GitxHui/homebrew-tap) 安装同一个公测版。
 
 ```sh
@@ -251,7 +251,7 @@ brew install --cask gitxhui/tap/iring
 打开 iRing 后，在「系统设置 → 隐私与安全性 → 辅助功能」中启用 iRing。
 
 > [!NOTE]
-> Beta 采用临时签名，暂未经过 Apple 公证。如果 macOS 阻止首次打开，先对照[发布页](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.3)的 SHA-256 校验值。确认下载无误后，在终端执行以下命令，再重新打开 iRing。
+> Beta 采用临时签名，暂未经过 Apple 公证。如果 macOS 阻止首次打开，先对照[发布页](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.4)的 SHA-256 校验值。确认下载无误后，在终端执行以下命令，再重新打开 iRing。
 >
 > ```bash
 > xattr -cr /Applications/iRing.app
