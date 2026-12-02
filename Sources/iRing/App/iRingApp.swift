@@ -9,6 +9,7 @@ final class iRingAppDelegate: NSObject, NSApplicationDelegate {
     private var dockController: DockPanelController!
     private var cursorIslandController: CursorIslandController!
     private var loopRadialController: LoopRadialController!
+    private var windowDragSnapController: WindowDragSnapController!
     private var menuBarController: MenuBarController!
 
     private static var retainedDelegate: iRingAppDelegate?
@@ -62,12 +63,22 @@ final class iRingAppDelegate: NSObject, NSApplicationDelegate {
             self?.cursorIslandController.handleKeyEvent(keyCode: keyCode, flags: flags) ?? false
         }
         loopRadialController = LoopRadialController(coordinator: coordinator)
+        windowDragSnapController = WindowDragSnapController(coordinator: coordinator)
+        coordinator.onOpenAppRingForFillFrame = { [weak self] frameQuartz, screenID, anchorAppKit, excludingBundleID in
+            self?.loopRadialController.openAppRingToFill(
+                frameQuartz: frameQuartz,
+                screenID: screenID,
+                anchorAppKit: anchorAppKit,
+                excludingBundleID: excludingBundleID
+            )
+        }
         coordinator.onRadialCancelPendingSession = { [weak self] in
             self?.loopRadialController.cancelSessionIfNeeded()
         }
         coordinator.onAccessibilityTrustChanged = { [weak self] trusted in
             if trusted {
                 self?.loopRadialController.refreshEventTapIfTrusted()
+                self?.windowDragSnapController.refreshEventTapIfTrusted()
             }
         }
         menuBarController = MenuBarController(coordinator: coordinator, dockController: dockController)

@@ -325,7 +325,8 @@ public final class CursorIslandController: NSObject {
     }
 
     public func summon(holdModifier: NSEvent.ModifierFlags? = nil) {
-        coordinator.refreshRuntimeInfo()
+        coordinator.onRadialCancelPendingSession?()
+        coordinator.onSnapOverlaysDismissRequested?()
         dismissGeneration &+= 1
 
         let mouseAppKit = NSEvent.mouseLocation
@@ -389,6 +390,15 @@ public final class CursorIslandController: NSObject {
             }
         }
 
+        let currentGen = dismissGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self,
+                  self.dismissGeneration == currentGen,
+                  self.coordinator.isCursorIslandVisible
+            else { return }
+            self.coordinator.refreshRuntimeInfo()
+        }
+
         CursorIslandAudioFeedback.shared.playSummon(
             soundEnabled: coordinator.settings.cursorIslandSoundEffects,
             hapticsEnabled: coordinator.settings.radialHapticsEnabled
@@ -447,7 +457,7 @@ public final class CursorIslandController: NSObject {
 
     private func relayoutIfVisible() {
         guard coordinator.isCursorIslandVisible else { return }
-        let validIDs = Set(coordinator.displayedApps.map(\.bundleIdentifier))
+        let validIDs = Set(coordinator.cursorIslandDisplayedApps.map(\.bundleIdentifier))
         if let hovered = state.hoveredBundleID, !validIDs.contains(hovered) {
             state.hoveredBundleID = nil
         }
@@ -494,20 +504,17 @@ public final class CursorIslandController: NSObject {
         let pillH = iconSz + 4
         let iconSpacing = max(2, round(iconSz * 0.05))
         let hPad = max(12, round(iconSz * 0.26))
-        let pinned = coordinator.islandDisplayedPinnedApps
-        let transient = coordinator.islandTransientRunningApps
-        let showTransientSep = coordinator.settings.islandAppSource == .pinnedAndRunning
-            && !pinned.isEmpty
-            && !transient.isEmpty
-        let isEmptyApps = coordinator.displayedApps.isEmpty
-        let totalItems = max(1, coordinator.displayedApps.count)
-        let sepWidth: CGFloat = showTransientSep ? 9 : 0
+        let groups = coordinator.cursorIslandZoneGroups
+        let separatorCount = max(0, groups.count - 1)
+        let isEmptyApps = coordinator.cursorIslandDisplayedApps.isEmpty
+        let totalItems = max(1, coordinator.cursorIslandDisplayedApps.count)
+        let sepWidth: CGFloat = CGFloat(separatorCount) * 9
         let magHorizBuffer: CGFloat = (coordinator.settings.magnificationScale > 1.01)
             ? round(iconSz * (CGFloat(coordinator.settings.magnificationScale) - 1.0) * 1.2)
             : 0
         let baseTrayW: CGFloat = isEmptyApps
-            ? (max(pillW, 112) + 2 * (pillW + iconSpacing))
-            : (CGFloat(totalItems + 2) * (pillW + iconSpacing) - iconSpacing + sepWidth)
+            ? (max(pillW, 112) + 1 * (pillW + iconSpacing))
+            : (CGFloat(totalItems + 1) * (pillW + iconSpacing) - iconSpacing + sepWidth)
         let contentW = hPad * 2 + baseTrayW + magHorizBuffer
 
         let showDot = coordinator.settings.indicatorStyle != .hidden
@@ -631,7 +638,7 @@ public final class CursorIslandController: NSObject {
 
         let localX = mouseAppKit.x - pFrame.minX
         let pillW = CGFloat(coordinator.settings.iconSize) + 4
-        let appIDs = Set(coordinator.displayedApps.map(\.bundleIdentifier))
+        let appIDs = Set(coordinator.cursorIslandDisplayedApps.map(\.bundleIdentifier))
         var bestID: String?
         var bestDist = CGFloat.greatestFiniteMagnitude
 
@@ -709,7 +716,7 @@ public final class CursorIslandController: NSObject {
             return true
 
         case 123, 124: // Left / Right arrow selection
-            let apps = coordinator.displayedApps
+            let apps = coordinator.cursorIslandDisplayedApps
             guard !apps.isEmpty else { return true }
             let delta = (keyCode == 124) ? 1 : -1
             let currentID = state.keyboardSelectedBundleID ?? state.hoveredBundleID
@@ -1048,22 +1055,18 @@ private struct CursorIslandView: View {
         topInset: CGFloat,
         bottomInset: CGFloat
     ) -> some View {
-        let pinnedApps = coordinator.islandDisplayedPinnedApps
-        let transientRunning = coordinator.islandTransientRunningApps
-        let showTransientSep = coordinator.settings.islandAppSource == .pinnedAndRunning
-            && !pinnedApps.isEmpty
-            && !transientRunning.isEmpty
+        let groups = coordinator.cursorIslandZoneGroups
         let slotLookup = Dictionary(
             coordinator.numberShortcutApps.enumerated().map { ($0.element.bundleIdentifier, $0.offset) },
             uniquingKeysWith: { first, _ in first }
         )
 
-        let isEmptyApps = coordinator.displayedApps.isEmpty
-        let totalCount = CGFloat(max(1, coordinator.displayedApps.count))
-        let sepW: CGFloat = showTransientSep ? 9 : 0
+        let isEmptyApps = coordinator.cursorIslandDisplayedApps.isEmpty
+        let totalCount = CGFloat(max(1, coordinator.cursorIslandDisplayedApps.count))
+        let sepW: CGFloat = CGFloat(max(0, groups.count - 1)) * 9
         let estimatedTrayW: CGFloat = isEmptyApps
-            ? (max(pillWidth, 112) + 2 * (pillWidth + iconSpacing))
-            : ((totalCount + 2) * (pillWidth + iconSpacing) - iconSpacing + sepW)
+            ? (max(pillWidth, 112) + 1 * (pillWidth + iconSpacing))
+            : ((totalCount + 1) * (pillWidth + iconSpacing) - iconSpacing + sepW)
         let estimatedW = hPad * 2 + estimatedTrayW
         let needsHScroll = estimatedW > capsuleW + 1
 
@@ -1083,24 +1086,24 @@ private struct CursorIslandView: View {
                 }
                 .buttonStyle(.plain)
             } else {
-                ForEach(pinnedApps, id: \.bundleIdentifier) { item in
-                    makeCell(item: item, shortcutSlotIndex: slotLookup[item.bundleIdentifier], isTransient: false)
-                }
-                if showTransientSep {
-                    Capsule()
-                        .fill(Color.primary.opacity(0.24))
-                        .frame(width: 1.2, height: max(20, iconSize * 0.68))
-                        .padding(.horizontal, 2)
-                        .padding(.bottom, actionBotPad)
-                        .frame(height: pillHeight + actionBotPad)
-                }
-                ForEach(transientRunning, id: \.bundleIdentifier) { item in
-                    makeCell(item: item, shortcutSlotIndex: slotLookup[item.bundleIdentifier], isTransient: true)
+                ForEach(Array(groups.enumerated()), id: \.element.zone) { groupIndex, group in
+                    if groupIndex > 0 {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.24))
+                            .frame(width: 1.2, height: max(20, iconSize * 0.68))
+                            .padding(.horizontal, 2)
+                            .padding(.bottom, actionBotPad)
+                            .frame(height: pillHeight + actionBotPad)
+                    }
+                    ForEach(group.apps, id: \.bundleIdentifier) { item in
+                        makeCell(
+                            item: item,
+                            shortcutSlotIndex: slotLookup[item.bundleIdentifier],
+                            isTransient: group.zone == .transientRunning
+                        )
+                    }
                 }
             }
-
-            inlineAddButton(size: actionButtonSize)
-                .padding(.bottom, actionBotPad)
 
             IslandSettingsButton(
                 tint: isAppleGlass ? .primary : .white,
@@ -1257,24 +1260,6 @@ private struct CursorIslandView: View {
             }
         }
         .animation(.interactiveSpring(response: 0.16, dampingFraction: 0.78), value: effectiveScale)
-    }
-
-    private func inlineAddButton(size: CGFloat) -> some View {
-        let tint: Color = isAppleGlass ? .primary : .white
-        return Button(action: onOpenAddApp) {
-            Image(systemName: "plus")
-                .font(.system(size: max(12, size * 0.40), weight: .semibold))
-                .foregroundStyle(tint.opacity(0.60))
-                .frame(width: size, height: size)
-                .background(
-                    Circle()
-                        .fill(tint.opacity(0.08))
-                        .overlay(Circle().strokeBorder(tint.opacity(0.16), lineWidth: 0.75))
-                )
-        }
-        .buttonStyle(.plain)
-        .frame(width: pillWidth, height: pillHeight)
-        .help(L10n.t("管理应用分层…", "Manage Apps…"))
     }
 }
 

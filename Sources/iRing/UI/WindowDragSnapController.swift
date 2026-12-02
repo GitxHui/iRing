@@ -1,0 +1,2226 @@
+import iRingCore
+import AppKit
+import CoreGraphics
+import SwiftUI
+
+@MainActor
+final class WindowDragSnapOverlayState: ObservableObject {
+    @Published var previewVisible: Bool = false
+    @Published var previewTargetRectLocal: CGRect = .zero
+    @Published var previewScreenFrameAppKit: CGRect = .zero
+    @Published var activeZone: DisplayGeometry.WindowSnapZone? = nil
+
+    @Published var barVisible: Bool = false
+    @Published var hoveredBarZone: DisplayGeometry.WindowSnapZone? = nil
+
+    // Snap Assist overlay state
+    @Published var snapAssistVisible: Bool = false
+    @Published var snapAssistZoneLabel: String = ""
+    @Published var snapAssistTargetZone: DisplayGeometry.WindowSnapZone? = nil
+    @Published var snapAssistCandidates: [AXWindowController.OpenWindowCandidate] = []
+    @Published var snapAssistIcons: [pid_t: NSImage] = [:]
+
+    // Shared Split Divider Guide & Plan A Seam state
+    @Published var dividerGuideVisible: Bool = false
+    @Published var dividerGuideScreenAppKit: CGRect = .zero
+    @Published var dividerGuideLocalX: CGFloat = 0
+    @Published var dividerGuideLocalTop: CGFloat = 0
+    @Published var dividerGuideLocalHeight: CGFloat = 0
+    @Published var dividerGuideBadgeLocalY: CGFloat = 0
+    @Published var dividerGuideRatio: CGFloat = 0.5
+    @Published var dividerSeamHovered: Bool = false
+    @Published var dividerSeamDragging: Bool = false
+    @Published var dividerSeamPulse: Bool = false
+}
+
+private final class WindowDragOverlayPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    init(contentRect: NSRect, level: NSWindow.Level, ignoresMouseEvents: Bool = true) {
+        super.init(
+            contentRect: contentRect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        self.isOpaque = false
+        self.backgroundColor = .clear
+        self.hasShadow = false
+        self.isMovable = false
+        self.hidesOnDeactivate = false
+        self.worksWhenModal = false
+        self.ignoresMouseEvents = ignoresMouseEvents
+        self.level = level
+        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        self.animationBehavior = .none
+    }
+}
+
+@MainActor
+public final class WindowDragSnapController {
+    private let coordinator: StageCoordinator
+    private let state = WindowDragSnapOverlayState()
+
+    private let previewPanel: WindowDragOverlayPanel
+    private let topBarPanel: WindowDragOverlayPanel
+    private let snapAssistPanel: WindowDragOverlayPanel
+    private let dividerHandlePanel: WindowDragOverlayPanel
+    private let dividerGuidePanel: WindowDragOverlayPanel
+
+    private var cgEventTap: CFMachPort?
+    private var cgRunLoopSource: CFRunLoopSource?
+    private var localMonitor: Any?
+    private var globalMonitor: Any?
+    private var workspaceObservers: [NSObjectProtocol] = []
+
+    // Drag session tracking
+    private var candidateWindowNumber: CGWindowID = 0
+    private var candidatePID: pid_t = 0
+    private var candidateInitialFrame: CGRect = .zero
+    private var downQuartz: CGPoint = .zero
+    private var lastFrameCheckUptime: TimeInterval = 0
+    private var consecutiveUnmovedChecks: Int = 0
+    private var dragCheckExhausted: Bool = false
+    private var isDraggingWindow: Bool = false
+    private var cachedScreens: [DisplayGeometry.ScreenInfo] = []
+    private var lastScrollRatioUptime: TimeInterval = 0
+
+    // Top-center Snap Bar state
+    private var barScreen: DisplayGeometry.ScreenInfo? = nil
+    private var barFrameQuartz: CGRect = .zero
+
+    // Active snap target preview state
+    private let snapOuterMargin: CGFloat = 0
+    private let snapSplitGap: CGFloat = 0
+    private var activeZone: DisplayGeometry.WindowSnapZone? = nil
+    private var activeScreen: DisplayGeometry.ScreenInfo? = nil
+
+    // Drag-away restore cache (keyed by CGWindowID)
+    private struct SnappedWindowRecord {
+        let preSnapSize: CGSize
+        let snappedSize: CGSize
+        let zone: DisplayGeometry.WindowSnapZone
+        let screenID: String
+    }
+    private var snappedWindowRestoreMap: [CGWindowID: SnappedWindowRecord] = [:]
+
+    // Snap Assist active target context
+    private struct SnapAssistContext {
+        let primaryWindowNumber: CGWindowID
+        let primaryPID: pid_t
+        let primaryBundleID: String?
+        let primaryZone: DisplayGeometry.WindowSnapZone
+        let compZone: DisplayGeometry.WindowSnapZone
+        let compFrameQuartz: CGRect
+        let screen: DisplayGeometry.ScreenInfo
+        let anchorAppKit: CGPoint
+    }
+    private var snapAssistContext: SnapAssistContext? = nil
+    private var needsLazyDragCandidateLookup: Bool = false
+
+    // Last horizontal snapped window for auto-pairing into a shared divider
+    private struct RecentHorizontalSnap {
+        let windowNumber: CGWindowID
+        let pid: pid_t
+        let zone: DisplayGeometry.WindowSnapZone
+        let frameQuartz: CGRect
+        let screenID: String
+        let uptime: TimeInterval
+    }
+    private var lastHorizontalSnap: RecentHorizontalSnap? = nil
+
+    // Active paired left+right split windows sharing a draggable divider
+    private struct SplitWindowPair {
+        let leftWindowNumber: CGWindowID
+        let leftPID: pid_t
+        let rightWindowNumber: CGWindowID
+        let rightPID: pid_t
+        let screen: DisplayGeometry.ScreenInfo
+        var splitRatio: CGFloat
+        var leftFrameQuartz: CGRect
+        var rightFrameQuartz: CGRect
+        var dividerXQuartz: CGFloat
+        var stageMinYQuartz: CGFloat
+        var stageMaxYQuartz: CGFloat
+    }
+    private var activeSplitPair: SplitWindowPair? = nil
+    private var lastDividerValidationUptime: TimeInterval = 0
+    private var lastAutoPairScanUptime: TimeInterval = 0
+    private var isDraggingDivider: Bool = false
+    private var dividerDragStartRatio: CGFloat = 0.5
+    private var dividerLeftAXWindow: AXUIElement? = nil
+    private var dividerRightAXWindow: AXUIElement? = nil
+    private var lastLiveDividerResizeUptime: TimeInterval = 0
+
+    // Double-click titlebar complementary fill state
+    private struct PendingDoubleClickFill {
+        let windowNumber: CGWindowID
+        let pid: pid_t
+        let preSnapFrame: CGRect
+        let target: AXWindowController.ComplementaryFillTarget
+        let screen: DisplayGeometry.ScreenInfo
+    }
+    private var pendingDoubleClickFill: PendingDoubleClickFill? = nil
+    private var swallowNextLeftMouseUp: Bool = false
+    private var doubleClickReassertWork: DispatchWorkItem? = nil
+
+    private var previewHideWork: DispatchWorkItem?
+    private var topBarHideWork: DispatchWorkItem?
+    private var snapAssistHideWork: DispatchWorkItem?
+    private var dividerHideWork: DispatchWorkItem?
+    private var dividerPulseHideWork: DispatchWorkItem?
+
+    private let topBarPadX: CGFloat = 18
+    private let topBarPadTop: CGFloat = 8
+    private let topBarPadBottom: CGFloat = 24
+
+    public init(coordinator: StageCoordinator) {
+        self.coordinator = coordinator
+        let barLevel = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
+        let previewLevel = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue - 2)
+        let interactiveOverlayLevel = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
+
+        self.previewPanel = WindowDragOverlayPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 360),
+            level: previewLevel
+        )
+        self.topBarPanel = WindowDragOverlayPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 396, height: 98),
+            level: barLevel
+        )
+        self.snapAssistPanel = WindowDragOverlayPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 320),
+            level: interactiveOverlayLevel,
+            ignoresMouseEvents: false
+        )
+        self.dividerHandlePanel = WindowDragOverlayPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 12, height: 240),
+            level: interactiveOverlayLevel,
+            ignoresMouseEvents: false
+        )
+        self.dividerGuidePanel = WindowDragOverlayPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 360),
+            level: NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue)
+        )
+
+        previewPanel.contentView = Self.makeHost(
+            WindowDragSnapPreviewView(coordinator: coordinator, state: state)
+        )
+        topBarPanel.contentView = Self.makeHost(
+            WindowDragTopSnapBarView(
+                coordinator: coordinator,
+                state: state,
+                barSize: CGSize(width: 360, height: 66),
+                topPadding: topBarPadTop
+            )
+        )
+        snapAssistPanel.contentView = Self.makeHost(
+            SnapAssistOverlayView(
+                coordinator: coordinator,
+                state: state,
+                onSelectCandidate: { [weak self] candidate in
+                    self?.commitSnapAssistCandidate(candidate)
+                },
+                onPickFromRing: { [weak self] in
+                    self?.openRingForSnapAssist()
+                },
+                onDismiss: { [weak self] in
+                    self?.hideSnapAssist()
+                }
+            )
+        )
+        dividerHandlePanel.contentView = Self.makeHost(
+            SplitDividerHandleView(
+                coordinator: coordinator,
+                state: state,
+                onDragChanged: { [weak self] mouseAppKitX in
+                    self?.handleDividerDragMoved(mouseAppKitX: mouseAppKitX)
+                },
+                onDragEnded: { [weak self] mouseAppKitX in
+                    self?.handleDividerDragEnded(mouseAppKitX: mouseAppKitX)
+                }
+            )
+        )
+        dividerGuidePanel.contentView = Self.makeHost(
+            SplitDividerGuideView(coordinator: coordinator, state: state)
+        )
+
+        coordinator.onSplitLayoutAutoFilled = { [weak self] screenID, dividerXQuartz in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+                guard let self,
+                      !self.isDraggingWindow,
+                      !self.isDraggingDivider,
+                      let screen = DisplayGeometry.allScreens().first(where: { $0.id == screenID })
+                else { return }
+                let probe = CGPoint(x: dividerXQuartz, y: screen.visibleFrameQuartz.midY)
+                if let pair = self.tryAdoptAdjacentSplitPair(at: probe, now: ProcessInfo.processInfo.systemUptime, bypassThrottle: true) {
+                    self.flashDividerSeamHint(for: pair)
+                }
+            }
+        }
+        coordinator.onSnapOverlaysDismissRequested = { [weak self] in
+            guard let self else { return }
+            self.hideSnapAssist()
+            if !self.isDraggingDivider {
+                self.hideDividerHandle()
+            }
+        }
+
+        installFallbackMonitors()
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        let onActivate = wsCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.hideSnapAssist()
+                if !self.isDraggingDivider {
+                    self.hideDividerHandle()
+                }
+            }
+        }
+        let onSpaceChange = wsCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.isDraggingDivider else { return }
+                self.hideDividerHandle()
+            }
+        }
+        workspaceObservers = [onActivate, onSpaceChange]
+        refreshEventTapIfTrusted()
+    }
+
+    deinit {
+        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+        if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
+        for obs in workspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
+        if let tap = cgEventTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+        }
+        if let source = cgRunLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        }
+    }
+
+    private static func makeHost<V: View>(_ view: V) -> NSView {
+        let hosting = NSHostingView(rootView: view)
+        hosting.sizingOptions = []
+        hosting.translatesAutoresizingMaskIntoConstraints = true
+        hosting.autoresizingMask = [.width, .height]
+        hosting.wantsLayer = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
+        return hosting
+    }
+
+    public func refreshEventTapIfTrusted() {
+        guard cgEventTap == nil, AXWindowController.isAccessibilityTrusted(promptIfNeeded: false) else { return }
+        let eventTypes: [CGEventType] = [
+            .leftMouseDown, .leftMouseDragged, .leftMouseUp,
+            .rightMouseDown, .mouseMoved, .scrollWheel, .keyDown
+        ]
+        let mask: CGEventMask = eventTypes.reduce(0) { $0 | (1 << $1.rawValue) }
+        let refcon = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
+
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: { _, type, event, refcon -> Unmanaged<CGEvent>? in
+                guard let refcon else { return Unmanaged.passUnretained(event) }
+                let controller = Unmanaged<WindowDragSnapController>.fromOpaque(refcon).takeUnretainedValue()
+
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    if let tap = controller.cgEventTap {
+                        CGEvent.tapEnable(tap: tap, enable: true)
+                    }
+                    return Unmanaged.passUnretained(event)
+                }
+
+                switch type {
+                case .leftMouseDown:
+                    let quartz = event.location
+                    let clicks = Int(event.getIntegerValueField(.mouseEventClickState))
+                    let shouldSwallow = MainActor.assumeIsolated {
+                        controller.handleLeftMouseDown(quartzPoint: quartz, clickCount: clicks)
+                    }
+                    if shouldSwallow {
+                        return nil
+                    }
+                case .leftMouseDragged:
+                    let quartz = event.location
+                    MainActor.assumeIsolated {
+                        controller.handleLeftMouseDragged(quartzPoint: quartz)
+                    }
+                case .leftMouseUp:
+                    let quartz = event.location
+                    let clicks = Int(event.getIntegerValueField(.mouseEventClickState))
+                    let shouldSwallow = MainActor.assumeIsolated {
+                        controller.consumeSwallowNextLeftMouseUp()
+                    }
+                    if shouldSwallow {
+                        return nil
+                    }
+                    MainActor.assumeIsolated {
+                        controller.handleLeftMouseUp(quartzPoint: quartz, clickCount: clicks)
+                    }
+                case .rightMouseDown:
+                    let quartz = event.location
+                    MainActor.assumeIsolated {
+                        controller.handleOtherMouseOrEscapeForAssist(quartzPoint: quartz)
+                    }
+                case .mouseMoved:
+                    let quartz = event.location
+                    MainActor.assumeIsolated {
+                        controller.handlePassiveMouseMoved(quartzPoint: quartz)
+                    }
+                case .scrollWheel:
+                    let delta = event.getDoubleValueField(.scrollWheelEventDeltaAxis1)
+                    let ptDelta = Double(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1))
+                    let effective = (abs(ptDelta) > abs(delta)) ? ptDelta : delta
+                    if abs(effective) > 0.05 {
+                        MainActor.assumeIsolated {
+                            controller.handleScrollWhileDragging(delta: effective)
+                        }
+                    }
+                case .keyDown:
+                    let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
+                    if code == 53 {
+                        MainActor.assumeIsolated {
+                            controller.handleEscapeKey()
+                        }
+                    }
+                default:
+                    break
+                }
+                return Unmanaged.passUnretained(event)
+            },
+            userInfo: refcon
+        ) else {
+            return
+        }
+
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        self.cgEventTap = tap
+        self.cgRunLoopSource = source
+    }
+
+    private func installFallbackMonitors() {
+        let mask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            self?.handleFallbackNSEvent(event)
+            return event
+        }
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.handleFallbackNSEvent(event)
+                }
+            } else {
+                DispatchQueue.main.async {
+                    self?.handleFallbackNSEvent(event)
+                }
+            }
+        }
+    }
+
+    private func handleFallbackNSEvent(_ event: NSEvent) {
+        if cgEventTap != nil { return }
+        refreshEventTapIfTrusted()
+        guard cgEventTap == nil else { return }
+
+        let appKit = NSEvent.mouseLocation
+        let quartz = CGPoint(x: appKit.x, y: DisplayGeometry.primaryScreenHeight() - appKit.y)
+        switch event.type {
+        case .leftMouseDown:
+            handleLeftMouseDown(quartzPoint: quartz, clickCount: event.clickCount)
+        case .leftMouseDragged:
+            handleLeftMouseDragged(quartzPoint: quartz)
+        case .leftMouseUp:
+            handleLeftMouseUp(quartzPoint: quartz, clickCount: event.clickCount)
+        default:
+            break
+        }
+    }
+
+    // MARK: - Drag Session & Snap Logic
+
+    private func appKitPoint(fromQuartz q: CGPoint) -> CGPoint {
+        CGPoint(x: q.x, y: DisplayGeometry.primaryScreenHeight() - q.y)
+    }
+
+    private func handleOtherMouseOrEscapeForAssist(quartzPoint: CGPoint) {
+        guard state.snapAssistVisible else { return }
+        let ptAppKit = appKitPoint(fromQuartz: quartzPoint)
+        if !snapAssistPanel.frame.contains(ptAppKit) {
+            hideSnapAssist()
+        }
+    }
+
+    private func handleEscapeKey() {
+        if state.snapAssistVisible {
+            hideSnapAssist()
+        }
+    }
+
+    private func handleScrollWhileDragging(delta: Double) {
+        guard isDraggingWindow,
+              barScreen == nil,
+              let current = activeZone,
+              let next = current.scrollCycledZone,
+              let screen = activeScreen
+        else { return }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastScrollRatioUptime >= 0.22 else { return }
+        lastScrollRatioUptime = now
+
+        activeZone = next
+        state.activeZone = next
+        let targetFrame = DisplayGeometry.windowSnapFrameQuartz(
+            for: next,
+            on: screen,
+            outerMargin: snapOuterMargin,
+            splitGap: snapSplitGap
+        )
+        updatePreview(targetFrameQuartz: targetFrame, on: screen)
+        performHaptic(.alignment)
+    }
+
+    private func consumeSwallowNextLeftMouseUp() -> Bool {
+        let value = swallowNextLeftMouseUp
+        swallowNextLeftMouseUp = false
+        return value
+    }
+
+    @discardableResult
+    private func handleLeftMouseDown(quartzPoint: CGPoint, clickCount: Int = 1) -> Bool {
+        let ptAppKit = appKitPoint(fromQuartz: quartzPoint)
+        pendingDoubleClickFill = nil
+        swallowNextLeftMouseUp = false
+        doubleClickReassertWork?.cancel()
+        doubleClickReassertWork = nil
+
+        // Clicking inside interactive Snap Assist or Divider Grip stays handled by SwiftUI controls.
+        if state.snapAssistVisible {
+            if snapAssistPanel.isVisible && snapAssistPanel.frame.contains(ptAppKit) {
+                return false
+            }
+            hideSnapAssist()
+        }
+        if dividerHandlePanel.isVisible && dividerHandlePanel.frame.contains(ptAppKit) {
+            return false
+        }
+
+        hideDividerHandle()
+        resetDragPreviewVisuals()
+        candidateWindowNumber = 0
+        candidatePID = 0
+        candidateInitialFrame = .zero
+        needsLazyDragCandidateLookup = false
+        downQuartz = quartzPoint
+        lastFrameCheckUptime = 0
+        consecutiveUnmovedChecks = 0
+        dragCheckExhausted = false
+        isDraggingWindow = false
+        cachedScreens = []
+        activeZone = nil
+        activeScreen = nil
+        coordinator.isExternalWindowDragActive = false
+
+        guard (coordinator.settings.windowDragSnapEnabled || coordinator.settings.splitAutoFillEnabled),
+              coordinator.isAccessibilityTrusted,
+              !coordinator.isHotkeysSuspended
+        else { return false }
+
+        if clickCount == 2,
+           coordinator.settings.splitAutoFillEnabled,
+           UserDefaults(suiteName: UserDefaults.globalDomain)?.string(forKey: "AppleActionOnDoubleClick") != "Minimize" {
+            let screens = DisplayGeometry.allScreens()
+            if let screen = DisplayGeometry.screen(containingQuartzPoint: quartzPoint, screens: screens),
+               let res = AXWindowController.detectDoubleClickComplementaryFillAtPoint(
+                   clickQuartz: quartzPoint,
+                   on: screen,
+                   screens: screens
+               ) {
+                let dcFill = PendingDoubleClickFill(
+                    windowNumber: res.windowNumber,
+                    pid: res.pid,
+                    preSnapFrame: res.preSnapFrame,
+                    target: res.target,
+                    screen: screen
+                )
+                if cgEventTap != nil {
+                    // Swallow Click 2 before WindowServer/CSD titlebar sees it and execute complementary fill asynchronously right away.
+                    swallowNextLeftMouseUp = true
+                    DispatchQueue.main.async { [weak self] in
+                        self?.executeDoubleClickComplementaryFill(dcFill)
+                    }
+                    return true
+                } else {
+                    candidateWindowNumber = res.windowNumber
+                    candidatePID = res.pid
+                    candidateInitialFrame = res.preSnapFrame
+                    cachedScreens = screens
+                    pendingDoubleClickFill = dcFill
+                    return false
+                }
+            }
+        }
+
+        // Defer WindowServer window list lookup until the user actually drags >= 4pt, keeping ordinary clicks zero-overhead.
+        needsLazyDragCandidateLookup = coordinator.settings.windowDragSnapEnabled
+        return false
+    }
+
+    private func handleLeftMouseDragged(quartzPoint: CGPoint) {
+        guard (candidateWindowNumber != 0 || needsLazyDragCandidateLookup),
+              coordinator.settings.windowDragSnapEnabled,
+              !coordinator.isHotkeysSuspended,
+              !isDraggingDivider
+        else { return }
+
+        if !isDraggingWindow {
+            guard !dragCheckExhausted else { return }
+            let dragDist = hypot(quartzPoint.x - downQuartz.x, quartzPoint.y - downQuartz.y)
+            guard dragDist >= 4.0 else { return }
+
+            if needsLazyDragCandidateLookup {
+                needsLazyDragCandidateLookup = false
+                guard let entry = AXWindowController.windowEntryAtQuartzPoint(downQuartz) else {
+                    dragCheckExhausted = true
+                    return
+                }
+                candidateWindowNumber = entry.windowNumber
+                candidatePID = entry.pid
+                candidateInitialFrame = entry.frameQuartz
+                cachedScreens = DisplayGeometry.allScreens()
+            }
+            guard candidateWindowNumber != 0 else { return }
+
+            let now = ProcessInfo.processInfo.systemUptime
+            if lastFrameCheckUptime != 0 && (now - lastFrameCheckUptime) < 0.02 {
+                return
+            }
+            lastFrameCheckUptime = now
+
+            guard let currentFrame = AXWindowController.windowFrameQuartz(forWindowNumber: candidateWindowNumber) else {
+                dragCheckExhausted = true
+                return
+            }
+
+            let originMoved = hypot(
+                currentFrame.origin.x - candidateInitialFrame.origin.x,
+                currentFrame.origin.y - candidateInitialFrame.origin.y
+            )
+            let sizeChanged = abs(currentFrame.width - candidateInitialFrame.width) > 2.5
+                || abs(currentFrame.height - candidateInitialFrame.height) > 2.5
+
+            if sizeChanged {
+                snappedWindowRestoreMap.removeValue(forKey: candidateWindowNumber)
+                dragCheckExhausted = true
+                return
+            }
+
+            if originMoved >= 3.0 {
+                isDraggingWindow = true
+                coordinator.isExternalWindowDragActive = true
+                if let pair = activeSplitPair,
+                   (pair.leftWindowNumber == candidateWindowNumber || pair.rightWindowNumber == candidateWindowNumber) {
+                    clearActiveSplitPair()
+                }
+            } else {
+                consecutiveUnmovedChecks += 1
+                if consecutiveUnmovedChecks >= 3 && dragDist >= 80.0 {
+                    dragCheckExhausted = true
+                }
+                return
+            }
+        }
+
+        let screens = cachedScreens.isEmpty ? DisplayGeometry.allScreens() : cachedScreens
+        guard let cursorScreen = DisplayGeometry.screen(containingQuartzPoint: quartzPoint, screens: screens) else {
+            return
+        }
+
+        // Top-Center Snap Bar state machine
+        var barZone: DisplayGeometry.WindowSnapZone? = nil
+        var barTargetScreen: DisplayGeometry.ScreenInfo? = nil
+
+        if coordinator.settings.windowDragSnapTopBarEnabled {
+            if barScreen == nil {
+                if DisplayGeometry.topSnapBarTriggerContains(quartzPoint: quartzPoint, on: cursorScreen) {
+                    showTopSnapBar(on: cursorScreen)
+                }
+            }
+
+            if let activeBarScreen = barScreen {
+                let keepAliveExpanded = CGRect(
+                    x: barFrameQuartz.minX - 85,
+                    y: activeBarScreen.frameQuartz.minY,
+                    width: barFrameQuartz.width + 170,
+                    height: (barFrameQuartz.maxY - activeBarScreen.frameQuartz.minY) + 64
+                )
+                if keepAliveExpanded.contains(quartzPoint) {
+                    barZone = DisplayGeometry.topSnapBarHitTest(quartzPoint: quartzPoint, barFrameQuartz: barFrameQuartz)
+                    barTargetScreen = activeBarScreen
+                } else {
+                    hideTopSnapBar()
+                }
+            }
+        } else if barScreen != nil {
+            hideTopSnapBar()
+        }
+
+        if state.hoveredBarZone != barZone {
+            state.hoveredBarZone = barZone
+        }
+
+        // Resolve final snap zone (Top Bar tile takes precedence over edge strip)
+        let projectedWindow = candidateInitialFrame.offsetBy(
+            dx: quartzPoint.x - downQuartz.x,
+            dy: quartzPoint.y - downQuartz.y
+        )
+        let resolvedZone: DisplayGeometry.WindowSnapZone?
+        let resolvedScreen: DisplayGeometry.ScreenInfo?
+        if let barZone, let barTargetScreen {
+            resolvedZone = barZone
+            resolvedScreen = barTargetScreen
+        } else if let edgeZone = DisplayGeometry.windowDragEdgeSnapZone(
+            atQuartzPoint: quartzPoint,
+            on: cursorScreen,
+            currentZone: activeZone,
+            windowFrameQuartz: projectedWindow
+        ) {
+            resolvedZone = edgeZone
+            resolvedScreen = cursorScreen
+        } else {
+            resolvedZone = nil
+            resolvedScreen = nil
+        }
+
+        if resolvedZone != activeZone || resolvedScreen?.id != activeScreen?.id {
+            activeZone = resolvedZone
+            activeScreen = resolvedScreen
+            state.activeZone = resolvedZone
+
+            if let resolvedZone, let resolvedScreen {
+                let targetFrame = DisplayGeometry.windowSnapFrameQuartz(
+                    for: resolvedZone,
+                    on: resolvedScreen,
+                    outerMargin: snapOuterMargin,
+                    splitGap: snapSplitGap
+                )
+                updatePreview(targetFrameQuartz: targetFrame, on: resolvedScreen)
+                performHaptic(.alignment)
+            } else {
+                hidePreview()
+            }
+        }
+    }
+
+    private func executeDoubleClickComplementaryFill(_ dcFill: PendingDoubleClickFill) {
+        let fillFrame = dcFill.target.fillFrameQuartz
+        let vis = dcFill.screen.visibleFrameQuartz
+        let assignedZone: DisplayGeometry.WindowSnapZone = dcFill.target.anchorIsLeft ? .rightHalf : .leftHalf
+        snappedWindowRestoreMap[dcFill.windowNumber] = SnappedWindowRecord(
+            preSnapSize: dcFill.preSnapFrame.size,
+            snappedSize: fillFrame.size,
+            zone: assignedZone,
+            screenID: dcFill.screen.id
+        )
+
+        let leftSnap = dcFill.target.anchorIsLeft ? dcFill.target.anchor.windowNumber : dcFill.windowNumber
+        let leftPID = dcFill.target.anchorIsLeft ? dcFill.target.anchor.pid : dcFill.pid
+        let leftRect = dcFill.target.anchorIsLeft ? dcFill.target.anchor.frameQuartz : fillFrame
+        let rightSnap = dcFill.target.anchorIsLeft ? dcFill.windowNumber : dcFill.target.anchor.windowNumber
+        let rightPID = dcFill.target.anchorIsLeft ? dcFill.pid : dcFill.target.anchor.pid
+        let rightRect = dcFill.target.anchorIsLeft ? fillFrame : dcFill.target.anchor.frameQuartz
+
+        setActiveSplitPair(SplitWindowPair(
+            leftWindowNumber: leftSnap,
+            leftPID: leftPID,
+            rightWindowNumber: rightSnap,
+            rightPID: rightPID,
+            screen: dcFill.screen,
+            splitRatio: dcFill.target.splitRatio,
+            leftFrameQuartz: leftRect,
+            rightFrameQuartz: rightRect,
+            dividerXQuartz: dcFill.target.dividerXQuartz,
+            stageMinYQuartz: vis.minY,
+            stageMaxYQuartz: vis.maxY
+        ))
+        lastDividerValidationUptime = ProcessInfo.processInfo.systemUptime
+        performHaptic(.generic)
+
+        coordinator.cancelActiveWindowAnimations()
+        coordinator.applyFrameToWindow(
+            pid: dcFill.pid,
+            frameQuartz: fillFrame,
+            screenID: dcFill.screen.id,
+            preferredWindowFrameQuartz: dcFill.preSnapFrame,
+            animateResize: false,
+            skipActivationIfFrontmost: true
+        )
+
+        let reassert = DispatchWorkItem { [weak self] in
+            guard let self, !self.isDraggingWindow, !self.isDraggingDivider else { return }
+            guard let live = AXWindowController.windowFrameQuartz(forWindowNumber: dcFill.windowNumber) else { return }
+            if abs(live.width - fillFrame.width) > 16 || abs(live.minX - fillFrame.minX) > 12 {
+                if let win = AXWindowController.focusedOrMatchingWindow(for: dcFill.pid, matchingFrameQuartz: live) {
+                    AXWindowController.setFrame(fillFrame, of: win, pid: dcFill.pid)
+                }
+            }
+            if let updated = AXWindowController.windowFrameQuartz(forWindowNumber: dcFill.windowNumber),
+               abs(updated.width - fillFrame.width) <= 24 {
+                if dcFill.target.anchorIsLeft {
+                    self.activeSplitPair?.rightFrameQuartz = updated
+                } else {
+                    self.activeSplitPair?.leftFrameQuartz = updated
+                }
+            }
+        }
+        doubleClickReassertWork?.cancel()
+        doubleClickReassertWork = reassert
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: reassert)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self, let pair = self.activeSplitPair else { return }
+            self.flashDividerSeamHint(for: pair)
+        }
+    }
+
+    private func handleLeftMouseUp(quartzPoint: CGPoint, clickCount: Int = 1) {
+        let wasDragging = isDraggingWindow
+        let pid = candidatePID
+        let windowNum = candidateWindowNumber
+        let initialFrame = candidateInitialFrame
+        let targetZone = activeZone
+        let targetScreen = activeScreen
+        let dragDist = hypot(quartzPoint.x - downQuartz.x, quartzPoint.y - downQuartz.y)
+        let allScreens = cachedScreens.isEmpty ? DisplayGeometry.allScreens() : cachedScreens
+        let dcFill = pendingDoubleClickFill
+        pendingDoubleClickFill = nil
+
+        resetDragPreviewVisuals()
+        candidateWindowNumber = 0
+        candidatePID = 0
+        candidateInitialFrame = .zero
+        needsLazyDragCandidateLookup = false
+        consecutiveUnmovedChecks = 0
+        dragCheckExhausted = false
+        isDraggingWindow = false
+        cachedScreens = []
+        activeZone = nil
+        activeScreen = nil
+        coordinator.isExternalWindowDragActive = false
+
+        if !wasDragging, dragDist <= 6.0, let dcFill,
+           coordinator.settings.splitAutoFillEnabled,
+           UserDefaults(suiteName: UserDefaults.globalDomain)?.string(forKey: "AppleActionOnDoubleClick") != "Minimize" {
+            DispatchQueue.main.async { [weak self] in
+                self?.executeDoubleClickComplementaryFill(dcFill)
+            }
+            return
+        }
+
+        guard wasDragging, pid != 0, windowNum != 0 else { return }
+
+        if let targetZone, let targetScreen {
+            let outerMargin = snapOuterMargin
+            let splitGap = snapSplitGap
+            let targetFrame = DisplayGeometry.windowSnapFrameQuartz(
+                for: targetZone,
+                on: targetScreen,
+                outerMargin: outerMargin,
+                splitGap: splitGap
+            )
+            let compZone = targetZone.complementaryZone
+            let compFrame = DisplayGeometry.windowSnapFrameQuartz(
+                for: compZone,
+                on: targetScreen,
+                outerMargin: outerMargin,
+                splitGap: splitGap
+            )
+
+            let preSnapSize = snappedWindowRestoreMap[windowNum]?.preSnapSize ?? initialFrame.size
+            snappedWindowRestoreMap[windowNum] = SnappedWindowRecord(
+                preSnapSize: preSnapSize,
+                snappedSize: targetFrame.size,
+                zone: targetZone,
+                screenID: targetScreen.id
+            )
+            performHaptic(.generic)
+
+            if targetZone.isLeftSide || targetZone.isRightSide {
+                lastHorizontalSnap = RecentHorizontalSnap(
+                    windowNumber: windowNum,
+                    pid: pid,
+                    zone: targetZone,
+                    frameQuartz: targetFrame,
+                    screenID: targetScreen.id,
+                    uptime: ProcessInfo.processInfo.systemUptime
+                )
+            }
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self, weak coordinator] in
+                guard let self, let coordinator else { return }
+                let slotStatus = AXWindowController.detectComplementarySlotStatus(
+                    primaryWindowNumber: windowNum,
+                    primaryZone: targetZone,
+                    primaryFrameQuartz: targetFrame,
+                    compZone: compZone,
+                    compFrameQuartz: compFrame,
+                    on: targetScreen
+                )
+                let preferred = AXWindowController.windowFrameQuartz(forWindowNumber: windowNum)
+                coordinator.applyFrameToWindow(
+                    pid: pid,
+                    frameQuartz: targetFrame,
+                    screenID: targetScreen.id,
+                    preferredWindowFrameQuartz: preferred,
+                    animateResize: false
+                )
+
+                switch slotStatus {
+                case .pairedHorizontal(let partner):
+                    var partnerFrame = partner.frameQuartz
+                    if abs(partnerFrame.width - compFrame.width) > 20 || abs(partnerFrame.minX - compFrame.minX) > 20 {
+                        if let pWin = AXWindowController.window(for: partner.pid, matchingFrameQuartz: partner.frameQuartz)
+                            ?? AXWindowController.primaryWindow(for: partner.pid),
+                           !AXWindowController.isFullScreen(pWin) {
+                            AXWindowController.setFrame(compFrame, of: pWin, pid: partner.pid)
+                            partnerFrame = compFrame
+                        }
+                    }
+                    let stage = DisplayGeometry.fullStageFrameQuartz(on: targetScreen, margin: outerMargin)
+                    let leftFrame = targetZone.isLeftSide ? targetFrame : partnerFrame
+                    let rightFrame = targetZone.isLeftSide ? partnerFrame : targetFrame
+                    let leftNum = targetZone.isLeftSide ? windowNum : partner.windowNumber
+                    let leftPID = targetZone.isLeftSide ? pid : partner.pid
+                    let rightNum = targetZone.isLeftSide ? partner.windowNumber : windowNum
+                    let rightPID = targetZone.isLeftSide ? partner.pid : pid
+                    let ratio = max(0.25, min(0.75, leftFrame.width / max(1, stage.width - splitGap)))
+                    let newPair = SplitWindowPair(
+                        leftWindowNumber: leftNum,
+                        leftPID: leftPID,
+                        rightWindowNumber: rightNum,
+                        rightPID: rightPID,
+                        screen: targetScreen,
+                        splitRatio: ratio,
+                        leftFrameQuartz: leftFrame,
+                        rightFrameQuartz: rightFrame,
+                        dividerXQuartz: leftFrame.maxX + max(0, splitGap) * 0.5,
+                        stageMinYQuartz: stage.minY,
+                        stageMaxYQuartz: stage.maxY
+                    )
+                    self.setActiveSplitPair(newPair)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                        guard let self, let latest = self.activeSplitPair,
+                              latest.leftWindowNumber == newPair.leftWindowNumber,
+                              latest.rightWindowNumber == newPair.rightWindowNumber
+                        else { return }
+                        self.flashDividerSeamHint(for: latest)
+                    }
+
+                case .alreadyOccupied:
+                    break
+
+                case .empty:
+                    if coordinator.settings.splitAutoFillEnabled {
+                        self.presentSnapAssist(
+                            primaryWindowNumber: windowNum,
+                            primaryPID: pid,
+                            primaryZone: targetZone,
+                            screen: targetScreen
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        // Drag-away restore: if user dragged a previously snapped window cleanly away into the desktop,
+        // restore its original pre-snap window size under its current position.
+        if let record = snappedWindowRestoreMap[windowNum], dragDist >= 48.0 {
+            let sizeStillMatches = abs(initialFrame.width - record.snappedSize.width) <= 28.0
+                && abs(initialFrame.height - record.snappedSize.height) <= 28.0
+            snappedWindowRestoreMap.removeValue(forKey: windowNum)
+            if lastHorizontalSnap?.windowNumber == windowNum {
+                lastHorizontalSnap = nil
+            }
+            if let pair = activeSplitPair,
+               pair.leftWindowNumber == windowNum || pair.rightWindowNumber == windowNum {
+                clearActiveSplitPair()
+            }
+            guard sizeStillMatches else { return }
+
+            let dropScreen = DisplayGeometry.screen(containingQuartzPoint: quartzPoint, screens: allScreens)
+                ?? coordinator.resolvedScreen()
+                ?? allScreens.first
+            guard let dropScreen else { return }
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) { [weak coordinator] in
+                guard let coordinator else { return }
+                let latestFrame = AXWindowController.windowFrameQuartz(forWindowNumber: windowNum) ?? initialFrame
+                let vis = dropScreen.visibleFrameQuartz
+                let restoreW = min(vis.width, max(240, record.preSnapSize.width))
+                let restoreH = min(vis.height, max(180, record.preSnapSize.height))
+                let minX = vis.minX
+                let maxX = max(minX, vis.maxX - restoreW)
+                let minY = vis.minY
+                let maxY = max(minY, vis.maxY - restoreH)
+                let targetX = min(maxX, max(minX, round(latestFrame.midX - restoreW * 0.5)))
+                let targetY = min(maxY, max(minY, round(latestFrame.minY)))
+                let restoredRect = CGRect(x: targetX, y: targetY, width: restoreW, height: restoreH).integral
+
+                coordinator.applyFrameToWindow(
+                    pid: pid,
+                    frameQuartz: restoredRect,
+                    screenID: dropScreen.id,
+                    preferredWindowFrameQuartz: latestFrame,
+                    animateResize: false
+                )
+            }
+        }
+    }
+
+    // MARK: - Win11 Snap Assist Overlay + Loop Ring Integration
+
+    private func presentSnapAssist(
+        primaryWindowNumber: CGWindowID,
+        primaryPID: pid_t,
+        primaryZone: DisplayGeometry.WindowSnapZone,
+        screen: DisplayGeometry.ScreenInfo
+    ) {
+        coordinator.onCursorIslandDismissRequested?()
+        coordinator.onRadialCancelPendingSession?()
+        snapAssistHideWork?.cancel()
+        snapAssistHideWork = nil
+
+        let outerMargin = snapOuterMargin
+        let splitGap = snapSplitGap
+        let compZone = primaryZone.complementaryZone
+        let compFrame = DisplayGeometry.windowSnapFrameQuartz(
+            for: compZone,
+            on: screen,
+            outerMargin: outerMargin,
+            splitGap: splitGap
+        )
+
+        let oppositeDocked = AXWindowController.oppositeDockedWindowNumbers(
+            for: primaryZone,
+            on: screen,
+            excludingWindowNumber: primaryWindowNumber
+        )
+        let candidates = AXWindowController.listSnapAssistCandidates(
+            excludingWindowNumber: primaryWindowNumber,
+            excludingWindowNumbers: oppositeDocked,
+            excludingPID: primaryPID,
+            ignoredBundleIDs: Set(coordinator.settings.ignoredRunningBundleIDs),
+            maxCount: 6
+        )
+
+        var iconMap: [pid_t: NSImage] = [:]
+        for c in candidates {
+            if iconMap[c.pid] == nil, let app = NSRunningApplication(processIdentifier: c.pid) {
+                iconMap[c.pid] = app.icon
+            }
+        }
+
+        let primaryH = DisplayGeometry.primaryScreenHeight()
+        let compAppKit = DisplayGeometry.quartzToAppKit(compFrame, primaryHeight: primaryH)
+        let shadowPad: CGFloat = 24
+        let tooltipHeadroom: CGFloat = 34
+        let iconSize: CGFloat = 40
+        let iconSpacing: CGFloat = 8
+        let hasCandidates = !candidates.isEmpty
+        let iconsWidth = CGFloat(candidates.count) * iconSize
+            + CGFloat(max(0, candidates.count - 1)) * iconSpacing
+        let dividerWidth: CGFloat = hasCandidates ? (1 + iconSpacing * 2) : 0
+        let pillW = min(max(64, compAppKit.width - 16), iconsWidth + dividerWidth + iconSize + 24)
+        let pillH: CGFloat = 58
+        let panelW = max(240, pillW + shadowPad * 2)
+        let panelH = pillH + shadowPad * 2 + tooltipHeadroom
+
+        let panelOrigin = CGPoint(
+            x: round(compAppKit.midX - panelW * 0.5),
+            y: round(compAppKit.midY - (shadowPad + pillH * 0.5))
+        )
+        let panelRect = CGRect(origin: panelOrigin, size: CGSize(width: panelW, height: panelH)).integral
+        let anchorAppKit = CGPoint(x: round(compAppKit.midX), y: round(compAppKit.midY))
+
+        snapAssistContext = SnapAssistContext(
+            primaryWindowNumber: primaryWindowNumber,
+            primaryPID: primaryPID,
+            primaryBundleID: NSRunningApplication(processIdentifier: primaryPID)?.bundleIdentifier,
+            primaryZone: primaryZone,
+            compZone: compZone,
+            compFrameQuartz: compFrame,
+            screen: screen,
+            anchorAppKit: anchorAppKit
+        )
+
+        state.snapAssistZoneLabel = compZone.label
+        state.snapAssistTargetZone = compZone
+        state.snapAssistCandidates = candidates
+        state.snapAssistIcons = iconMap
+
+        snapAssistPanel.setFrame(panelRect, display: true)
+        snapAssistPanel.contentView?.frame = NSRect(origin: .zero, size: panelRect.size)
+        snapAssistPanel.alphaValue = 1
+        snapAssistPanel.orderFrontRegardless()
+
+        if coordinator.settings.ringAnimationSpeed.isInstant {
+            state.snapAssistVisible = true
+        } else {
+            state.snapAssistVisible = false
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
+                state.snapAssistVisible = true
+            }
+        }
+    }
+
+    private func hideSnapAssist() {
+        snapAssistHideWork?.cancel()
+        snapAssistHideWork = nil
+        snapAssistContext = nil
+
+        guard state.snapAssistVisible || snapAssistPanel.isVisible else { return }
+        if coordinator.settings.ringAnimationSpeed.isInstant {
+            state.snapAssistVisible = false
+            snapAssistPanel.alphaValue = 0
+            snapAssistPanel.orderOut(nil)
+            return
+        }
+        withAnimation(.easeOut(duration: 0.12)) {
+            state.snapAssistVisible = false
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.state.snapAssistVisible else { return }
+            self.snapAssistPanel.alphaValue = 0
+            self.snapAssistPanel.orderOut(nil)
+        }
+        snapAssistHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
+    }
+
+    private func commitSnapAssistCandidate(_ candidate: AXWindowController.OpenWindowCandidate) {
+        guard let ctx = snapAssistContext else {
+            hideSnapAssist()
+            return
+        }
+        hideSnapAssist()
+        performHaptic(.generic)
+
+        if candidate.windowNumber == 0 {
+            if coordinator.knownApp(forBundleID: candidate.bundleID) != nil {
+                coordinator.switchToApp(
+                    bundleID: candidate.bundleID,
+                    preferredScreenID: ctx.screen.id,
+                    overrideFrameQuartz: ctx.compFrameQuartz,
+                    isSplitLayout: true
+                )
+            } else {
+                NSRunningApplication(processIdentifier: candidate.pid)?.unhide()
+                coordinator.applyFrameToWindow(
+                    pid: candidate.pid,
+                    frameQuartz: ctx.compFrameQuartz,
+                    screenID: ctx.screen.id,
+                    preferredWindowFrameQuartz: nil,
+                    animateResize: false
+                )
+            }
+            return
+        }
+
+        snappedWindowRestoreMap[candidate.windowNumber] = SnappedWindowRecord(
+            preSnapSize: candidate.frameQuartz.size,
+            snappedSize: ctx.compFrameQuartz.size,
+            zone: ctx.compZone,
+            screenID: ctx.screen.id
+        )
+
+        coordinator.applyFrameToWindow(
+            pid: candidate.pid,
+            frameQuartz: ctx.compFrameQuartz,
+            screenID: ctx.screen.id,
+            preferredWindowFrameQuartz: candidate.frameQuartz,
+            animateResize: false
+        )
+
+        // Register paired split group when Left + Right sides meet
+        let primaryIsLeft = ctx.primaryZone.isLeftSide
+        let compIsRight = ctx.compZone.isRightSide
+        let primaryIsRight = ctx.primaryZone.isRightSide
+        let compIsLeft = ctx.compZone.isLeftSide
+        if (primaryIsLeft && compIsRight) || (primaryIsRight && compIsLeft) {
+            let outerMargin = snapOuterMargin
+            let splitGap = snapSplitGap
+            let stage = DisplayGeometry.fullStageFrameQuartz(on: ctx.screen, margin: outerMargin)
+            let primaryFrame = DisplayGeometry.windowSnapFrameQuartz(
+                for: ctx.primaryZone,
+                on: ctx.screen,
+                outerMargin: outerMargin,
+                splitGap: splitGap
+            )
+            let leftNum = primaryIsLeft ? ctx.primaryWindowNumber : candidate.windowNumber
+            let leftPID = primaryIsLeft ? ctx.primaryPID : candidate.pid
+            let rightNum = primaryIsLeft ? candidate.windowNumber : ctx.primaryWindowNumber
+            let rightPID = primaryIsLeft ? candidate.pid : ctx.primaryPID
+            let leftRect = primaryIsLeft ? primaryFrame : ctx.compFrameQuartz
+            let rightRect = primaryIsLeft ? ctx.compFrameQuartz : primaryFrame
+            let ratio: CGFloat = (ctx.primaryZone == .leftTwoThirds || ctx.compZone == .leftTwoThirds) ? 0.65 : 0.5
+
+            let newPair = SplitWindowPair(
+                leftWindowNumber: leftNum,
+                leftPID: leftPID,
+                rightWindowNumber: rightNum,
+                rightPID: rightPID,
+                screen: ctx.screen,
+                splitRatio: ratio,
+                leftFrameQuartz: leftRect,
+                rightFrameQuartz: rightRect,
+                dividerXQuartz: leftRect.maxX + max(0, splitGap) * 0.5,
+                stageMinYQuartz: stage.minY,
+                stageMaxYQuartz: stage.maxY
+            )
+            setActiveSplitPair(newPair)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                guard let self, let latest = self.activeSplitPair,
+                      latest.leftWindowNumber == newPair.leftWindowNumber,
+                      latest.rightWindowNumber == newPair.rightWindowNumber
+                else { return }
+                self.flashDividerSeamHint(for: latest)
+            }
+        }
+    }
+
+    private func openRingForSnapAssist() {
+        guard let ctx = snapAssistContext else {
+            hideSnapAssist()
+            return
+        }
+        hideSnapAssist()
+        coordinator.onOpenAppRingForFillFrame?(ctx.compFrameQuartz, ctx.screen.id, ctx.anchorAppKit, ctx.primaryBundleID)
+    }
+
+    // MARK: - Shared Center Divider Dual-Window Resize
+
+    private func setActiveSplitPair(_ pair: SplitWindowPair?) {
+        activeSplitPair = pair
+        if let pair {
+            coordinator.registerPairedSplitGroup(
+                leftWindowNumber: pair.leftWindowNumber,
+                leftPID: pair.leftPID,
+                rightWindowNumber: pair.rightWindowNumber,
+                rightPID: pair.rightPID,
+                screenID: pair.screen.id
+            )
+        } else {
+            coordinator.clearPairedSplitGroup()
+        }
+    }
+
+    private func clearActiveSplitPair() {
+        dividerPulseHideWork?.cancel()
+        dividerPulseHideWork = nil
+        state.dividerSeamPulse = false
+        state.dividerSeamHovered = false
+        state.dividerSeamDragging = false
+        if isDraggingDivider {
+            isDraggingDivider = false
+            coordinator.isExternalWindowDragActive = false
+        }
+        setActiveSplitPair(nil)
+        hideDividerHandle()
+        hideDividerGuide()
+    }
+
+    private func clippedVerticalOverlapQuartz(for pair: SplitWindowPair) -> (minY: CGFloat, maxY: CGFloat) {
+        let minY = max(pair.stageMinYQuartz, max(pair.leftFrameQuartz.minY, pair.rightFrameQuartz.minY))
+        let maxY = min(pair.stageMaxYQuartz, min(pair.leftFrameQuartz.maxY, pair.rightFrameQuartz.maxY))
+        if maxY - minY >= 40 {
+            return (minY, maxY)
+        }
+        return (pair.stageMinYQuartz, pair.stageMaxYQuartz)
+    }
+
+    private func tryAdoptAdjacentSplitPair(
+        at quartzPoint: CGPoint,
+        now: TimeInterval,
+        bypassThrottle: Bool = false
+    ) -> SplitWindowPair? {
+        if !bypassThrottle && (now - lastAutoPairScanUptime) < 0.16 {
+            return nil
+        }
+        guard let screen = DisplayGeometry.screen(containingQuartzPoint: quartzPoint, screens: DisplayGeometry.allScreens()) else {
+            return nil
+        }
+        let vis = screen.visibleFrameQuartz
+        guard quartzPoint.x >= vis.minX + vis.width * 0.18,
+              quartzPoint.x <= vis.maxX - vis.width * 0.18,
+              quartzPoint.y >= vis.minY + 16,
+              quartzPoint.y <= vis.maxY - 16
+        else { return nil }
+
+        lastAutoPairScanUptime = now
+        guard let detected = AXWindowController.detectOnScreenAdjacentSplitPair(atQuartzPoint: quartzPoint, on: screen) else {
+            return nil
+        }
+        let newPair = SplitWindowPair(
+            leftWindowNumber: detected.left.windowNumber,
+            leftPID: detected.left.pid,
+            rightWindowNumber: detected.right.windowNumber,
+            rightPID: detected.right.pid,
+            screen: screen,
+            splitRatio: detected.splitRatio,
+            leftFrameQuartz: detected.left.frameQuartz,
+            rightFrameQuartz: detected.right.frameQuartz,
+            dividerXQuartz: detected.dividerXQuartz,
+            stageMinYQuartz: detected.stageMinYQuartz,
+            stageMaxYQuartz: detected.stageMaxYQuartz
+        )
+        setActiveSplitPair(newPair)
+        lastDividerValidationUptime = now
+        return newPair
+    }
+
+    private func handlePassiveMouseMoved(quartzPoint: CGPoint) {
+        guard !isDraggingWindow,
+              !isDraggingDivider,
+              !state.snapAssistVisible,
+              coordinator.isAccessibilityTrusted,
+              !coordinator.isHotkeysSuspended
+        else {
+            if !isDraggingDivider && dividerHandlePanel.isVisible {
+                let ptAppKit = appKitPoint(fromQuartz: quartzPoint)
+                if !dividerHandlePanel.frame.insetBy(dx: -8, dy: -8).contains(ptAppKit) {
+                    hideDividerHandle()
+                }
+            }
+            return
+        }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        if let pair = activeSplitPair {
+            let (ovMinY, ovMaxY) = clippedVerticalOverlapQuartz(for: pair)
+            let inX = abs(quartzPoint.x - pair.dividerXQuartz) <= 8.0
+            let inY = quartzPoint.y >= ovMinY + 6.0 && quartzPoint.y <= ovMaxY - 6.0
+            if inX && inY {
+                let needsValidation = !dividerHandlePanel.isVisible || dividerHandlePanel.ignoresMouseEvents || (now - lastDividerValidationUptime >= 0.15)
+                if needsValidation {
+                    lastDividerValidationUptime = now
+                    guard let live = AXWindowController.visibleSplitPairFramesIfUnobstructed(
+                        leftWindowNumber: pair.leftWindowNumber,
+                        rightWindowNumber: pair.rightWindowNumber,
+                        dividerXQuartz: pair.dividerXQuartz,
+                        sampleYQuartz: quartzPoint.y
+                    ) else {
+                        if let replacement = tryAdoptAdjacentSplitPair(at: quartzPoint, now: now, bypassThrottle: true) {
+                            showDividerHandle(for: replacement, interactive: true)
+                            return
+                        }
+                        if !state.dividerSeamPulse {
+                            hideDividerHandle()
+                        }
+                        if let lFrame = AXWindowController.windowFrameQuartz(forWindowNumber: pair.leftWindowNumber),
+                           let rFrame = AXWindowController.windowFrameQuartz(forWindowNumber: pair.rightWindowNumber),
+                           abs(lFrame.maxX - pair.leftFrameQuartz.maxX) <= 48,
+                           abs(rFrame.minX - pair.rightFrameQuartz.minX) <= 48,
+                           abs(rFrame.minX - lFrame.maxX) <= 24 {
+                            return
+                        }
+                        clearActiveSplitPair()
+                        return
+                    }
+                    guard abs(live.left.maxX - pair.leftFrameQuartz.maxX) <= 48,
+                          abs(live.right.minX - pair.rightFrameQuartz.minX) <= 48
+                    else {
+                        clearActiveSplitPair()
+                        return
+                    }
+                    activeSplitPair?.leftFrameQuartz = live.left
+                    activeSplitPair?.rightFrameQuartz = live.right
+                    activeSplitPair?.dividerXQuartz = (live.left.maxX + live.right.minX) * 0.5
+                }
+
+                if !dividerHandlePanel.isVisible || dividerHandlePanel.ignoresMouseEvents {
+                    showDividerHandle(for: activeSplitPair ?? pair, interactive: true)
+                }
+                return
+            }
+        }
+
+        if !state.dividerSeamPulse && dividerHandlePanel.isVisible {
+            hideDividerHandle()
+        }
+        if let detected = tryAdoptAdjacentSplitPair(at: quartzPoint, now: now),
+           abs(quartzPoint.x - detected.dividerXQuartz) <= 8.0 {
+            showDividerHandle(for: detected, interactive: true)
+        }
+    }
+
+    private func showDividerHandle(for pair: SplitWindowPair, interactive: Bool = true) {
+        dividerHideWork?.cancel()
+        dividerHideWork = nil
+
+        let (ovMinY, ovMaxY) = clippedVerticalOverlapQuartz(for: pair)
+        let handleW: CGFloat = 12
+        let handleH: CGFloat = max(40, ovMaxY - ovMinY)
+        let primaryH = DisplayGeometry.primaryScreenHeight()
+        let appKitY = primaryH - ovMaxY
+        let panelRect = CGRect(
+            x: round(pair.dividerXQuartz - handleW * 0.5),
+            y: round(appKitY),
+            width: handleW,
+            height: round(handleH)
+        ).integral
+
+        dividerHandlePanel.ignoresMouseEvents = !interactive
+        dividerHandlePanel.setFrame(panelRect, display: true)
+        dividerHandlePanel.contentView?.frame = NSRect(origin: .zero, size: panelRect.size)
+        dividerHandlePanel.alphaValue = 1
+        dividerHandlePanel.orderFrontRegardless()
+    }
+
+    private func flashDividerSeamHint(for pair: SplitWindowPair) {
+        dividerPulseHideWork?.cancel()
+        dividerPulseHideWork = nil
+
+        withAnimation(.easeInOut(duration: 0.16)) {
+            state.dividerSeamPulse = true
+        }
+        let keepInteractive = state.dividerSeamHovered || !dividerHandlePanel.ignoresMouseEvents && dividerHandlePanel.isVisible
+        showDividerHandle(for: pair, interactive: keepInteractive)
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            withAnimation(.easeOut(duration: 0.20)) {
+                self.state.dividerSeamPulse = false
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+                guard let self,
+                      !self.state.dividerSeamHovered,
+                      !self.state.dividerSeamDragging,
+                      !self.isDraggingDivider,
+                      !self.state.dividerSeamPulse
+                else { return }
+                self.hideDividerHandle()
+            }
+        }
+        dividerPulseHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85, execute: work)
+    }
+
+    private func hideDividerHandle() {
+        dividerHideWork?.cancel()
+        dividerHideWork = nil
+        dividerPulseHideWork?.cancel()
+        dividerPulseHideWork = nil
+        state.dividerSeamPulse = false
+        state.dividerSeamHovered = false
+        state.dividerSeamDragging = false
+        guard dividerHandlePanel.isVisible else { return }
+        dividerHandlePanel.alphaValue = 0
+        dividerHandlePanel.orderOut(nil)
+    }
+
+    private func handleDividerDragMoved(mouseAppKitX: CGFloat) {
+        guard var pair = activeSplitPair else { return }
+        if !isDraggingDivider {
+            isDraggingDivider = true
+            coordinator.isExternalWindowDragActive = true
+            dividerPulseHideWork?.cancel()
+            dividerPulseHideWork = nil
+            state.dividerSeamPulse = false
+            state.dividerSeamDragging = true
+            dividerDragStartRatio = pair.splitRatio
+            lastLiveDividerResizeUptime = 0
+            coordinator.cancelActiveWindowAnimations()
+            dividerLeftAXWindow = AXWindowController.window(for: pair.leftPID, matchingFrameQuartz: pair.leftFrameQuartz)
+            dividerRightAXWindow = AXWindowController.window(for: pair.rightPID, matchingFrameQuartz: pair.rightFrameQuartz)
+            performHaptic(.alignment)
+        }
+
+        let outerMargin = snapOuterMargin
+        let splitGap = snapSplitGap
+        let stage = DisplayGeometry.fullStageFrameQuartz(on: pair.screen, margin: outerMargin)
+        let rawRatio = (mouseAppKitX - stage.minX) / max(1, stage.width)
+        let clampedRatio = min(0.75, max(0.25, rawRatio))
+        let paired = DisplayGeometry.pairedSplitFramesQuartz(
+            splitRatio: clampedRatio,
+            on: pair.screen,
+            outerMargin: outerMargin,
+            splitGap: splitGap
+        )
+
+        let screenAppKit = pair.screen.frameAppKit
+        let primaryH = DisplayGeometry.primaryScreenHeight()
+        let (ovMinY, ovMaxY) = clippedVerticalOverlapQuartz(for: pair)
+        let clippedQ = CGRect(x: stage.minX, y: ovMinY, width: stage.width, height: max(40, ovMaxY - ovMinY))
+        let clippedAppKit = DisplayGeometry.quartzToAppKit(clippedQ, primaryHeight: primaryH)
+        let localTop = max(0, screenAppKit.maxY - clippedAppKit.maxY)
+        let localHeight = min(screenAppKit.height - localTop, max(40, clippedAppKit.height))
+        let rawCursorLocalY = screenAppKit.maxY - NSEvent.mouseLocation.y
+        let badgeLocalY = min(localTop + localHeight - 34, max(localTop + 34, rawCursorLocalY))
+
+        state.dividerGuideScreenAppKit = screenAppKit
+        state.dividerGuideLocalX = paired.dividerX - screenAppKit.minX
+        state.dividerGuideLocalTop = localTop
+        state.dividerGuideLocalHeight = localHeight
+        state.dividerGuideBadgeLocalY = badgeLocalY
+        state.dividerGuideRatio = clampedRatio
+
+        if !state.dividerGuideVisible || !dividerGuidePanel.isVisible {
+            dividerGuidePanel.setFrame(screenAppKit, display: true)
+            dividerGuidePanel.contentView?.frame = NSRect(origin: .zero, size: screenAppKit.size)
+            dividerGuidePanel.alphaValue = 1
+            dividerGuidePanel.orderFrontRegardless()
+            state.dividerGuideVisible = true
+        }
+
+        var handleFrame = dividerHandlePanel.frame
+        handleFrame.origin.x = round(paired.dividerX - handleFrame.width * 0.5)
+        dividerHandlePanel.setFrameOrigin(handleFrame.origin)
+        dividerHandlePanel.orderFrontRegardless()
+
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastLiveDividerResizeUptime >= 0.016 {
+            lastLiveDividerResizeUptime = now
+            if let lWin = dividerLeftAXWindow {
+                AXWindowController.setFrame(paired.left, of: lWin, pid: pair.leftPID)
+            }
+            if let rWin = dividerRightAXWindow {
+                AXWindowController.setFrame(paired.right, of: rWin, pid: pair.rightPID)
+            }
+            pair.splitRatio = clampedRatio
+            pair.leftFrameQuartz = paired.left
+            pair.rightFrameQuartz = paired.right
+            pair.dividerXQuartz = paired.dividerX
+            activeSplitPair = pair
+        }
+    }
+
+    private func handleDividerDragEnded(mouseAppKitX: CGFloat) {
+        isDraggingDivider = false
+        coordinator.isExternalWindowDragActive = false
+        state.dividerSeamDragging = false
+        hideDividerGuide()
+        hideDividerHandle()
+
+        guard var pair = activeSplitPair else {
+            dividerLeftAXWindow = nil
+            dividerRightAXWindow = nil
+            return
+        }
+        let outerMargin = snapOuterMargin
+        let splitGap = snapSplitGap
+        let stage = DisplayGeometry.fullStageFrameQuartz(on: pair.screen, margin: outerMargin)
+        let clampedRatio = min(0.75, max(0.25, (mouseAppKitX - stage.minX) / max(1, stage.width)))
+        let paired = DisplayGeometry.pairedSplitFramesQuartz(
+            splitRatio: clampedRatio,
+            on: pair.screen,
+            outerMargin: outerMargin,
+            splitGap: splitGap
+        )
+
+        let leftWin = dividerLeftAXWindow ?? AXWindowController.window(for: pair.leftPID, matchingFrameQuartz: pair.leftFrameQuartz)
+        let rightWin = dividerRightAXWindow ?? AXWindowController.window(for: pair.rightPID, matchingFrameQuartz: pair.rightFrameQuartz)
+        dividerLeftAXWindow = nil
+        dividerRightAXWindow = nil
+
+        if let leftWin {
+            AXWindowController.setFrame(paired.left, of: leftWin, pid: pair.leftPID)
+        }
+        if let rightWin {
+            AXWindowController.setFrame(paired.right, of: rightWin, pid: pair.rightPID)
+        }
+
+        let actualLeft = AXWindowController.windowFrameQuartz(forWindowNumber: pair.leftWindowNumber) ?? paired.left
+        let actualRight = AXWindowController.windowFrameQuartz(forWindowNumber: pair.rightWindowNumber) ?? paired.right
+        pair.leftFrameQuartz = actualLeft
+        pair.rightFrameQuartz = actualRight
+        pair.dividerXQuartz = (actualLeft.maxX + actualRight.minX) * 0.5
+        pair.splitRatio = min(0.75, max(0.25, actualLeft.width / max(1, stage.width - splitGap)))
+        setActiveSplitPair(pair)
+        lastDividerValidationUptime = ProcessInfo.processInfo.systemUptime
+
+        if let existingLeft = snappedWindowRestoreMap[pair.leftWindowNumber] {
+            snappedWindowRestoreMap[pair.leftWindowNumber] = SnappedWindowRecord(
+                preSnapSize: existingLeft.preSnapSize,
+                snappedSize: actualLeft.size,
+                zone: existingLeft.zone,
+                screenID: existingLeft.screenID
+            )
+        }
+        if let existingRight = snappedWindowRestoreMap[pair.rightWindowNumber] {
+            snappedWindowRestoreMap[pair.rightWindowNumber] = SnappedWindowRecord(
+                preSnapSize: existingRight.preSnapSize,
+                snappedSize: actualRight.size,
+                zone: existingRight.zone,
+                screenID: existingRight.screenID
+            )
+        }
+
+        performHaptic(.generic)
+    }
+
+    private func hideDividerGuide() {
+        state.dividerGuideVisible = false
+        guard dividerGuidePanel.isVisible else { return }
+        dividerGuidePanel.alphaValue = 0
+        dividerGuidePanel.orderOut(nil)
+    }
+
+    private func resetDragPreviewVisuals() {
+        hideTopSnapBar()
+        hidePreview()
+    }
+
+    private func performHaptic(_ pattern: NSHapticFeedbackManager.FeedbackPattern) {
+        guard coordinator.settings.radialHapticsEnabled else { return }
+        NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
+    }
+
+    // MARK: - Drag Preview & Top Bar Animations
+
+    private func showTopSnapBar(on screen: DisplayGeometry.ScreenInfo) {
+        topBarHideWork?.cancel()
+        topBarHideWork = nil
+
+        let barQ = DisplayGeometry.topSnapBarFrameQuartz(on: screen)
+        barScreen = screen
+        barFrameQuartz = barQ
+
+        let primaryH = DisplayGeometry.primaryScreenHeight()
+        let barAppKit = DisplayGeometry.quartzToAppKit(barQ, primaryHeight: primaryH)
+        let panelRect = CGRect(
+            x: barAppKit.minX - topBarPadX,
+            y: barAppKit.minY - topBarPadBottom,
+            width: barAppKit.width + topBarPadX * 2,
+            height: barAppKit.height + topBarPadTop + topBarPadBottom
+        ).integral
+
+        topBarPanel.setFrame(panelRect, display: true)
+        topBarPanel.contentView?.frame = NSRect(origin: .zero, size: panelRect.size)
+        topBarPanel.alphaValue = 1
+        topBarPanel.orderFrontRegardless()
+
+        if coordinator.settings.ringAnimationSpeed.isInstant {
+            state.barVisible = true
+        } else {
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.80)) {
+                state.barVisible = true
+            }
+        }
+    }
+
+    private func hideTopSnapBar() {
+        topBarHideWork?.cancel()
+        topBarHideWork = nil
+        barScreen = nil
+        barFrameQuartz = .zero
+        state.hoveredBarZone = nil
+
+        guard state.barVisible || topBarPanel.isVisible else { return }
+        if coordinator.settings.ringAnimationSpeed.isInstant {
+            state.barVisible = false
+            topBarPanel.alphaValue = 0
+            topBarPanel.orderOut(nil)
+            return
+        }
+        withAnimation(.easeOut(duration: 0.12)) {
+            state.barVisible = false
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.state.barVisible else { return }
+            self.topBarPanel.alphaValue = 0
+            self.topBarPanel.orderOut(nil)
+        }
+        topBarHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
+    }
+
+    private func updatePreview(targetFrameQuartz: CGRect, on screenInfo: DisplayGeometry.ScreenInfo) {
+        previewHideWork?.cancel()
+        previewHideWork = nil
+
+        let screenAppKit = screenInfo.frameAppKit
+        let targetAppKit = DisplayGeometry.quartzToAppKit(
+            targetFrameQuartz,
+            primaryHeight: DisplayGeometry.primaryScreenHeight()
+        ).integral
+        let localRect = CGRect(
+            x: targetAppKit.minX - screenAppKit.minX,
+            y: screenAppKit.maxY - targetAppKit.maxY,
+            width: max(40, targetAppKit.width),
+            height: max(40, targetAppKit.height)
+        )
+        let speed = coordinator.settings.ringAnimationSpeed
+        let needsSetup = !state.previewVisible || !previewPanel.isVisible || state.previewScreenFrameAppKit != screenAppKit
+
+        if needsSetup {
+            state.previewScreenFrameAppKit = screenAppKit
+            previewPanel.setFrame(screenAppKit, display: true)
+            previewPanel.contentView?.frame = NSRect(origin: .zero, size: screenAppKit.size)
+            if speed.isInstant {
+                state.previewTargetRectLocal = localRect
+                state.previewVisible = true
+                previewPanel.alphaValue = 1
+                previewPanel.orderFrontRegardless()
+            } else {
+                state.previewTargetRectLocal = localRect.insetBy(dx: localRect.width * 0.035, dy: localRect.height * 0.035)
+                state.previewVisible = false
+                previewPanel.alphaValue = 1
+                previewPanel.orderFrontRegardless()
+                withAnimation(.spring(response: max(0.12, speed.previewFrameDuration * 0.85), dampingFraction: 0.82)) {
+                    state.previewTargetRectLocal = localRect
+                    state.previewVisible = true
+                }
+            }
+        } else if speed.isInstant {
+            state.previewTargetRectLocal = localRect
+        } else {
+            withAnimation(.spring(response: max(0.11, speed.previewFrameDuration * 0.78), dampingFraction: 0.84)) {
+                state.previewTargetRectLocal = localRect
+            }
+        }
+        if state.barVisible {
+            topBarPanel.orderFrontRegardless()
+        }
+    }
+
+    private func hidePreview() {
+        previewHideWork?.cancel()
+        previewHideWork = nil
+        state.activeZone = nil
+        guard state.previewVisible || previewPanel.isVisible else { return }
+
+        let speed = coordinator.settings.ringAnimationSpeed
+        if speed.isInstant {
+            state.previewVisible = false
+            previewPanel.alphaValue = 0
+            previewPanel.orderOut(nil)
+            return
+        }
+        let fade = max(0.08, speed.fadeOutDuration)
+        withAnimation(.easeOut(duration: fade)) {
+            state.previewVisible = false
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.state.previewVisible else { return }
+            self.previewPanel.alphaValue = 0
+            self.previewPanel.orderOut(nil)
+        }
+        previewHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + fade + 0.02, execute: work)
+    }
+}
+
+// MARK: - SwiftUI Overlay Views
+
+private struct WindowDragSnapPreviewView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject var coordinator: StageCoordinator
+    @ObservedObject var state: WindowDragSnapOverlayState
+
+    var body: some View {
+        let isDark = (colorScheme == .dark)
+        let settings = coordinator.settings
+        let radius = CGFloat(settings.previewCornerRadius)
+        let borderW = CGFloat(settings.previewBorderThickness)
+        let targetRect = state.previewTargetRectLocal
+        let palette = LoopThemeColors.colors(for: settings)
+
+        GeometryReader { _ in
+            if targetRect.width > 1 && targetRect.height > 1 {
+                ZStack {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [palette.primary.opacity(0.14), palette.secondary.opacity(0.07)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+
+                    if let zone = state.activeZone {
+                        HStack(spacing: 6) {
+                            Image(systemName: "rectangle.split.2x2")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text(zone.label)
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(palette.primary.opacity(0.45), lineWidth: 0.9))
+                        .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
+                    }
+
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(.white.opacity(isDark ? 0.14 : 0.26), lineWidth: 1)
+
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: settings.radialTheme == .appleGlass
+                                    ? [Color.white.opacity(isDark ? 0.58 : 0.90), palette.secondary.opacity(isDark ? 0.65 : 0.80)]
+                                    : [palette.primary, palette.secondary],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: borderW
+                        )
+                        .shadow(color: palette.primary.opacity(isDark ? 0.22 : 0.32), radius: 14)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .frame(width: targetRect.width, height: targetRect.height)
+                .position(x: targetRect.midX, y: targetRect.midY)
+                .opacity(state.previewVisible ? 1 : 0)
+            }
+        }
+        .ignoresSafeArea()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct WindowDragTopSnapBarView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject var coordinator: StageCoordinator
+    @ObservedObject var state: WindowDragSnapOverlayState
+    let barSize: CGSize
+    let topPadding: CGFloat
+
+    var body: some View {
+        let isDark = (colorScheme == .dark)
+        let palette = LoopThemeColors.colors(for: coordinator.settings)
+        let tileItems = DisplayGeometry.topSnapBarTileRects(in: barSize)
+        let hoveredZone = state.hoveredBarZone
+
+        VStack(spacing: 0) {
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color(nsColor: isDark ? .black : .white).opacity(isDark ? 0.24 : 0.28))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(isDark ? 0.28 : 0.72),
+                                        Color.white.opacity(isDark ? 0.08 : 0.22)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 1
+                            )
+                    )
+                    .shadow(color: .black.opacity(isDark ? 0.38 : 0.18), radius: 14, y: 6)
+
+                ForEach(Array(tileItems.enumerated()), id: \.offset) { _, item in
+                    let isHovered = (hoveredZone == item.zone)
+                    RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                        .fill(
+                            isHovered
+                                ? palette.primary.opacity(isDark ? 0.88 : 0.85)
+                                : Color.primary.opacity(isDark ? 0.16 : 0.11)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                .strokeBorder(
+                                    isHovered
+                                        ? Color.white.opacity(0.85)
+                                        : Color.primary.opacity(isDark ? 0.22 : 0.16),
+                                    lineWidth: isHovered ? 1.2 : 0.7
+                                )
+                        )
+                        .frame(width: item.rect.width, height: item.rect.height)
+                        .position(x: item.rect.midX, y: item.rect.midY)
+                        .animation(.easeOut(duration: 0.10), value: isHovered)
+                }
+            }
+            .frame(width: barSize.width, height: barSize.height)
+            .padding(.top, topPadding)
+            .scaleEffect(state.barVisible ? 1.0 : 0.94, anchor: .top)
+            .offset(y: state.barVisible ? 0 : -26)
+            .opacity(state.barVisible ? 1.0 : 0.0)
+
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct SnapAssistOverlayView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject var coordinator: StageCoordinator
+    @ObservedObject var state: WindowDragSnapOverlayState
+    let onSelectCandidate: (AXWindowController.OpenWindowCandidate) -> Void
+    let onPickFromRing: () -> Void
+    let onDismiss: () -> Void
+
+    @State private var hoveredWindowID: CGWindowID? = nil
+    @State private var isRingButtonHovered: Bool = false
+
+    private var activeHoverLabel: String? {
+        if isRingButtonHovered {
+            return L10n.t("快捷圆环", "Loop Ring")
+        }
+        guard let hoveredWindowID,
+              let candidate = state.snapAssistCandidates.first(where: { $0.windowNumber == hoveredWindowID })
+        else { return nil }
+        let sameAppCount = state.snapAssistCandidates.filter { $0.pid == candidate.pid }.count
+        let trimmed = candidate.windowTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if sameAppCount > 1,
+           !trimmed.isEmpty,
+           trimmed.caseInsensitiveCompare(candidate.appName) != .orderedSame {
+            let short = trimmed.count > 22 ? String(trimmed.prefix(21)) + "…" : trimmed
+            return "\(candidate.appName) - \(short)"
+        }
+        return candidate.appName
+    }
+
+    var body: some View {
+        let isDark = (colorScheme == .dark)
+        let isObsidian = (coordinator.settings.dynamicIslandTheme == .obsidian)
+        let palette = LoopThemeColors.colors(for: coordinator.settings)
+        let candidates = state.snapAssistCandidates
+        let pidCounts = Dictionary(grouping: candidates, by: \.pid).mapValues(\.count)
+        var pidIndices: [pid_t: Int] = [:]
+        let indexedCandidates: [(candidate: AXWindowController.OpenWindowCandidate, dupIndex: Int?)] = candidates.map { c in
+            if (pidCounts[c.pid] ?? 0) > 1 {
+                let next = (pidIndices[c.pid] ?? 0) + 1
+                pidIndices[c.pid] = next
+                return (c, next)
+            }
+            return (c, nil)
+        }
+
+        VStack(spacing: 8) {
+            Spacer(minLength: 0)
+
+            if let label = activeHoverLabel {
+                Text(label)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(isObsidian ? Color.white.opacity(0.92) : Color.primary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule()
+                            .fill(isObsidian ? AnyShapeStyle(Color.black.opacity(0.84)) : AnyShapeStyle(.ultraThinMaterial))
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                Color.white.opacity(isObsidian ? 0.22 : (isDark ? 0.24 : 0.72)),
+                                lineWidth: 0.75
+                            )
+                    )
+                    .shadow(color: .black.opacity(0.20), radius: 8, y: 3)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
+            }
+
+            HStack(spacing: 8) {
+                ForEach(indexedCandidates, id: \.candidate.id) { entry in
+                    let candidate = entry.candidate
+                    let isHover = (hoveredWindowID == candidate.windowNumber)
+
+                    Button {
+                        onSelectCandidate(candidate)
+                    } label: {
+                        ZStack(alignment: .bottomTrailing) {
+                            if let icon = state.snapAssistIcons[candidate.pid] {
+                                Image(nsImage: icon)
+                                    .resizable()
+                                    .interpolation(.high)
+                                    .scaledToFit()
+                                    .frame(width: 34, height: 34)
+                                    .shadow(color: .black.opacity(0.18), radius: 3, y: 1.5)
+                            } else {
+                                Image(systemName: "macwindow")
+                                    .font(.system(size: 18, weight: .medium))
+                                    .foregroundStyle(isObsidian ? .white : .primary)
+                            }
+
+                            if let dupIdx = entry.dupIndex {
+                                Text("\(dupIdx)")
+                                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 14, height: 14)
+                                    .background(Circle().fill(palette.primary))
+                                    .overlay(Circle().strokeBorder(.white.opacity(0.85), lineWidth: 0.8))
+                                    .offset(x: 2, y: 2)
+                            }
+                        }
+                        .frame(width: 40, height: 40)
+                        .background(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .fill(
+                                    isHover
+                                        ? (isObsidian ? Color.white.opacity(0.16) : palette.primary.opacity(isDark ? 0.24 : 0.14))
+                                        : Color.clear
+                                )
+                        )
+                        .scaleEffect(isHover ? 1.15 : 1.0)
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hovering in
+                        withAnimation(.spring(response: 0.20, dampingFraction: 0.76)) {
+                            hoveredWindowID = hovering
+                                ? candidate.windowNumber
+                                : (hoveredWindowID == candidate.windowNumber ? nil : hoveredWindowID)
+                        }
+                    }
+                }
+
+                if !candidates.isEmpty {
+                    Rectangle()
+                        .fill(isObsidian ? Color.white.opacity(0.18) : Color.primary.opacity(0.15))
+                        .frame(width: 1, height: 24)
+                }
+
+                Button(action: onPickFromRing) {
+                    ZStack {
+                        Circle()
+                            .fill(
+                                isRingButtonHovered
+                                    ? palette.primary.opacity(isObsidian ? 0.30 : (isDark ? 0.26 : 0.16))
+                                    : (isObsidian ? Color.white.opacity(0.10) : Color.primary.opacity(isDark ? 0.12 : 0.06))
+                            )
+                        Image(systemName: "circle.dashed")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(
+                                LinearGradient(
+                                    colors: [palette.primary, palette.secondary],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                    }
+                    .frame(width: 40, height: 40)
+                    .scaleEffect(isRingButtonHovered ? 1.15 : 1.0)
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    withAnimation(.spring(response: 0.20, dampingFraction: 0.76)) {
+                        isRingButtonHovered = hovering
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .frame(height: 58)
+            .background(
+                ZStack {
+                    if isObsidian {
+                        Capsule().fill(Color.black.opacity(0.88))
+                    } else {
+                        Capsule().fill(.ultraThinMaterial)
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(isDark ? 0.10 : 0.42),
+                                        Color.clear
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                    }
+                }
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: isObsidian
+                                ? [Color.white.opacity(0.24), Color.white.opacity(0.08)]
+                                : [
+                                    Color.white.opacity(isDark ? 0.32 : 0.80),
+                                    Color.white.opacity(isDark ? 0.08 : 0.18)
+                                ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1.0
+                    )
+            )
+            .shadow(color: .black.opacity(isDark || isObsidian ? 0.46 : 0.19), radius: 18, y: 8)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .scaleEffect(state.snapAssistVisible ? 1.0 : 0.94)
+        .opacity(state.snapAssistVisible ? 1.0 : 0.0)
+    }
+}
+
+private struct SplitDividerHandleView: View {
+    @ObservedObject var coordinator: StageCoordinator
+    @ObservedObject var state: WindowDragSnapOverlayState
+    let onDragChanged: (CGFloat) -> Void
+    let onDragEnded: (CGFloat) -> Void
+
+    @State private var isHovered = false
+    @State private var isDragging = false
+    @State private var didPushCursor = false
+
+    private func updateResizeCursor() {
+        let shouldShow = isHovered || isDragging
+        if shouldShow && !didPushCursor {
+            NSCursor.resizeLeftRight.push()
+            didPushCursor = true
+        } else if !shouldShow && didPushCursor {
+            NSCursor.pop()
+            didPushCursor = false
+        }
+    }
+
+    var body: some View {
+        let palette = LoopThemeColors.colors(for: coordinator.settings)
+        let showSeamGlow = !isDragging && (isHovered || state.dividerSeamPulse)
+        let lineAlpha: Double = isHovered ? 0.88 : (state.dividerSeamPulse ? 0.68 : 0.0)
+
+        ZStack {
+            if showSeamGlow {
+                Rectangle()
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                palette.primary.opacity(0),
+                                palette.primary.opacity(lineAlpha),
+                                palette.secondary.opacity(lineAlpha),
+                                palette.primary.opacity(0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .frame(width: isHovered ? 2.5 : 2.0)
+                    .frame(maxHeight: .infinity)
+                    .shadow(color: palette.primary.opacity(isHovered ? 0.45 : 0.28), radius: 5)
+                    .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.14)) {
+                isHovered = hovering
+            }
+            state.dividerSeamHovered = hovering
+            updateResizeCursor()
+        }
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    isDragging = true
+                    state.dividerSeamDragging = true
+                    updateResizeCursor()
+                    onDragChanged(NSEvent.mouseLocation.x)
+                }
+                .onEnded { _ in
+                    isDragging = false
+                    state.dividerSeamDragging = false
+                    updateResizeCursor()
+                    onDragEnded(NSEvent.mouseLocation.x)
+                }
+        )
+        .onDisappear {
+            isHovered = false
+            isDragging = false
+            state.dividerSeamHovered = false
+            state.dividerSeamDragging = false
+            updateResizeCursor()
+        }
+    }
+}
+
+private struct SplitDividerGuideView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject var coordinator: StageCoordinator
+    @ObservedObject var state: WindowDragSnapOverlayState
+
+    var body: some View {
+        let isDark = (colorScheme == .dark)
+        let palette = LoopThemeColors.colors(for: coordinator.settings)
+        let leftPct = Int(round(state.dividerGuideRatio * 100))
+        let rightPct = max(0, 100 - leftPct)
+
+        GeometryReader { _ in
+            if state.dividerGuideVisible {
+                let guideCenterY = state.dividerGuideLocalTop + state.dividerGuideLocalHeight * 0.5
+                ZStack(alignment: .topLeading) {
+                    Rectangle()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    palette.primary.opacity(0.05),
+                                    palette.primary.opacity(0.85),
+                                    palette.secondary.opacity(0.85),
+                                    palette.primary.opacity(0.05)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .frame(width: 2.0, height: max(40, state.dividerGuideLocalHeight))
+                        .position(x: state.dividerGuideLocalX, y: guideCenterY)
+                        .shadow(color: palette.primary.opacity(0.42), radius: 6)
+
+                    HStack(spacing: 5) {
+                        Text("\(leftPct)%")
+                            .foregroundStyle(.primary)
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.22))
+                            .frame(width: 1, height: 10)
+                        Text("\(rightPct)%")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(isDark ? 0.34 : 0.80),
+                                        palette.primary.opacity(0.45)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 1.0
+                            )
+                    )
+                    .shadow(color: .black.opacity(isDark ? 0.38 : 0.16), radius: 10, y: 4)
+                    .position(x: state.dividerGuideLocalX, y: state.dividerGuideBadgeLocalY)
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}

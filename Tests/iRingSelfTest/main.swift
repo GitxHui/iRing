@@ -281,10 +281,10 @@ do {
     settings.radialIconSize = 58
     settings.customDockHeight = 520
     settings.numberSwitchModifier = .command
-    settings.radialStyle = .squircle
+    settings.radialStyle = .solidDial
     settings.radialTheme = .appleGlass
     settings.radialThickness = 22
-    settings.radialCornerRatio = 0.52
+    settings.radialCornerRatio = 1.0
     settings.previewBorderThickness = 6
     settings.previewCornerRadius = 18
 
@@ -323,9 +323,13 @@ do {
     expect(freshDefaults.followActiveScreen == false, "Default followActiveScreen is false (explicit drag to move Dock across screens)")
     expect(freshDefaults.radialTrigger == .middleClickDrag, "Default radialTrigger is middleClickDrag")
     expect(freshDefaults.radialRingDiameter == 300 && freshDefaults.radialIconSize == 46 && freshDefaults.radialThickness == 32 && freshDefaults.radialParticleEffects == true, "Upgraded 300pt/46pt/32pt radial ring, logo size & particle defaults")
-    expect(freshDefaults.radialStyle == .classicTahoe && LoopRadialStyle.allCases.count == 5, "5 curated Loop radial styles available with classicTahoe default")
+    expect(freshDefaults.radialStyle == .classicTahoe && LoopRadialStyle.allCases.count == 3, "3 curated Loop radial styles available with classicTahoe default")
     expect(freshDefaults.radialTheme == .ocean && LoopAccentTheme.allCases.count == 9 && LoopAccentTheme.allCases.contains(.adaptiveApp) && LoopAccentTheme.allCases.contains(.appleGlass) && LoopAccentTheme.allCases.contains(.custom), "9 ring color themes available including adaptiveApp, appleGlass and custom with ocean default")
-    expect(LoopRadialStyle.squircle.defaultCornerRatio < 0.7 && LoopRadialStyle.classicTahoe.defaultCornerRatio == 1.0, "Squircle vs circle corner curvature presets")
+    expect(LoopRadialStyle.allCases.allSatisfy { $0.defaultCornerRatio == 1.0 }, "All curated Loop radial styles default to full circular corner ratio")
+    let legacyRadialStyles = try ["\"squircle\"", "\"apple_glow\"", "\"aurora\""].map {
+        try JSONDecoder().decode(LoopRadialStyle.self, from: Data($0.utf8))
+    }
+    expect(legacyRadialStyles.allSatisfy { $0 == .classicTahoe }, "Legacy radial styles squircle, apple_glow, and aurora decode to classicTahoe")
     expect(freshDefaults.numberSwitchModifier == .disabled, "Default numberSwitchModifier is disabled (no accidental global Cmd+1..9 hijacking)")
     expect(freshDefaults.scrollWheelSwitchesApp == false, "Default scrollWheelSwitchesApp is false")
     expect(freshDefaults.autoScaleIndicator == true && freshDefaults.magnificationScale > 1.0, "Default adaptive indicator & magnification enabled")
@@ -515,14 +519,21 @@ do {
         "shouldPreserveExistingWindowFrame enforces all 3 multi-screen policies and override flags"
     )
     expect(
-        LoopParticleStyle.allCases.count == 9
+        LoopParticleStyle.allCases.count == 5
             && LoopParticleStyle.vortexMagic.isVortexStyle
             && LoopParticleStyle.vortexFireworks.isVortexStyle
             && LoopParticleStyle.vortexSpark.isVortexStyle
-            && !LoopParticleStyle.sparkBurst.isVortexStyle
-            && freshDefaults.effectiveParticleStyle == .sparkBurst
-            && minimalDecoded.effectiveParticleStyle == .sparkBurst,
-        "LoopParticleStyle offers off + 5 Canvas + 3 Vortex presets with sparkBurst default"
+            && !LoopParticleStyle.starlightConfetti.isVortexStyle
+            && freshDefaults.effectiveParticleStyle == .starlightConfetti
+            && minimalDecoded.effectiveParticleStyle == .starlightConfetti,
+        "LoopParticleStyle offers off + 1 Canvas + 3 Vortex presets with starlightConfetti default"
+    )
+    let legacyParticleStyles = try ["\"spark_burst\"", "\"orbital_dust\"", "\"aurora_ribbon\"", "\"liquid_ripple\""].map {
+        try JSONDecoder().decode(LoopParticleStyle.self, from: Data($0.utf8))
+    }
+    expect(
+        legacyParticleStyles.allSatisfy { $0 == .starlightConfetti },
+        "Legacy deleted LoopParticleStyle values decode cleanly to starlightConfetti"
     )
     let legacyGeniePopJSON = """
     {"windowPopAnimationStyle": "genie"}
@@ -932,9 +943,9 @@ do {
     let zhDockLabel = DockShapeMode.dynamicIsland.label
     let zhSplitLabel = RadialLayoutTarget.leftHalf.label
     expect(
-        enDockLabel == "Dynamic Island"
+        enDockLabel == "Edge Island"
             && enSplitLabel == "Left Half 1/2"
-            && zhDockLabel == "灵动岛"
+            && zhDockLabel == "边缘岛"
             && zhSplitLabel == "左半屏 1/2",
         "L10n dynamically switches enum display labels between English and Simplified Chinese"
     )
@@ -1358,7 +1369,7 @@ do {
     )
     motionPresetSettings.applyVividMotionPreset()
     expect(
-        motionPresetSettings.radialParticleStyle == .sparkBurst
+        motionPresetSettings.radialParticleStyle == .starlightConfetti
             && motionPresetSettings.radialParticleEffects
             && motionPresetSettings.magnificationScale == 1.42
             && motionPresetSettings.animateOpeningApps
@@ -1542,8 +1553,8 @@ do {
     expect(
         adaptiveDecoded.radialTheme == .adaptiveApp
             && unknownThemeDecoded == .ocean
-            && zhAdaptiveLabel == "颜色自适应（跟随应用）"
-            && enAdaptiveLabel == "Adaptive (Follow App)"
+            && zhAdaptiveLabel == "跟随应用色"
+            && enAdaptiveLabel == "Follow App"
             && zhSplitNoneLabel == "无"
             && enSplitNoneLabel == "None",
         "v3 adaptiveApp theme & SplitMouseTriggerMode.disabled ('None'/'无') encode, decode, and localize cleanly"
@@ -1676,14 +1687,19 @@ do {
     let legacyPinnedRunningJSON = """
     {"radialAppSource": "pinned_only", "showInactiveAppsInRing": false}
     """.data(using: .utf8)!
+    let explicitRunningAllJSON = """
+    {"radialAppContent": "running_all"}
+    """.data(using: .utf8)!
     let migratedRunningAll = try JSONDecoder().decode(StageSettings.self, from: legacyRunningAllJSON)
     let migratedPinnedRunning = try JSONDecoder().decode(StageSettings.self, from: legacyPinnedRunningJSON)
+    let decodedExplicitRunningAll = try JSONDecoder().decode(StageSettings.self, from: explicitRunningAllJSON)
     let minimalContent = try JSONDecoder().decode(StageSettings.self, from: "{}".data(using: .utf8)!)
     expect(
-        migratedRunningAll.radialAppContent == .runningAll
+        migratedRunningAll.radialAppContent == .pinnedAll
             && migratedPinnedRunning.radialAppContent == .pinnedRunning
+            && decodedExplicitRunningAll.radialAppContent == .pinnedAll
             && minimalContent.radialAppContent == .pinnedAll,
-        "Legacy radialAppSource / showInactiveAppsInRing migrate cleanly to RadialAppContentMode"
+        "Legacy radialAppSource / running_all / showInactiveAppsInRing migrate cleanly to RadialAppContentMode"
     )
 
     // Clock position labels match 12-o'clock clockwise radial sectors
@@ -1904,23 +1920,53 @@ do {
         maxAppCount: 6,
         lastUsedTimestamps: mruTimes
     )
-    let radialRunningAll = StageSettings.composeRadialApps(
+    let radialFrequentAll = StageSettings.composeRadialApps(
         pinnedApps: pinnedPool,
         ringAppOrder: customRingOrder,
         runningRegularApps: runningPool,
         runningBundleIDs: runningIDSet,
         ignoredRunningBundleIDs: ignoredSet,
-        contentMode: .runningAll,
-        orderMode: .addedOrder,
-        maxAppCount: 6,
+        contentMode: .pinnedAll,
+        orderMode: .frequentFirst,
+        lastUsedTimestamps: mruTimes
+    )
+    let editorFrequentRunning = StageSettings.composeRingEditorApps(
+        pinnedApps: pinnedPool,
+        ringAppOrder: customRingOrder,
+        runningBundleIDs: runningIDSet,
+        contentMode: .pinnedRunning,
+        orderMode: .frequentFirst,
         lastUsedTimestamps: mruTimes
     )
     expect(
         radialPinnedAll.map(\.bundleIdentifier) == ["com.app.ring2", "com.app.ring", "com.app.both"]
             && radialPinnedRunning.map(\.bundleIdentifier) == ["com.app.ring", "com.app.both"]
-            && radialRunningAll.map(\.bundleIdentifier) == ["com.app.trans2", "com.app.ring", "com.app.trans1", "com.app.both"],
-        "StageSettings.composeRadialApps enforces independent ringAppOrder across pinnedAll, pinnedRunning & spatial runningAll MRU modes"
+            && radialFrequentAll.map(\.bundleIdentifier) == ["com.app.ring", "com.app.both", "com.app.ring2"]
+            && editorFrequentRunning.map(\.bundleIdentifier) == ["com.app.ring", "com.app.both", "com.app.ring2"],
+        "StageSettings.composeRadialApps and composeRingEditorApps enforce DIY Ring ordering across pinnedAll, pinnedRunning & frequentFirst modes"
     )
+
+    // Verify StageCoordinator.moveRingApp commits visible frequentFirst order and switches cleanly to fixed order
+    let ringTmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("iring-ring-order-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: ringTmpDir) }
+    MainActor.assumeIsolated {
+        let ringCoordStore = PersistenceStore(directoryURL: ringTmpDir)
+        let ringCoord = StageCoordinator(persistence: ringCoordStore)
+        ringCoord.apps = [pinBoth, pinRingOnly, pinRing2]
+        ringCoord.ringAppOrder = ["com.app.ring2", "com.app.ring", "com.app.both"]
+        ringCoord.appUsageCounts = ["com.app.ring": 10, "com.app.both": 5, "com.app.ring2": 1]
+        ringCoord.settings.radialAppContent = .pinnedAll
+        ringCoord.settings.radialAppOrderMode = .frequentFirst
+        let frequentOrderBeforeDrag = ringCoord.ringEditorApps.map(\.bundleIdentifier)
+        ringCoord.moveRingApp(fromBundleID: "com.app.ring2", toBundleID: "com.app.ring")
+        expect(
+            frequentOrderBeforeDrag == ["com.app.ring", "com.app.both", "com.app.ring2"]
+                && ringCoord.settings.radialAppOrderMode == .addedOrder
+                && ringCoord.ringEditorApps.map(\.bundleIdentifier) == ["com.app.ring2", "com.app.ring", "com.app.both"],
+            "StageCoordinator.moveRingApp commits dragged visual order and switches back to addedOrder cleanly"
+        )
+    }
 }
 
 // 6. Manual curation check: scanAllInstalledApps works cleanly for manual picker
@@ -1987,6 +2033,970 @@ do {
             "StageCoordinator setPinState clears ignoredRunningBundleIDs, moveApp protects pinned Island order, and saveImmediately persists"
         )
     }
+}
+
+// 8. System Dock parser, import/mirror behavior & hide-edge-island label compatibility
+do {
+    let plistXML = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+        <key>persistent-apps</key>
+        <array>
+            <dict>
+                <key>tile-data</key>
+                <dict>
+                    <key>bundle-identifier</key>
+                    <string>com.apple.Safari</string>
+                    <key>file-data</key>
+                    <dict>
+                        <key>_CFURLString</key>
+                        <string>file:///Applications/Safari.app/</string>
+                    </dict>
+                </dict>
+            </dict>
+            <dict>
+                <key>tile-data</key>
+                <dict>
+                    <key>bundle-identifier</key>
+                    <string>com.apple.Notes</string>
+                </dict>
+            </dict>
+            <dict>
+                <key>tile-data</key>
+                <dict/>
+            </dict>
+        </array>
+    </dict>
+    </plist>
+    """.data(using: .utf8)!
+
+    let parsedEntries = AppDiscoveryService.parseDockPersistentAppEntries(from: plistXML)
+    let decodedRadial = try JSONDecoder().decode(DockShapeMode.self, from: "\"radial_only\"".data(using: .utf8)!)
+    expect(
+        parsedEntries.count == 2
+            && parsedEntries[0].bundleIdentifier == "com.apple.Safari"
+            && parsedEntries[0].urlString == "file:///Applications/Safari.app/"
+            && parsedEntries[1].bundleIdentifier == "com.apple.Notes"
+            && decodedRadial == .radialOnly
+            && !DockShapeMode.radialOnly.label.isEmpty,
+        "AppDiscoveryService.parseDockPersistentAppEntries parses ordered persistent-apps and DockShapeMode.radialOnly decodes cleanly"
+    )
+
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("iring-dockimport-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    MainActor.assumeIsolated {
+        let store = PersistenceStore(directoryURL: tmpDir)
+        let coord = StageCoordinator(persistence: store)
+
+        let existingIsland = StageAppItem(bundleIdentifier: "com.dock.existing", displayName: "Existing", appPath: "/Applications/Safari.app", pinInIsland: true, pinInRing: false)
+        let ringOnlyFavorite = StageAppItem(bundleIdentifier: "com.ring.only", displayName: "Ring Only", appPath: "/Applications/Preview.app", pinInIsland: false, pinInRing: true)
+        let sharedApp = StageAppItem(bundleIdentifier: "com.dock.shared", displayName: "Shared", appPath: "/Applications/TextEdit.app", pinInIsland: true, pinInRing: true)
+        let dockFirst = StageAppItem(bundleIdentifier: "com.dock.first", displayName: "Dock First", appPath: "/System/Applications/Notes.app", pinInIsland: false, pinInRing: false)
+        let dockSecond = StageAppItem(bundleIdentifier: "com.dock.second", displayName: "Dock Second", appPath: "/System/Applications/Calculator.app", pinInIsland: false, pinInRing: false)
+
+        coord.addApp(existingIsland, pinInIsland: true, pinInRing: false)
+        coord.addApp(ringOnlyFavorite, pinInIsland: false, pinInRing: true)
+        coord.addApp(sharedApp, pinInIsland: true, pinInRing: true)
+
+        let appendResult = coord.applyImportedDockApps([dockFirst, sharedApp], replaceIslandList: false)
+        let appendIslandIDs = coord.islandPinnedApps.map(\.bundleIdentifier)
+        let ringOrderAfterAppend = coord.ringPinnedApps.map(\.bundleIdentifier)
+
+        let mirrorResult = coord.applyImportedDockApps([dockSecond, sharedApp, dockFirst], replaceIslandList: true)
+        let mirrorIslandIDs = coord.islandPinnedApps.map(\.bundleIdentifier)
+        let ringOrderAfterMirror = coord.ringPinnedApps.map(\.bundleIdentifier)
+
+        expect(
+            appendResult == StageCoordinator.DockImportResult(addedOrUpdated: 1, totalInDock: 2)
+                && appendIslandIDs == ["com.dock.existing", "com.dock.shared", "com.dock.first"]
+                && ringOrderAfterAppend == ["com.ring.only", "com.dock.shared"]
+                && mirrorResult == StageCoordinator.DockImportResult(addedOrUpdated: 3, totalInDock: 3)
+                && mirrorIslandIDs == ["com.dock.second", "com.dock.shared", "com.dock.first"]
+                && ringOrderAfterMirror == ["com.ring.only", "com.dock.shared"],
+            "StageCoordinator.applyImportedDockApps appends missing Dock apps and mirrors Dock order while preserving Loop Ring favorites"
+        )
+    }
+}
+
+// 9. Decoupled Cursor Island vs Edge Island content, auto-promotion on radialOnly, unified speed & number switch choices
+do {
+    var s = StageSettings()
+    let defaultCursorSource = s.cursorIslandAppSource == .runningOnly && s.islandAppSource == .pinnedAndRunning
+    s.setUnifiedAnimationSpeed(.smooth)
+    let speedSynced = s.animationSpeed == .smooth && s.islandAnimationSpeed == .smooth && s.ringAnimationSpeed == .smooth
+
+    let legacyRadialJSON = "{\"dockShape\":\"radial_only\",\"islandAppSource\":\"pinned_only\"}".data(using: .utf8)!
+    let legacyRadial = try JSONDecoder().decode(StageSettings.self, from: legacyRadialJSON)
+    let legacyEdgeJSON = "{\"dockShape\":\"dynamic_island\",\"islandAppSource\":\"pinned_only\"}".data(using: .utf8)!
+    let legacyEdge = try JSONDecoder().decode(StageSettings.self, from: legacyEdgeJSON)
+
+    expect(
+        defaultCursorSource
+            && speedSynced
+            && NumberSwitchModifier.selectableCases.count == 4
+            && legacyRadial.cursorIslandAppSource == .pinnedOnly
+            && legacyEdge.cursorIslandAppSource == .runningOnly,
+        "cursorIslandAppSource defaults to runningOnly, migrates legacy radialOnly configs cleanly, and setUnifiedAnimationSpeed syncs all speeds"
+    )
+
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("iring-cursor-split-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    MainActor.assumeIsolated {
+        let store = PersistenceStore(directoryURL: tmpDir)
+        let coord = StageCoordinator(persistence: store)
+        let pinnedStopped = StageAppItem(bundleIdentifier: "com.fake.unlaunched", displayName: "Stopped", appPath: "/Applications/Notes.app", pinInIsland: true, pinInRing: false)
+        coord.addApp(pinnedStopped, pinInIsland: true, pinInRing: false)
+
+        // With cursorIslandAppSource == .runningOnly & islandAppSource == .pinnedAndRunning:
+        // displayedApps includes pinnedStopped, while cursorIslandDisplayedApps excludes non-running apps!
+        let edgeHasStopped = coord.displayedApps.contains(where: { $0.bundleIdentifier == pinnedStopped.bundleIdentifier })
+        let cursorExcludesStopped = !coord.cursorIslandDisplayedApps.contains(where: { $0.bundleIdentifier == pinnedStopped.bundleIdentifier })
+
+        // Turning off Edge Dynamic Island auto-promotes Cursor Island from .runningOnly -> .pinnedAndRunning
+        coord.setDockShape(.radialOnly)
+        let promotedOnHide = coord.settings.cursorIslandAppSource == .pinnedAndRunning
+            && coord.cursorIslandDisplayedApps.contains(where: { $0.bundleIdentifier == pinnedStopped.bundleIdentifier })
+
+        expect(
+            edgeHasStopped && cursorExcludesStopped && promotedOnHide,
+            "StageCoordinator decouples cursorIslandDisplayedApps from Edge displayedApps and auto-promotes on radialOnly"
+        )
+    }
+}
+
+// 10. Mouse Cursor Island trigger config & one-click Option key vs Option+Tab role swap
+do {
+    var roleSettings = StageSettings()
+    let initialDefaults = roleSettings.mouseChordAction == .cursorIsland
+        && roleSettings.optionKeyboardRole == .holdAppTabSplit
+        && roleSettings.cursorIslandMouseTrigger == .disabled
+
+    roleSettings.applyOptionKeyboardRole(.holdSplitTabApp)
+    let swappedToSplitHold = roleSettings.optionKeyboardRole == .holdSplitTabApp
+        && roleSettings.splitKeyboardMode == .modifierHold
+        && roleSettings.splitModifierKey == .leftOption
+        && roleSettings.radialKeyboardMode == .disabled
+        && roleSettings.modifierKeyConflicts().isEmpty
+
+    roleSettings.mouseChordAction = .splitRing
+    roleSettings.cursorIslandMouseTrigger = .customMouse
+    roleSettings.cursorIslandCustomMouseButton = 4
+    roleSettings.cursorIslandCustomMouseModifiers = CustomKeyCombo.modOption
+
+    let encoded = try JSONEncoder().encode(roleSettings)
+    let decoded = try JSONDecoder().decode(StageSettings.self, from: encoded)
+    let legacy = try JSONDecoder().decode(StageSettings.self, from: "{}".data(using: .utf8)!)
+
+    var restored = decoded
+    restored.applyOptionKeyboardRole(.holdAppTabSplit)
+    let restoredToAppHold = restored.optionKeyboardRole == .holdAppTabSplit
+        && restored.radialKeyboardMode == .modifierHold
+        && restored.radialModifierKey == .leftOption
+        && restored.splitKeyboardMode == .disabled
+        && restored.modifierKeyConflicts().isEmpty
+
+    expect(
+        initialDefaults
+            && swappedToSplitHold
+            && decoded.mouseChordAction == .splitRing
+            && decoded.cursorIslandMouseTrigger == .customMouse
+            && decoded.cursorIslandCustomMouseButton == 4
+            && decoded.optionKeyboardRole == .holdSplitTabApp
+            && legacy.mouseChordAction == .cursorIsland
+            && legacy.optionKeyboardRole == .holdAppTabSplit
+            && restoredToAppHold,
+        "MouseChordAction, Cursor Island custom mouse button, and Option/Option+Tab role swap encode, decode & swap cleanly"
+    )
+}
+
+// 11. 3-Zone Dock Builder composition, ordering, presets, legacy migration, and collapsed pill badge preservation
+do {
+    let appA = StageAppItem(bundleIdentifier: "com.zone.a", displayName: "AppA", appPath: "/Applications/Notes.app", pinInIsland: true, pinInRing: false)
+    let appB = StageAppItem(bundleIdentifier: "com.zone.b", displayName: "AppB", appPath: "/Applications/Safari.app", pinInIsland: true, pinInRing: false)
+    let appC = StageAppItem(bundleIdentifier: "com.zone.c", displayName: "AppC", appPath: "/Applications/Preview.app", pinInIsland: false, pinInRing: false)
+    let runningIDs: Set<String> = [appB.bundleIdentifier, appC.bundleIdentifier]
+
+    // Mutually exclusive bucketing & arbitrary user-chosen zone ordering
+    let customComposed = StageSettings.composeIslandZoneGroups(
+        pinnedApps: [appA, appB],
+        runningRegularApps: [appB, appC],
+        runningBundleIDs: runningIDs,
+        ignoredRunningBundleIDs: [],
+        zones: [.transientRunning, .pinnedStopped, .pinnedRunning, .transientRunning]
+    )
+    let customOrderOK = customComposed.groups.map(\.zone) == [.transientRunning, .pinnedStopped, .pinnedRunning]
+        && customComposed.all.map(\.bundleIdentifier) == [appC.bundleIdentifier, appA.bundleIdentifier, appB.bundleIdentifier]
+
+    // Presets & drag-drop moveDockZone helper
+    var presetSettings = StageSettings()
+    let defaultSplitOK = presetSettings.isSplitIslandsPreset
+        && presetSettings.edgeIslandZones == [.pinnedStopped]
+        && presetSettings.cursorIslandZones == [.pinnedRunning, .transientRunning]
+
+    presetSettings.applyFullDockPreset()
+    let fullDockOK = presetSettings.isFullDockPreset
+        && presetSettings.edgeIslandZones == [.pinnedStopped, .pinnedRunning, .transientRunning]
+        && presetSettings.cursorIslandZones == [.pinnedRunning, .transientRunning]
+
+    presetSettings.applyCursorOnlyPreset()
+    let cursorOnlyOK = presetSettings.isCursorOnlyPreset
+        && presetSettings.dockShape == .radialOnly
+        && presetSettings.cursorIslandZones == [.pinnedStopped, .pinnedRunning, .transientRunning]
+
+    // Reorder within cursor tray & drag from cursor back to dock / onto edge (auto-enabling edge island)
+    presetSettings.moveDockZone(.transientRunning, from: .cursor, to: .cursor, onto: .pinnedStopped)
+    let reorderedCursorOK = presetSettings.cursorIslandZones == [.transientRunning, .pinnedStopped, .pinnedRunning]
+
+    presetSettings.moveDockZone(.pinnedStopped, from: .cursor, to: .edge)
+    let draggedToEdgeOK = presetSettings.dockShape == .dynamicIsland
+        && presetSettings.edgeIslandZones == [.pinnedStopped]
+        && presetSettings.cursorIslandZones == [.transientRunning, .pinnedRunning]
+
+    // Legacy JSON without edgeIslandZones/cursorIslandZones migrates via DockAppZone.defaultZones(for:)
+    let legacyJSON = "{\"dockShape\":\"dynamic_island\",\"islandAppSource\":\"pinned_only\",\"cursorIslandAppSource\":\"running_only\"}".data(using: .utf8)!
+    let migrated = try JSONDecoder().decode(StageSettings.self, from: legacyJSON)
+    let legacyMigratedOK = migrated.edgeIslandZones == [.pinnedStopped, .pinnedRunning]
+        && migrated.cursorIslandZones == [.pinnedRunning, .transientRunning]
+
+    // Collapsed pill preserves running apps & notification badges even when Edge Island only shows .pinnedStopped
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("iring-3zone-collapsed-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    var collapsedPreservesRunning = false
+    MainActor.assumeIsolated {
+        let store = PersistenceStore(directoryURL: tmpDir)
+        let coord = StageCoordinator(persistence: store)
+        coord.addApp(appA, pinInIsland: true, pinInRing: false)
+        coord.runningRegularApps = [appC]
+        coord.activeBundleID = appC.bundleIdentifier
+
+        // Default edgeIslandZones is [.pinnedStopped]: expanded edge excludes transient/active apps,
+        // while collapsedDisplayedApps still keeps running/active apps for passive notification badges.
+        let expandedExcludesActive = !coord.displayedApps.contains(where: { $0.bundleIdentifier == appC.bundleIdentifier })
+            && coord.displayedApps.contains(where: { $0.bundleIdentifier == appA.bundleIdentifier })
+        let collapsedKeepsActive = coord.collapsedDisplayedApps.contains(where: { $0.bundleIdentifier == appC.bundleIdentifier })
+        let cursorHasTransient = coord.cursorIslandDisplayedApps.contains(where: { $0.bundleIdentifier == appC.bundleIdentifier })
+        collapsedPreservesRunning = expandedExcludesActive && collapsedKeepsActive && cursorHasTransient
+    }
+
+    expect(
+        customOrderOK
+            && defaultSplitOK
+            && fullDockOK
+            && cursorOnlyOK
+            && reorderedCursorOK
+            && draggedToEdgeOK
+            && legacyMigratedOK
+            && collapsedPreservesRunning,
+        "3-Zone Dock Builder composes ordered exclusive groups, applies presets, moves zones cleanly, migrates legacy JSON, and keeps collapsed badges"
+    )
+}
+
+// 9. InputControlMode UI tab switching preserves simultaneous mouse + trackpad triggers & Island preset cursorIslandEnabled sync
+do {
+    let legacyMouseJSON = """
+    {"radialKeyboardMode":"disabled","splitKeyboardMode":"disabled","radialTrigger":"middle_click_drag"}
+    """.data(using: .utf8)!
+    let legacyTrackpadJSON = """
+    {"radialKeyboardMode":"modifier_hold","radialTrigger":"disabled","splitMouseTrigger":"disabled","cursorIslandMouseTrigger":"disabled"}
+    """.data(using: .utf8)!
+    let legacyBothJSON = """
+    {"inputControlMode":"both","radialKeyboardMode":"modifier_hold","radialTrigger":"middle_click_drag"}
+    """.data(using: .utf8)!
+    let legacyDefaultJSON = """
+    {"radialKeyboardMode":"modifier_hold","radialTrigger":"middle_click_drag"}
+    """.data(using: .utf8)!
+
+    let inferredMouse = try JSONDecoder().decode(StageSettings.self, from: legacyMouseJSON)
+    let inferredTrackpad = try JSONDecoder().decode(StageSettings.self, from: legacyTrackpadJSON)
+    let decodedLegacyBoth = try JSONDecoder().decode(StageSettings.self, from: legacyBothJSON)
+    let inferredDefault = try JSONDecoder().decode(StageSettings.self, from: legacyDefaultJSON)
+
+    var dualActive = StageSettings()
+    dualActive.radialKeyboardMode = .keyCombo
+    dualActive.radialKeyboardShortcut = .optionQ
+    dualActive.splitKeyboardMode = .keyCombo
+    dualActive.splitRingShortcut = .optionS
+    dualActive.cursorIslandEnabled = true
+    dualActive.cursorIslandShortcut = .optionSpace
+    dualActive.radialTrigger = .customMouse
+    dualActive.radialCustomMouseButton = 4
+
+    dualActive.applyInputControlMode(.mouse)
+    let mouseTabKeepsKeyboardActive = (
+        dualActive.inputControlMode == .mouse
+            && dualActive.effectiveCursorIslandShortcut == .optionSpace
+            && dualActive.activeRadialKeyboardShortcut == .optionQ
+            && dualActive.activeSplitRingShortcut == .optionS
+            && dualActive.radialCustomMouseButton == 4
+            && dualActive.radialKeyboardShortcut == .optionQ
+    )
+
+    dualActive.radialKeyboardMode = .modifierHold
+    dualActive.radialModifierKey = .leftOption
+    dualActive.splitKeyboardMode = .modifierHold
+    dualActive.splitModifierKey = .leftOption
+    let conflictsStillReportedInMouseTab = !dualActive.modifierKeyConflicts().isEmpty
+
+    dualActive.applyInputControlMode(.trackpad)
+    let trackpadTabKeepsAllActive = (
+        dualActive.inputControlMode == .trackpad
+            && dualActive.effectiveCursorIslandShortcut == .optionSpace
+            && dualActive.radialCustomMouseButton == 4
+            && !dualActive.modifierKeyConflicts().isEmpty
+    )
+
+    // Re-enabling cursorIslandEnabled via Island presets
+    var islandPresetSync = StageSettings()
+    islandPresetSync.cursorIslandEnabled = false
+    islandPresetSync.applyCursorOnlyPreset()
+    let cursorOnlyEnablesCursor = islandPresetSync.cursorIslandEnabled && islandPresetSync.isCursorOnlyPreset
+
+    islandPresetSync.cursorIslandEnabled = false
+    islandPresetSync.applySplitIslandsPreset()
+    let splitEnablesCursor = islandPresetSync.cursorIslandEnabled && islandPresetSync.isSplitIslandsPreset
+
+    islandPresetSync.cursorIslandEnabled = false
+    islandPresetSync.applyFullDockPreset()
+    let fullDockEnablesCursor = islandPresetSync.cursorIslandEnabled && islandPresetSync.isFullDockPreset
+
+    expect(
+        inferredMouse.inputControlMode == .mouse
+            && inferredTrackpad.inputControlMode == .trackpad
+            && decodedLegacyBoth.inputControlMode == .trackpad
+            && inferredDefault.inputControlMode == .trackpad
+            && mouseTabKeepsKeyboardActive
+            && conflictsStillReportedInMouseTab
+            && trackpadTabKeepsAllActive
+            && cursorOnlyEnablesCursor
+            && splitEnablesCursor
+            && fullDockEnablesCursor,
+        "InputControlMode switches active device tab while keeping mouse and keyboard/trackpad triggers simultaneously active, preserves legacy inference, and Island presets sync cursorIslandEnabled"
+    )
+}
+
+// 10. Keyless window drag snap edges, corners, top snap bar hit-testing, and settings persistence
+do {
+    let scr = DisplayGeometry.ScreenInfo(
+        id: "snap-primary",
+        frameAppKit: CGRect(x: 0, y: 0, width: 1512, height: 982),
+        visibleFrameAppKit: CGRect(x: 0, y: 0, width: 1512, height: 944),
+        primaryHeight: 982
+    )
+    let scrSecondary = DisplayGeometry.ScreenInfo(
+        id: "snap-secondary",
+        frameAppKit: CGRect(x: -1920, y: 0, width: 1920, height: 1080),
+        visibleFrameAppKit: CGRect(x: -1920, y: 0, width: 1920, height: 1055),
+        primaryHeight: 982
+    )
+
+    let vis = scr.visibleFrameQuartz
+    let leftMid = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 40, y: vis.midY), on: scr)
+    let leftHyst = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 58, y: vis.midY), on: scr, currentZone: .leftTwoThirds)
+    let rightMid = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.maxX - 40, y: vis.midY), on: scr)
+    let topLeft = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 12, y: vis.minY + 12), on: scr)
+    let bottomRight = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.maxX - 12, y: vis.maxY - 12), on: scr)
+    let topCenter = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.midX, y: vis.minY + 4), on: scr)
+    let centerPoint = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.midX, y: vis.midY), on: scr)
+
+    let secVis = scrSecondary.visibleFrameQuartz
+    let secBottomLeft = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: secVis.minX + 5, y: secVis.maxY - 10), on: scrSecondary)
+
+    let offScreenLeftWin = CGRect(x: vis.minX - 95, y: vis.minY + 120, width: 900, height: 600)
+    let slightLeftWin = CGRect(x: vis.minX - 15, y: vis.minY + 120, width: 900, height: 600)
+    let overflowLeftSnap = DisplayGeometry.windowDragEdgeSnapZone(
+        atQuartzPoint: CGPoint(x: vis.minX + 350, y: vis.midY),
+        on: scr,
+        windowFrameQuartz: offScreenLeftWin
+    )
+    let noOverflowSnap = DisplayGeometry.windowDragEdgeSnapZone(
+        atQuartzPoint: CGPoint(x: vis.minX + 350, y: vis.midY),
+        on: scr,
+        windowFrameQuartz: slightLeftWin
+    )
+
+    let topLeft31 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 12, y: vis.minY + vis.height * 0.31), on: scr)
+    let bottomRight31 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.maxX - 12, y: vis.maxY - vis.height * 0.31), on: scr)
+    let propLeft75 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + vis.width * 0.075, y: vis.midY), on: scr)
+    let propRight75 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.maxX - vis.width * 0.075, y: vis.midY), on: scr)
+    let secPropLeft75 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: secVis.minX + secVis.width * 0.075, y: secVis.midY), on: scrSecondary)
+    let propOutside10 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + vis.width * 0.10, y: vis.midY), on: scr)
+    let propHyst85 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + vis.width * 0.085, y: vis.midY), on: scr, currentZone: .leftTwoThirds)
+
+    let basicEdgeOK: Bool = (
+        leftMid == .leftHalf
+            && leftHyst == .leftTwoThirds
+            && rightMid == .rightHalf
+            && topLeft == .topLeftQuarter
+            && topLeft31 == .topLeftQuarter
+            && bottomRight == .bottomRightQuarter
+            && bottomRight31 == .bottomRightQuarter
+    )
+    let edgeMiscOK: Bool = (
+        topCenter == nil
+            && centerPoint == nil
+            && secBottomLeft == .bottomLeftQuarter
+            && overflowLeftSnap == .leftHalf
+            && noOverflowSnap == nil
+            && DisplayGeometry.WindowSnapZone.allCases.count == 8
+    )
+    let propEdgeOK: Bool = (
+        propLeft75 == .leftHalf
+            && propRight75 == .rightHalf
+            && secPropLeft75 == .leftHalf
+            && propOutside10 == nil
+            && propHyst85 == .leftTwoThirds
+    )
+    let edgeZonesPass: Bool = basicEdgeOK && edgeMiscOK && propEdgeOK
+
+    let stage = DisplayGeometry.fullStageFrameQuartz(on: scr, margin: 8)
+    let fLeft = DisplayGeometry.windowSnapFrameQuartz(for: .leftHalf, on: scr, outerMargin: 8, splitGap: 8)
+    let fRight = DisplayGeometry.windowSnapFrameQuartz(for: .rightHalf, on: scr, outerMargin: 8, splitGap: 8)
+    let fTwoThirds = DisplayGeometry.windowSnapFrameQuartz(for: .leftTwoThirds, on: scr, outerMargin: 8, splitGap: 8)
+    let fOneThirdR = DisplayGeometry.windowSnapFrameQuartz(for: .rightOneThird, on: scr, outerMargin: 8, splitGap: 8)
+    let paired = DisplayGeometry.pairedSplitFramesQuartz(splitRatio: 0.65, on: scr, outerMargin: 8, splitGap: 8)
+
+    let flushLeft = DisplayGeometry.windowSnapFrameQuartz(for: .leftHalf, on: scr, outerMargin: 0, splitGap: 0)
+    let flushRight = DisplayGeometry.windowSnapFrameQuartz(for: .rightHalf, on: scr, outerMargin: 0, splitGap: 0)
+    let flushPaired = DisplayGeometry.pairedSplitFramesQuartz(splitRatio: 0.65, on: scr, outerMargin: 0, splitGap: 0)
+
+    let halvesGapOK: Bool = (fRight.minX - fLeft.maxX) == 8 && fLeft.minX == stage.minX && fRight.maxX == stage.maxX
+    let twoOneGapOK: Bool = (fOneThirdR.minX - fTwoThirds.maxX) == 8 && fTwoThirds.width > fLeft.width
+    let pairedGapOK: Bool = (paired.right.minX - paired.left.maxX) == 8 && paired.dividerX == paired.left.maxX + 4
+    let flushHalvesOK: Bool = flushLeft.minX == vis.minX && flushLeft.maxX == flushRight.minX && flushRight.maxX == vis.maxX
+    let flushPairedOK: Bool = (
+        flushPaired.left.minX == vis.minX
+            && flushPaired.left.maxX == flushPaired.right.minX
+            && flushPaired.right.maxX == vis.maxX
+            && flushPaired.dividerX == flushPaired.left.maxX
+    )
+    let helpersOK: Bool = (
+        DisplayGeometry.WindowSnapZone.leftHalf.complementaryZone == .rightHalf
+            && DisplayGeometry.WindowSnapZone.leftTwoThirds.complementaryZone == .rightOneThird
+            && DisplayGeometry.WindowSnapZone.leftHalf.scrollCycledZone == .leftTwoThirds
+    )
+    let framesAlignPass: Bool = halvesGapOK && twoOneGapOK && pairedGapOK && flushHalvesOK && flushPairedOK && helpersOK
+
+    let snapL = AXWindowController.OnScreenWindowSnapshot(windowNumber: 101, pid: 201, layer: 0, frameQuartz: flushLeft)
+    let snapR = AXWindowController.OnScreenWindowSnapshot(windowNumber: 102, pid: 202, layer: 0, frameQuartz: flushRight)
+    let snapCover = AXWindowController.OnScreenWindowSnapshot(windowNumber: 103, pid: 203, layer: 0, frameQuartz: vis)
+    let snapMaxL = AXWindowController.OnScreenWindowSnapshot(windowNumber: 101, pid: 201, layer: 0, frameQuartz: vis)
+    let divX = flushLeft.maxX
+    let divY = vis.midY
+
+    let zUnobstructed: Bool = AXWindowController.resolveUnobstructedSplitPair(
+        in: [snapL, snapR],
+        leftWindowNumber: 101,
+        rightWindowNumber: 102,
+        dividerXQuartz: divX,
+        sampleYQuartz: divY,
+        excludingPID: 999
+    ) != nil
+    let zCovered: Bool = AXWindowController.resolveUnobstructedSplitPair(
+        in: [snapCover, snapL, snapR],
+        leftWindowNumber: 101,
+        rightWindowNumber: 102,
+        dividerXQuartz: divX,
+        sampleYQuartz: divY,
+        excludingPID: 999
+    ) == nil
+    let zExpandedLeft: Bool = AXWindowController.resolveUnobstructedSplitPair(
+        in: [snapMaxL, snapR],
+        leftWindowNumber: 101,
+        rightWindowNumber: 102,
+        dividerXQuartz: divX,
+        sampleYQuartz: divY,
+        excludingPID: 999
+    ) == nil
+    let zMissingRight: Bool = AXWindowController.resolveUnobstructedSplitPair(
+        in: [snapL],
+        leftWindowNumber: 101,
+        rightWindowNumber: 102,
+        dividerXQuartz: divX,
+        sampleYQuartz: divY,
+        excludingPID: 999
+    ) == nil
+    let zOrderPass: Bool = zUnobstructed && zCovered && zExpandedLeft && zMissingRight
+
+    // Adjacent split-pair auto-detection (Ring / Island / Drag / hybrid)
+    let snapL2 = AXWindowController.OnScreenWindowSnapshot(windowNumber: 301, pid: 401, layer: 0, frameQuartz: flushLeft)
+    let snapR2 = AXWindowController.OnScreenWindowSnapshot(windowNumber: 302, pid: 402, layer: 0, frameQuartz: flushRight)
+    let snapFloatA = AXWindowController.OnScreenWindowSnapshot(windowNumber: 401, pid: 501, layer: 0, frameQuartz: CGRect(x: vis.minX + 100, y: vis.minY + 120, width: divX - vis.minX - 100, height: 400))
+    let snapFloatB = AXWindowController.OnScreenWindowSnapshot(windowNumber: 402, pid: 502, layer: 0, frameQuartz: CGRect(x: divX, y: vis.minY + 120, width: 400, height: 400))
+
+    let autoDetectExact = AXWindowController.resolveAdjacentSplitPairAtCursor(
+        in: [snapL, snapR],
+        cursorQuartz: CGPoint(x: divX, y: divY),
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    )
+    let autoDetectOffset = AXWindowController.resolveAdjacentSplitPairAtCursor(
+        in: [snapL, snapR],
+        cursorQuartz: CGPoint(x: divX + 14, y: divY),
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    )
+    let autoDetectNewOverOld = AXWindowController.resolveAdjacentSplitPairAtCursor(
+        in: [snapL2, snapR2, snapL, snapR],
+        cursorQuartz: CGPoint(x: divX, y: divY),
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    )
+    let autoRejectNormal: Bool = AXWindowController.resolveAdjacentSplitPairAtCursor(
+        in: [snapCover],
+        cursorQuartz: CGPoint(x: divX, y: divY),
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    ) == nil
+    let autoRejectCovered: Bool = AXWindowController.resolveAdjacentSplitPairAtCursor(
+        in: [snapCover, snapL, snapR],
+        cursorQuartz: CGPoint(x: divX, y: divY),
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    ) == nil
+    let autoRejectFloating: Bool = AXWindowController.resolveAdjacentSplitPairAtCursor(
+        in: [snapFloatA, snapFloatB],
+        cursorQuartz: CGPoint(x: divX, y: divY),
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    ) == nil
+    let autoRejectFar: Bool = AXWindowController.resolveAdjacentSplitPairAtCursor(
+        in: [snapL, snapR],
+        cursorQuartz: CGPoint(x: vis.minX + 200, y: divY),
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    ) == nil
+    let autoDetectPass: Bool = (
+        autoDetectExact?.left.windowNumber == 101 && autoDetectExact?.right.windowNumber == 102
+            && autoDetectOffset?.left.windowNumber == 101 && autoDetectOffset?.right.windowNumber == 102
+            && autoDetectNewOverOld?.left.windowNumber == 301 && autoDetectNewOverOld?.right.windowNumber == 302
+            && autoRejectNormal && autoRejectCovered && autoRejectFloating && autoRejectFar
+    )
+
+    // Proactive open-slot complementary fill (Island / Ring / shortcuts)
+    let snapLeft65 = AXWindowController.OnScreenWindowSnapshot(windowNumber: 501, pid: 601, layer: 0, frameQuartz: flushPaired.left)
+    let openRightFromLeft65 = AXWindowController.resolveOpenComplementarySlot(
+        in: [snapLeft65],
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    )
+    let openLeftFromRight50 = AXWindowController.resolveOpenComplementarySlot(
+        in: [snapR],
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    )
+    let openSlotNone0: Bool = AXWindowController.resolveOpenComplementarySlot(in: [], visibleFrameQuartz: vis, excludingPID: 999) == nil
+    let openSlotNone2: Bool = AXWindowController.resolveOpenComplementarySlot(in: [snapL, snapR], visibleFrameQuartz: vis, excludingPID: 999) == nil
+    let openSlotSamePID: Bool = AXWindowController.resolveOpenComplementarySlot(in: [snapLeft65], visibleFrameQuartz: vis, excludingPID: 999, targetAppPID: 601) == nil
+    let openSlotFullAbove: Bool = AXWindowController.resolveOpenComplementarySlot(in: [snapCover, snapLeft65], visibleFrameQuartz: vis, excludingPID: 999) == nil
+    let openSlotLeftOK: Bool = (
+        openRightFromLeft65?.anchorIsLeft == true
+            && openRightFromLeft65?.fillFrameQuartz.minX == flushPaired.left.maxX
+            && openRightFromLeft65?.fillFrameQuartz.maxX == vis.maxX
+    )
+    let openSlotRightOK: Bool = (
+        openLeftFromRight50?.anchorIsLeft == false
+            && openLeftFromRight50?.fillFrameQuartz.minX == vis.minX
+            && openLeftFromRight50?.fillFrameQuartz.maxX == flushRight.minX
+    )
+    let openRightFrom23OverOld50 = AXWindowController.resolveOpenComplementarySlot(
+        in: [snapLeft65, snapR],
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    )
+    let open23OverOld50OK: Bool = (
+        openRightFrom23OverOld50?.anchor.windowNumber == snapLeft65.windowNumber
+            && openRightFrom23OverOld50?.anchorIsLeft == true
+            && openRightFrom23OverOld50?.fillFrameQuartz.minX == flushPaired.left.maxX
+            && openRightFrom23OverOld50?.fillFrameQuartz.maxX == vis.maxX
+    )
+    let halfH = floor(vis.height * 0.5)
+    let quarterRightW = vis.maxX - flushPaired.left.maxX
+    let snapOpenTopRightQ = AXWindowController.OnScreenWindowSnapshot(
+        windowNumber: 503,
+        pid: 603,
+        layer: 0,
+        frameQuartz: CGRect(x: flushPaired.left.maxX, y: vis.minY, width: quarterRightW, height: halfH)
+    )
+    let snapOpenBottomRightQ = AXWindowController.OnScreenWindowSnapshot(
+        windowNumber: 504,
+        pid: 604,
+        layer: 0,
+        frameQuartz: CGRect(x: flushPaired.left.maxX, y: vis.minY + halfH, width: quarterRightW, height: vis.height - halfH)
+    )
+    let openComplete12Nil: Bool = AXWindowController.resolveOpenComplementarySlot(
+        in: [snapLeft65, snapOpenTopRightQ, snapOpenBottomRightQ],
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    ) == nil
+    let openPartial12 = AXWindowController.resolveOpenComplementarySlot(
+        in: [snapOpenTopRightQ, snapLeft65],
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    )
+    let openPartial12OK: Bool = (
+        openPartial12?.anchorIsLeft == true
+            && openPartial12?.fillFrameQuartz.minX == flushPaired.left.maxX
+            && openPartial12?.fillFrameQuartz.minY == snapOpenTopRightQ.frameQuartz.maxY
+            && openPartial12?.fillFrameQuartz.maxY == vis.maxY
+    )
+    let occludeAnchor = AXWindowController.OnScreenWindowSnapshot(
+        windowNumber: 505,
+        pid: 605,
+        layer: 0,
+        frameQuartz: CGRect(
+            x: snapLeft65.frameQuartz.minX + 40,
+            y: vis.minY,
+            width: snapLeft65.frameQuartz.width - 40,
+            height: vis.height
+        )
+    )
+    let openBuriedAnchorNil: Bool = AXWindowController.resolveOpenComplementarySlot(
+        in: [occludeAnchor, snapLeft65],
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    ) == nil
+    let openSlotPass: Bool = (
+        openSlotLeftOK && openSlotRightOK && openSlotNone0 && openSlotNone2
+            && openSlotSamePID && openSlotFullAbove
+            && open23OverOld50OK && openComplete12Nil && openPartial12OK && openBuriedAnchorNil
+    )
+
+    // Double-click titlebar complementary fill (preserves native macOS zoom when no single-side split)
+    let floatFrame = CGRect(x: vis.minX + 380, y: vis.minY + 120, width: 760, height: 520)
+    let snapFloat = AXWindowController.OnScreenWindowSnapshot(windowNumber: 701, pid: 801, layer: 0, frameQuartz: floatFrame)
+    let titleClick = CGPoint(x: floatFrame.midX, y: floatFrame.minY + 18)
+    let bodyClick = CGPoint(x: floatFrame.midX, y: floatFrame.minY + 140)
+    let trafficClick = CGPoint(x: floatFrame.minX + 20, y: floatFrame.minY + 18)
+
+    let dcFillRight = AXWindowController.resolveComplementaryFillForDoubleClick(
+        in: [snapFloat, snapLeft65],
+        clickedWindow: snapFloat,
+        clickQuartz: titleClick,
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    )
+    let dcFillLeft = AXWindowController.resolveComplementaryFillForDoubleClick(
+        in: [snapFloat, snapR],
+        clickedWindow: snapFloat,
+        clickQuartz: titleClick,
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    )
+    let dcNoAnchor: Bool = AXWindowController.resolveComplementaryFillForDoubleClick(
+        in: [snapFloat],
+        clickedWindow: snapFloat,
+        clickQuartz: titleClick,
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    ) == nil
+    let dcTwoAnchors: Bool = AXWindowController.resolveComplementaryFillForDoubleClick(
+        in: [snapFloat, snapL, snapR],
+        clickedWindow: snapFloat,
+        clickQuartz: titleClick,
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    ) == nil
+    let dcBodyNil: Bool = AXWindowController.resolveComplementaryFillForDoubleClick(
+        in: [snapFloat, snapLeft65],
+        clickedWindow: snapFloat,
+        clickQuartz: bodyClick,
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    ) == nil
+    let dcTrafficNil: Bool = AXWindowController.resolveComplementaryFillForDoubleClick(
+        in: [snapFloat, snapLeft65],
+        clickedWindow: snapFloat,
+        clickQuartz: trafficClick,
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    ) == nil
+    let dcDockedNil: Bool = AXWindowController.resolveComplementaryFillForDoubleClick(
+        in: [snapR, snapLeft65],
+        clickedWindow: snapR,
+        clickQuartz: CGPoint(x: flushRight.midX, y: flushRight.minY + 18),
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    ) == nil
+    let dcOccludedBuriedRight = AXWindowController.resolveComplementaryFillForDoubleClick(
+        in: [snapFloat, snapL, snapCover, snapR],
+        clickedWindow: snapFloat,
+        clickQuartz: titleClick,
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    )
+    let singlePassHit = AXWindowController.resolveDoubleClickFillFromSnapshots(
+        in: [snapFloat, snapL, snapCover],
+        clickQuartz: titleClick,
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    )
+    let singlePassOwnStop = AXWindowController.resolveDoubleClickFillFromSnapshots(
+        in: [
+            AXWindowController.OnScreenWindowSnapshot(windowNumber: 901, pid: 999, layer: 0, frameQuartz: snapFloat.frameQuartz),
+            snapFloat,
+            snapL
+        ],
+        clickQuartz: titleClick,
+        visibleFrameQuartz: vis,
+        excludingPID: 999,
+        stopOnOwnProcess: true
+    ) == nil
+    let singlePassBlank = AXWindowController.resolveDoubleClickFillFromSnapshots(
+        in: [snapL],
+        clickQuartz: CGPoint(x: vis.maxX - 40, y: vis.minY + 40),
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    ) == nil
+    let noMiddleDotsInRoles = OptionKeyboardRole.allCases.allSatisfy { !$0.label.contains("·") }
+    let doubleClickFillPass: Bool = (
+        dcFillRight?.anchorIsLeft == true
+            && dcFillRight?.fillFrameQuartz.minX == flushPaired.left.maxX
+            && dcFillRight?.fillFrameQuartz.maxX == vis.maxX
+            && dcFillLeft?.anchorIsLeft == false
+            && dcFillLeft?.fillFrameQuartz.minX == vis.minX
+            && dcFillLeft?.fillFrameQuartz.maxX == flushRight.minX
+            && dcOccludedBuriedRight?.anchor.windowNumber == snapL.windowNumber
+            && dcOccludedBuriedRight?.anchorIsLeft == true
+            && dcOccludedBuriedRight?.fillFrameQuartz.minX == snapL.frameQuartz.maxX
+            && singlePassHit?.windowNumber == snapFloat.windowNumber
+            && singlePassHit?.target.anchor.windowNumber == snapL.windowNumber
+            && singlePassOwnStop && singlePassBlank && noMiddleDotsInRoles
+            && dcNoAnchor && dcTwoAnchors && dcBodyNil && dcTrafficNil && dcDockedNil
+    )
+
+    // Single-window focus exemption & live split partner resolution
+    let exemptOnLeft = DisplayGeometry.exemptedBundleIDsForSingleWindowFocus(
+        activeBundleID: "com.test.left",
+        pairedLeftBundleID: "com.test.left",
+        pairedRightBundleID: "com.test.right"
+    )
+    let exemptOnRight = DisplayGeometry.exemptedBundleIDsForSingleWindowFocus(
+        activeBundleID: "com.test.right",
+        pairedLeftBundleID: "com.test.left",
+        pairedRightBundleID: "com.test.right"
+    )
+    let exemptOnThird = DisplayGeometry.exemptedBundleIDsForSingleWindowFocus(
+        activeBundleID: "com.test.third",
+        pairedLeftBundleID: "com.test.left",
+        pairedRightBundleID: "com.test.right"
+    )
+    let exemptOnAutoFill = DisplayGeometry.exemptedBundleIDsForSingleWindowFocus(
+        activeBundleID: "com.test.new",
+        pairedLeftBundleID: nil,
+        pairedRightBundleID: nil,
+        extraKeepBundleIDs: ["com.test.anchor"]
+    )
+    let partnerForLeft = AXWindowController.resolvePairedPartner(
+        forPID: 201,
+        in: [snapL, snapR],
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    )
+    let partnerForRight = AXWindowController.resolvePairedPartner(
+        forPID: 202,
+        in: [snapL, snapR],
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    )
+    let partnerNoneSingle: Bool = AXWindowController.resolvePairedPartner(
+        forPID: 201,
+        in: [snapL],
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    ) == nil
+    let partnerNoneFull: Bool = AXWindowController.resolvePairedPartner(
+        forPID: 203,
+        in: [snapCover],
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    ) == nil
+    let focusGroupPass: Bool = (
+        exemptOnLeft == ["com.test.left", "com.test.right"]
+            && exemptOnRight == ["com.test.left", "com.test.right"]
+            && exemptOnThird == ["com.test.third"]
+            && exemptOnAutoFill == ["com.test.new", "com.test.anchor"]
+            && partnerForLeft?.partner.windowNumber == 102 && partnerForLeft?.isPrimaryLeft == true
+            && partnerForRight?.partner.windowNumber == 101 && partnerForRight?.isPrimaryLeft == false
+            && partnerNoneSingle && partnerNoneFull
+    )
+
+    let barRect = DisplayGeometry.topSnapBarFrameQuartz(on: scr)
+    let barTiles = DisplayGeometry.topSnapBarTileRects(in: barRect.size)
+    let card3Zones = barTiles.filter { $0.cardIndex == 2 }.map(\.zone)
+    var allTilesHit = (barTiles.count == 11 && card3Zones == [.leftHalf, .topRightQuarter, .bottomRightQuarter])
+    for item in barTiles {
+        let hitPt = CGPoint(x: barRect.minX + item.rect.midX, y: barRect.minY + item.rect.midY)
+        if DisplayGeometry.topSnapBarHitTest(quartzPoint: hitPt, barFrameQuartz: barRect) != item.zone {
+            allTilesHit = false
+        }
+    }
+    let barTriggered = DisplayGeometry.topSnapBarTriggerContains(
+        quartzPoint: CGPoint(x: vis.midX, y: vis.minY + 12),
+        on: scr
+    )
+
+    var snapSettings = StageSettings()
+    let defaultsEnabled = snapSettings.windowDragSnapEnabled
+        && snapSettings.windowDragSnapTopBarEnabled
+        && snapSettings.splitAutoFillEnabled
+    snapSettings.windowDragSnapEnabled = false
+    snapSettings.windowDragSnapTopBarEnabled = false
+    snapSettings.splitAutoFillEnabled = false
+    let snapData = try JSONEncoder().encode(snapSettings)
+    let decodedSnap = try JSONDecoder().decode(StageSettings.self, from: snapData)
+    let decodedPreserved = (!decodedSnap.windowDragSnapEnabled
+        && !decodedSnap.windowDragSnapTopBarEnabled
+        && !decodedSnap.splitAutoFillEnabled)
+
+    // 10e. Complementary slot status detection (suppress Snap Assist when opposite/complementary side is already split)
+    let leftSnapRect = DisplayGeometry.windowSnapFrameQuartz(for: .leftHalf, on: scr, outerMargin: 0, splitGap: 0)
+    let rightSnapRect = DisplayGeometry.windowSnapFrameQuartz(for: .rightHalf, on: scr, outerMargin: 0, splitGap: 0)
+    let topRightQ = DisplayGeometry.windowSnapFrameQuartz(for: .topRightQuarter, on: scr, outerMargin: 0, splitGap: 0)
+    let bottomRightQ = DisplayGeometry.windowSnapFrameQuartz(for: .bottomRightQuarter, on: scr, outerMargin: 0, splitGap: 0)
+    let topLeftQ = DisplayGeometry.windowSnapFrameQuartz(for: .topLeftQuarter, on: scr, outerMargin: 0, splitGap: 0)
+    let bottomLeftQ = DisplayGeometry.windowSnapFrameQuartz(for: .bottomLeftQuarter, on: scr, outerMargin: 0, splitGap: 0)
+
+    let snapPrimary = AXWindowController.OnScreenWindowSnapshot(windowNumber: 301, pid: 7001, layer: 0, frameQuartz: leftSnapRect)
+    let snapRightPartner = AXWindowController.OnScreenWindowSnapshot(windowNumber: 302, pid: 7002, layer: 0, frameQuartz: rightSnapRect)
+    let snapFullBg = AXWindowController.OnScreenWindowSnapshot(windowNumber: 303, pid: 7003, layer: 0, frameQuartz: vis)
+    let snapTopRightQ = AXWindowController.OnScreenWindowSnapshot(windowNumber: 304, pid: 7004, layer: 0, frameQuartz: topRightQ)
+    let snapBottomRightQ = AXWindowController.OnScreenWindowSnapshot(windowNumber: 305, pid: 7005, layer: 0, frameQuartz: bottomRightQ)
+    let snapBottomLeftQ = AXWindowController.OnScreenWindowSnapshot(windowNumber: 306, pid: 7006, layer: 0, frameQuartz: bottomLeftQ)
+
+    let statusOppositePaired = AXWindowController.resolveComplementarySlotStatus(
+        in: [snapPrimary, snapRightPartner, snapFullBg],
+        primaryWindowNumber: 301,
+        primaryZone: .leftHalf,
+        primaryFrameQuartz: leftSnapRect,
+        compZone: .rightHalf,
+        compFrameQuartz: rightSnapRect,
+        visibleFrameQuartz: vis
+    )
+    let statusOppositeStackedQuarters = AXWindowController.resolveComplementarySlotStatus(
+        in: [snapPrimary, snapTopRightQ, snapBottomRightQ],
+        primaryWindowNumber: 301,
+        primaryZone: .leftHalf,
+        primaryFrameQuartz: leftSnapRect,
+        compZone: .rightHalf,
+        compFrameQuartz: rightSnapRect,
+        visibleFrameQuartz: vis
+    )
+    let statusQuarterMateOccupied = AXWindowController.resolveComplementarySlotStatus(
+        in: [
+            AXWindowController.OnScreenWindowSnapshot(windowNumber: 307, pid: 7007, layer: 0, frameQuartz: topLeftQ),
+            snapBottomLeftQ,
+            snapRightPartner
+        ],
+        primaryWindowNumber: 307,
+        primaryZone: .topLeftQuarter,
+        primaryFrameQuartz: topLeftQ,
+        compZone: .bottomLeftQuarter,
+        compFrameQuartz: bottomLeftQ,
+        visibleFrameQuartz: vis
+    )
+    let statusFullBgOnly = AXWindowController.resolveComplementarySlotStatus(
+        in: [snapPrimary, snapFullBg],
+        primaryWindowNumber: 301,
+        primaryZone: .leftHalf,
+        primaryFrameQuartz: leftSnapRect,
+        compZone: .rightHalf,
+        compFrameQuartz: rightSnapRect,
+        visibleFrameQuartz: vis
+    )
+    let statusEmpty = AXWindowController.resolveComplementarySlotStatus(
+        in: [snapPrimary],
+        primaryWindowNumber: 301,
+        primaryZone: .leftHalf,
+        primaryFrameQuartz: leftSnapRect,
+        compZone: .rightHalf,
+        compFrameQuartz: rightSnapRect,
+        visibleFrameQuartz: vis
+    )
+    let compStatusPass = (statusOppositePaired == .pairedHorizontal(partner: snapRightPartner))
+        && (statusOppositeStackedQuarters == .alreadyOccupied)
+        && (statusQuarterMateOccupied == .alreadyOccupied)
+        && (statusFullBgOnly == .empty)
+        && (statusEmpty == .empty)
+
+    expect(
+        edgeZonesPass && framesAlignPass && zOrderPass && autoDetectPass && openSlotPass && doubleClickFillPass && focusGroupPass && compStatusPass && allTilesHit && barTriggered && defaultsEnabled && decodedPreserved,
+        "Win11 window snap uses proportional 8% edge + 33% quarter hotzones, flush 0-gap splits, Z-order divider guard, adaptive pair detection, complementary slot status guard, open-slot & double-click fill, and Snap-Group focus exemption"
+    )
+}
+
+// 11. System Dock appearance plist parsing & syncWithSystemDock persistence
+do {
+    let normalDict: [String: Any] = [
+        "tilesize": 48.0,
+        "magnification": true,
+        "largesize": 72.0,
+        "orientation": "left",
+        "autohide": false
+    ]
+    let normalData = try PropertyListSerialization.data(fromPropertyList: normalDict, format: .binary, options: 0)
+    let parsedNormal = AppDiscoveryService.parseSystemDockPreferences(from: normalData)
+
+    let extremeDict: [String: Any] = [
+        "tilesize": 107.0,
+        "magnification": true,
+        "largesize": 40.0,
+        "orientation": "right",
+        "autohide": true
+    ]
+    let extremeData = try PropertyListSerialization.data(fromPropertyList: extremeDict, format: .binary, options: 0)
+    let parsedExtreme = AppDiscoveryService.parseSystemDockPreferences(from: extremeData)
+
+    let magOffDict: [String: Any] = [
+        "tilesize": 20.0,
+        "magnification": false,
+        "orientation": "bottom",
+        "autohide": false
+    ]
+    let magOffData = try PropertyListSerialization.data(fromPropertyList: magOffDict, format: .binary, options: 0)
+    let parsedMagOff = AppDiscoveryService.parseSystemDockPreferences(from: magOffData)
+
+    var syncSettings = StageSettings()
+    let defaultOff = !syncSettings.syncWithSystemDock
+    if let p = parsedNormal {
+        syncSettings.syncWithSystemDock = true
+        syncSettings.applySystemDockAppearance(
+            iconSize: p.iconSize,
+            magnificationScale: p.magnificationScale,
+            position: p.position,
+            pinnedExpanded: p.pinnedExpanded
+        )
+    }
+    let appliedOK = (
+        syncSettings.iconSize == 48
+            && abs(syncSettings.magnificationScale - 1.50) < 0.001
+            && syncSettings.islandPosition == .left
+            && syncSettings.dynamicIslandPinned
+    )
+    let roundTrip = try JSONDecoder().decode(StageSettings.self, from: try JSONEncoder().encode(syncSettings))
+
+    expect(
+        parsedNormal != nil
+            && parsedExtreme?.iconSize == 64
+            && parsedExtreme?.magnificationScale == 1.42
+            && parsedExtreme?.position == .right
+            && parsedExtreme?.pinnedExpanded == false
+            && parsedMagOff?.iconSize == 28
+            && parsedMagOff?.magnificationScale == 1.0
+            && parsedMagOff?.position == .bottom
+            && parsedMagOff?.pinnedExpanded == true
+            && defaultOff
+            && appliedOK
+            && roundTrip.syncWithSystemDock,
+        "AppDiscoveryService parses & clamps macOS Dock preferences and StageSettings syncWithSystemDock persists cleanly"
+    )
 }
 
 print("\nResults: \(passed) passed, \(failed) failed.")

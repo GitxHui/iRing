@@ -524,7 +524,7 @@ public struct DockView: View {
             }
 
             whitespaceDragSurface(onTap: {
-                if coordinator.displayedApps.isEmpty {
+                if coordinator.displayedApps.isEmpty && coordinator.collapsedDisplayedApps.isEmpty {
                     onOpenAddApp()
                 } else {
                     coordinator.setDynamicIslandExpanded(true)
@@ -562,13 +562,12 @@ public struct DockView: View {
     }
 
     private func estimatedExpandedTraySpan() -> CGFloat {
-        let count = CGFloat(max(1, coordinator.displayedApps.count))
-        let pinnedApps = coordinator.islandDisplayedPinnedApps
-        let transient = coordinator.islandTransientRunningApps
-        let showTransientSep = coordinator.settings.islandAppSource == .pinnedAndRunning && !pinnedApps.isEmpty && !transient.isEmpty
-        let sepExtra: CGFloat = showTransientSep ? 7 : 0
+        let groups = coordinator.edgeIslandZoneGroups
+        let emptyHintSlots: CGFloat = (groups.isEmpty && !coordinator.apps.isEmpty && !isExpandedVertical) ? 2.2 : 1
+        let count = max(emptyHintSlots, CGFloat(coordinator.displayedApps.count))
+        let sepExtra = CGFloat(max(0, groups.count - 1)) * 7
         let pitch = pillWidth + iconSpacing
-        return islandContentPadding * 2 + (count + 2) * pitch - iconSpacing + sepExtra
+        return islandContentPadding * 2 + (count + 1) * pitch - iconSpacing + sepExtra
     }
 
     private func expandedDynamicIslandContent(
@@ -604,9 +603,6 @@ public struct DockView: View {
                 let vAlign: HorizontalAlignment = islandEdge == .right ? .trailing : (islandEdge == .left ? .leading : .center)
                 let vStack = VStack(alignment: vAlign, spacing: iconSpacing) {
                     groupedAppCells
-                    inlineAddButton(size: actionButtonSize)
-                        .padding(.leading, actionLeadingPad)
-                        .padding(.trailing, actionTrailingPad)
                     islandOverflowButton(size: actionButtonSize)
                         .padding(.leading, actionLeadingPad)
                         .padding(.trailing, actionTrailingPad)
@@ -655,8 +651,6 @@ public struct DockView: View {
                 let scrollSafeTopBand: CGFloat = (islandEdge == .top && needsHScroll) ? topBand : 0
                 let hStack = HStack(alignment: vCellAlign, spacing: iconSpacing) {
                     groupedAppCells
-                    inlineAddButton(size: actionButtonSize)
-                        .padding(.bottom, horizActionBotPad)
                     islandOverflowButton(size: actionButtonSize)
                         .padding(.bottom, horizActionBotPad)
                 }
@@ -724,43 +718,65 @@ public struct DockView: View {
 
     @ViewBuilder
     private var groupedAppCells: some View {
-        let pinnedApps = coordinator.islandDisplayedPinnedApps
-        let transientRunning = coordinator.islandTransientRunningApps
-        let showTransientSep = coordinator.settings.islandAppSource == .pinnedAndRunning && !pinnedApps.isEmpty && !transientRunning.isEmpty
+        let groups = coordinator.edgeIslandZoneGroups
         let slotLookup = Dictionary(
             uniqueKeysWithValues: coordinator.numberShortcutApps.enumerated().map { ($0.element.bundleIdentifier, $0.offset) }
         )
 
         Group {
-            if isExpandedVertical {
+            if groups.isEmpty && !coordinator.apps.isEmpty {
+                let message = coordinator.settings.edgeIslandZones == [.pinnedStopped]
+                    ? L10n.t("常驻均已运行", "All Pinned Running")
+                    : L10n.t("暂无显示应用", "No Apps Here")
+                if isExpandedVertical {
+                    Image(systemName: "checkmark.circle")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: pillWidth, height: pillHeight)
+                        .help(message)
+                } else {
+                    Text(message)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                        .frame(height: pillHeight)
+                }
+            } else if isExpandedVertical {
                 VStack(alignment: .center, spacing: iconSpacing) {
-                    ForEach(pinnedApps, id: \.bundleIdentifier) { item in
-                        makeIconCell(item: item, shortcutSlotIndex: slotLookup[item.bundleIdentifier], isTransient: false)
-                    }
-                    if showTransientSep {
-                        Capsule()
-                            .fill(Color.primary.opacity(0.24))
-                            .frame(width: max(20, iconSize * 0.68), height: 1.2)
-                            .padding(.vertical, 2)
-                    }
-                    ForEach(transientRunning, id: \.bundleIdentifier) { item in
-                        makeIconCell(item: item, shortcutSlotIndex: slotLookup[item.bundleIdentifier], isTransient: true)
+                    ForEach(Array(groups.enumerated()), id: \.element.zone) { groupIndex, group in
+                        if groupIndex > 0 {
+                            Capsule()
+                                .fill(Color.primary.opacity(0.24))
+                                .frame(width: max(20, iconSize * 0.68), height: 1.2)
+                                .padding(.vertical, 2)
+                        }
+                        ForEach(group.apps, id: \.bundleIdentifier) { item in
+                            makeIconCell(
+                                item: item,
+                                shortcutSlotIndex: slotLookup[item.bundleIdentifier],
+                                isTransient: group.zone == .transientRunning
+                            )
+                        }
                     }
                 }
             } else {
                 HStack(alignment: islandEdge == .bottom ? .bottom : .top, spacing: iconSpacing) {
-                    ForEach(pinnedApps, id: \.bundleIdentifier) { item in
-                        makeIconCell(item: item, shortcutSlotIndex: slotLookup[item.bundleIdentifier], isTransient: false)
-                    }
-                    if showTransientSep {
-                        Capsule()
-                            .fill(Color.primary.opacity(0.24))
-                            .frame(width: 1.2, height: max(20, iconSize * 0.68))
-                            .padding(.horizontal, 2)
-                            .frame(height: pillHeight)
-                    }
-                    ForEach(transientRunning, id: \.bundleIdentifier) { item in
-                        makeIconCell(item: item, shortcutSlotIndex: slotLookup[item.bundleIdentifier], isTransient: true)
+                    ForEach(Array(groups.enumerated()), id: \.element.zone) { groupIndex, group in
+                        if groupIndex > 0 {
+                            Capsule()
+                                .fill(Color.primary.opacity(0.24))
+                                .frame(width: 1.2, height: max(20, iconSize * 0.68))
+                                .padding(.horizontal, 2)
+                                .frame(height: pillHeight)
+                        }
+                        ForEach(group.apps, id: \.bundleIdentifier) { item in
+                            makeIconCell(
+                                item: item,
+                                shortcutSlotIndex: slotLookup[item.bundleIdentifier],
+                                isTransient: group.zone == .transientRunning
+                            )
+                        }
                     }
                 }
             }
@@ -1035,7 +1051,7 @@ struct DockAppIconCell: View {
             parts.append(L10n.t("启动中…", "Launching…"))
         } else if runtime.isRunning {
             parts.append(runtime.memoryMB > 0
-                ? L10n.t("运行中 · \(runtime.memoryMB) MB", "Running · \(runtime.memoryMB) MB")
+                ? L10n.t("运行中 \(runtime.memoryMB) MB", "Running \(runtime.memoryMB) MB")
                 : L10n.t("运行中", "Running"))
         } else {
             parts.append(L10n.t("未运行（点击启动）", "Not Running (Click to Launch)"))
@@ -1044,11 +1060,11 @@ struct DockAppIconCell: View {
             parts.append(L10n.t("未读 \(badge)", "\(badge) unread"))
         }
         if isTransient {
-            parts.append(L10n.t("临时运行 · 拖入常驻区即可固定 · 拖出可分屏 / 退出", "Temporary · Drag into pinned zone to pin · Drag out to Split / Quit"))
+            parts.append(L10n.t("临时运行 / 拖入常驻区即可固定 / 拖出可分屏或退出", "Temporary / Drag into pinned zone to pin / Drag out to Split or Quit"))
         } else {
-            parts.append(L10n.t("拖出可分屏 / 取消固定 / 退出 · ⌘+点击双屏", "Drag to Split / Unpin / Quit · ⌘+Click Split"))
+            parts.append(L10n.t("拖出可分屏、取消固定或退出 / ⌘+点击双屏", "Drag to Split, Unpin or Quit / ⌘+Click Split"))
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: " | ")
     }
 
     var body: some View {
@@ -1430,6 +1446,17 @@ private final class IslandIconDragNSView: NSView {
         } else {
             let flags = event.modifierFlags
             onTap?(flags.contains(.command), flags.contains(.option))
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil && hasStartedDrag {
+            downMouseAppKit = nil
+            hasStartedDrag = false
+            onPressChanged?(false)
+            NSCursor.arrow.set()
+            onEndDrag?(NSEvent.mouseLocation)
         }
     }
 }

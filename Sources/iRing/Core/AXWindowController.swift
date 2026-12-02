@@ -56,7 +56,7 @@ public final class AXWindowController {
 
     // MARK: - macOS Dock Unread Notification Badges (AXStatusLabel)
 
-    public struct DockBadgeSnapshot {
+    public struct DockBadgeSnapshot: Equatable, Sendable {
         public let byBundleID: [String: String]
         public let byAppPath: [String: String]
         public let byTitleLower: [String: String]
@@ -305,20 +305,32 @@ public final class AXWindowController {
     public static func primaryWindow(for pid: pid_t) -> AXUIElement? {
         let axApp = AXUIElementCreateApplication(pid)
 
-        // 1. Prefer focused or main window if it looks like a real standard window
+        // 1. Prefer focused or main window if it looks like a real standard window (and isn't fullscreen/minimized)
         for attr in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
             if let win = copyElementAttribute(axApp, attr as CFString),
-               isCandidateMainWindow(win) {
+               isCandidateMainWindow(win),
+               !isFullScreen(win),
+               !isMinimized(win) {
                 return win
             }
         }
 
-        // 2. Fallback to the largest standard window in kAXWindowsAttribute
+        // 2. Fallback to the largest standard window in kAXWindowsAttribute, preferring active visible windows
         guard let windows = copyWindows(axApp), !windows.isEmpty else {
             return nil
         }
 
         let standardCandidates = windows.filter { isCandidateMainWindow($0) }
+        if let active = standardCandidates
+            .filter({ !isFullScreen($0) && !isMinimized($0) })
+            .max(by: { windowArea($0) < windowArea($1) }) {
+            return active
+        }
+        if let nonFullScreen = standardCandidates
+            .filter({ !isFullScreen($0) })
+            .max(by: { windowArea($0) < windowArea($1) }) {
+            return nonFullScreen
+        }
         if let largest = standardCandidates.max(by: { windowArea($0) < windowArea($1) }) {
             return largest
         }
@@ -330,6 +342,27 @@ public final class AXWindowController {
             }
             return false
         } ?? windows.first
+    }
+
+    public static func focusedOrMatchingWindow(for pid: pid_t, matchingFrameQuartz expectedFrame: CGRect?) -> AXUIElement? {
+        let axApp = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(axApp, 0.04)
+        if let focused = copyElementAttribute(axApp, kAXFocusedWindowAttribute as CFString),
+           !isMinimized(focused),
+           isCandidateMainWindow(focused) {
+            if let expectedFrame, let f = frame(of: focused) {
+                let score = abs(f.origin.x - expectedFrame.origin.x)
+                    + abs(f.origin.y - expectedFrame.origin.y)
+                    + abs(f.width - expectedFrame.width)
+                    + abs(f.height - expectedFrame.height)
+                if score <= 60 {
+                    return focused
+                }
+            } else {
+                return focused
+            }
+        }
+        return window(for: pid, matchingFrameQuartz: expectedFrame)
     }
 
     public static func window(for pid: pid_t, matchingFrameQuartz expectedFrame: CGRect?) -> AXUIElement? {
@@ -601,12 +634,1024 @@ public final class AXWindowController {
         return frames
     }
 
+    /// Single WindowServer query returning the frontmost visible layer-0 window frame (Quartz) per PID.
+    public static func allOnScreenPrimaryWindowFramesQuartz() -> [pid_t: CGRect] {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+            return [:]
+        }
+        var framesByPID: [pid_t: CGRect] = [:]
+        for info in list {
+            guard let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t,
+                  framesByPID[ownerPID] == nil,
+                  let layer = info[kCGWindowLayer as String] as? Int,
+                  layer == 0
+            else { continue }
+            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha <= 0.01 {
+                continue
+            }
+            if let bounds = info[kCGWindowBounds as String] as? [String: Any],
+               let x = bounds["X"] as? Double,
+               let y = bounds["Y"] as? Double,
+               let w = bounds["Width"] as? Double,
+               let h = bounds["Height"] as? Double,
+               w >= 120 && h >= 120 {
+                framesByPID[ownerPID] = CGRect(x: x, y: y, width: w, height: h)
+            }
+        }
+        return framesByPID
+    }
+
     /// Walks front-to-back on-screen windows to find the top real application window under `point` (Quartz).
     /// Returns `nil` when the cursor is over empty desktop / Finder wallpaper.
     public static func windowOwnerAtQuartzPoint(
         _ point: CGPoint,
         excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier
     ) -> (pid: pid_t, bundleID: String?, frameQuartz: CGRect)? {
+        guard let hit = findTopWindowEntry(atQuartzPoint: point, excludingPID: excludingPID, stopOnOwnProcess: false) else {
+            return nil
+        }
+        return (pid: hit.pid, bundleID: hit.bundleID, frameQuartz: hit.frameQuartz)
+    }
+
+    /// Returns the topmost movable third-party application window under `point`, aborting with `nil`
+    /// if the cursor directly hits one of iRing's own windows.
+    public static func windowEntryAtQuartzPoint(
+        _ point: CGPoint
+    ) -> (windowNumber: CGWindowID, pid: pid_t, bundleID: String?, frameQuartz: CGRect)? {
+        findTopWindowEntry(
+            atQuartzPoint: point,
+            excludingPID: ProcessInfo.processInfo.processIdentifier,
+            stopOnOwnProcess: true
+        )
+    }
+
+    /// Fast single-window WindowServer frame lookup in Quartz coordinates.
+    public static func windowFrameQuartz(forWindowNumber windowNumber: CGWindowID) -> CGRect? {
+        guard windowNumber != 0,
+              let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, windowNumber) as? [[String: Any]],
+              let info = list.first,
+              let bounds = info[kCGWindowBounds as String] as? [String: Any],
+              let x = bounds["X"] as? Double,
+              let y = bounds["Y"] as? Double,
+              let w = bounds["Width"] as? Double,
+              let h = bounds["Height"] as? Double
+        else { return nil }
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    public struct OnScreenWindowSnapshot: Equatable, Sendable {
+        public let windowNumber: CGWindowID
+        public let pid: pid_t
+        public let layer: Int
+        public let frameQuartz: CGRect
+
+        public init(windowNumber: CGWindowID, pid: pid_t, layer: Int, frameQuartz: CGRect) {
+            self.windowNumber = windowNumber
+            self.pid = pid
+            self.layer = layer
+            self.frameQuartz = frameQuartz
+        }
+    }
+
+    public enum ComplementarySlotStatus: Equatable, Sendable {
+        case empty
+        case pairedHorizontal(partner: OnScreenWindowSnapshot)
+        case alreadyOccupied
+    }
+
+    public static func resolveUnobstructedSplitPair(
+        in frontToBackWindows: [OnScreenWindowSnapshot],
+        leftWindowNumber: CGWindowID,
+        rightWindowNumber: CGWindowID,
+        dividerXQuartz: CGFloat,
+        sampleYQuartz: CGFloat,
+        excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier
+    ) -> (left: CGRect, right: CGRect)? {
+        let leftProbe = CGPoint(x: dividerXQuartz - 14, y: sampleYQuartz)
+        let seamProbe = CGPoint(x: dividerXQuartz, y: sampleYQuartz)
+        let rightProbe = CGPoint(x: dividerXQuartz + 14, y: sampleYQuartz)
+
+        var foundLeft: CGRect? = nil
+        var foundRight: CGRect? = nil
+
+        for w in frontToBackWindows {
+            if w.pid == excludingPID { continue }
+            if w.windowNumber == leftWindowNumber {
+                guard w.layer == 0 else { continue }
+                if foundRight == nil && w.frameQuartz.contains(rightProbe) {
+                    return nil
+                }
+                foundLeft = w.frameQuartz
+            } else if w.windowNumber == rightWindowNumber {
+                guard w.layer == 0 else { continue }
+                if foundLeft == nil && w.frameQuartz.contains(leftProbe) {
+                    return nil
+                }
+                foundRight = w.frameQuartz
+            } else if w.layer >= 0 && w.layer <= 10 {
+                if foundLeft == nil && (w.frameQuartz.contains(leftProbe) || w.frameQuartz.contains(seamProbe)) {
+                    return nil
+                }
+                if foundRight == nil && (w.frameQuartz.contains(rightProbe) || w.frameQuartz.contains(seamProbe)) {
+                    return nil
+                }
+            }
+
+            if let l = foundLeft, let r = foundRight {
+                guard abs(r.minX - l.maxX) <= 24,
+                      l.minX < r.minX,
+                      l.maxX < r.maxX,
+                      sampleYQuartz >= l.minY, sampleYQuartz <= l.maxY,
+                      sampleYQuartz >= r.minY, sampleYQuartz <= r.maxY
+                else {
+                    return nil
+                }
+                return (left: l, right: r)
+            }
+        }
+        return nil
+    }
+
+    public struct DetectedSplitPair {
+        public let left: OnScreenWindowSnapshot
+        public let right: OnScreenWindowSnapshot
+        public let dividerXQuartz: CGFloat
+        public let splitRatio: CGFloat
+        public let stageMinYQuartz: CGFloat
+        public let stageMaxYQuartz: CGFloat
+    }
+
+    public struct ComplementaryFillTarget: Equatable, Sendable {
+        public let anchor: OnScreenWindowSnapshot
+        public let anchorIsLeft: Bool
+        public let fillFrameQuartz: CGRect
+        public let dividerXQuartz: CGFloat
+        public let splitRatio: CGFloat
+    }
+
+    public struct DoubleClickFillResolution: Equatable, Sendable {
+        public let windowNumber: CGWindowID
+        public let pid: pid_t
+        public let preSnapFrame: CGRect
+        public let target: ComplementaryFillTarget
+
+        public init(
+            windowNumber: CGWindowID,
+            pid: pid_t,
+            preSnapFrame: CGRect,
+            target: ComplementaryFillTarget
+        ) {
+            self.windowNumber = windowNumber
+            self.pid = pid
+            self.preSnapFrame = preSnapFrame
+            self.target = target
+        }
+    }
+
+    private static func onScreenWindowSnapshots() -> [OnScreenWindowSnapshot] {
+        guard let list = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return []
+        }
+
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let excludedBundles: Set<String> = [
+            "com.apple.dock",
+            "com.apple.controlcenter",
+            "com.apple.systemuiserver",
+            "com.apple.notificationcenterui",
+            "com.apple.WindowManager",
+            "com.iring.mac"
+        ]
+
+        var snapshots: [OnScreenWindowSnapshot] = []
+        snapshots.reserveCapacity(list.count)
+        for info in list {
+            guard let layer = info[kCGWindowLayer as String] as? Int,
+                  layer >= 0 && layer <= 10,
+                  let pidVal = info[kCGWindowOwnerPID as String] as? Int32,
+                  let windowNum = info[kCGWindowNumber as String] as? CGWindowID
+            else { continue }
+            if pidVal == ownPID { continue }
+            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha <= 0.01 { continue }
+            guard let bounds = info[kCGWindowBounds as String] as? [String: Any],
+                  let x = bounds["X"] as? Double,
+                  let y = bounds["Y"] as? Double,
+                  let w = bounds["Width"] as? Double,
+                  let h = bounds["Height"] as? Double,
+                  w >= 120 && h >= 120
+            else { continue }
+            if let bundle = NSRunningApplication(processIdentifier: pidVal)?.bundleIdentifier,
+               excludedBundles.contains(bundle) {
+                continue
+            }
+            snapshots.append(
+                OnScreenWindowSnapshot(
+                    windowNumber: windowNum,
+                    pid: pidVal,
+                    layer: layer,
+                    frameQuartz: CGRect(x: x, y: y, width: w, height: h)
+                )
+            )
+        }
+        return snapshots
+    }
+
+    public static func visibleSplitPairFramesIfUnobstructed(
+        leftWindowNumber: CGWindowID,
+        rightWindowNumber: CGWindowID,
+        dividerXQuartz: CGFloat,
+        sampleYQuartz: CGFloat
+    ) -> (left: CGRect, right: CGRect)? {
+        guard leftWindowNumber != 0, rightWindowNumber != 0 else { return nil }
+        let snapshots = onScreenWindowSnapshots()
+        guard !snapshots.isEmpty else { return nil }
+
+        return resolveUnobstructedSplitPair(
+            in: snapshots,
+            leftWindowNumber: leftWindowNumber,
+            rightWindowNumber: rightWindowNumber,
+            dividerXQuartz: dividerXQuartz,
+            sampleYQuartz: sampleYQuartz
+        )
+    }
+
+    public static func resolveAdjacentSplitPairAtCursor(
+        in frontToBackWindows: [OnScreenWindowSnapshot],
+        cursorQuartz: CGPoint,
+        visibleFrameQuartz vis: CGRect,
+        excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier
+    ) -> DetectedSplitPair? {
+        guard vis.width > 1, vis.height > 1 else { return nil }
+        let leftProbe = CGPoint(x: cursorQuartz.x - 24, y: cursorQuartz.y)
+        let rightProbe = CGPoint(x: cursorQuartz.x + 24, y: cursorQuartz.y)
+
+        var topLeft: OnScreenWindowSnapshot? = nil
+        var topRight: OnScreenWindowSnapshot? = nil
+
+        for w in frontToBackWindows {
+            if w.pid == excludingPID { continue }
+            if topLeft == nil && w.frameQuartz.contains(leftProbe) {
+                topLeft = w
+            }
+            if topRight == nil && w.frameQuartz.contains(rightProbe) {
+                topRight = w
+            }
+            if topLeft != nil && topRight != nil { break }
+        }
+
+        guard let lSnap = topLeft,
+              let rSnap = topRight,
+              lSnap.layer == 0,
+              rSnap.layer == 0,
+              lSnap.windowNumber != rSnap.windowNumber
+        else { return nil }
+
+        let l = lSnap.frameQuartz
+        let r = rSnap.frameQuartz
+        guard l.minX < r.minX,
+              l.maxX < r.maxX,
+              abs(r.minX - l.maxX) <= 24
+        else { return nil }
+
+        let seamX = (l.maxX + r.minX) * 0.5
+        guard abs(cursorQuartz.x - seamX) <= 18,
+              cursorQuartz.y >= l.minY + 16, cursorQuartz.y <= l.maxY - 16,
+              cursorQuartz.y >= r.minY + 16, cursorQuartz.y <= r.maxY - 16,
+              l.height >= vis.height * 0.78,
+              r.height >= vis.height * 0.78,
+              abs(l.minY - r.minY) <= 28,
+              abs(l.maxY - r.maxY) <= 28,
+              abs(l.minX - vis.minX) <= 28,
+              abs(r.maxX - vis.maxX) <= 28
+        else { return nil }
+
+        let ratio = l.width / max(1, vis.width)
+        guard ratio >= 0.20 && ratio <= 0.80 else { return nil }
+
+        guard resolveUnobstructedSplitPair(
+            in: frontToBackWindows,
+            leftWindowNumber: lSnap.windowNumber,
+            rightWindowNumber: rSnap.windowNumber,
+            dividerXQuartz: seamX,
+            sampleYQuartz: cursorQuartz.y,
+            excludingPID: excludingPID
+        ) != nil else { return nil }
+
+        return DetectedSplitPair(
+            left: lSnap,
+            right: rSnap,
+            dividerXQuartz: seamX,
+            splitRatio: min(0.75, max(0.25, ratio)),
+            stageMinYQuartz: min(l.minY, r.minY),
+            stageMaxYQuartz: max(l.maxY, r.maxY)
+        )
+    }
+
+    public static func detectOnScreenAdjacentSplitPair(
+        atQuartzPoint cursorQuartz: CGPoint,
+        on screen: DisplayGeometry.ScreenInfo
+    ) -> DetectedSplitPair? {
+        let snapshots = onScreenWindowSnapshots()
+        guard !snapshots.isEmpty else { return nil }
+        return resolveAdjacentSplitPairAtCursor(
+            in: snapshots,
+            cursorQuartz: cursorQuartz,
+            visibleFrameQuartz: screen.visibleFrameQuartz
+        )
+    }
+
+    public static func resolvePairedPartner(
+        forPID pid: pid_t,
+        in frontToBackWindows: [OnScreenWindowSnapshot],
+        visibleFrameQuartz vis: CGRect,
+        excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier
+    ) -> (primary: OnScreenWindowSnapshot, partner: OnScreenWindowSnapshot, isPrimaryLeft: Bool)? {
+        guard pid != 0, vis.width > 1, vis.height > 1 else { return nil }
+
+        var primarySnap: OnScreenWindowSnapshot? = nil
+        var primaryIsLeft = false
+
+        for w in frontToBackWindows {
+            if w.pid == excludingPID { continue }
+            guard w.layer == 0, w.pid == pid else { continue }
+            let f = w.frameQuartz
+            guard f.midX >= vis.minX, f.midX <= vis.maxX,
+                  f.midY >= vis.minY, f.midY <= vis.maxY,
+                  f.height >= vis.height * 0.78,
+                  abs(f.minY - vis.minY) <= 28,
+                  f.width >= vis.width * 0.24,
+                  f.width <= vis.width * 0.76
+            else { continue }
+
+            let isLeft = abs(f.minX - vis.minX) <= 28
+            let isRight = abs(f.maxX - vis.maxX) <= 28
+            if isLeft || isRight {
+                primarySnap = w
+                primaryIsLeft = isLeft
+                break
+            }
+        }
+
+        guard let primary = primarySnap else { return nil }
+        let pFrame = primary.frameQuartz
+
+        for w in frontToBackWindows {
+            if w.pid == excludingPID || w.pid == pid || w.windowNumber == primary.windowNumber { continue }
+            guard w.layer == 0 else { continue }
+            let f = w.frameQuartz
+            guard f.height >= vis.height * 0.78,
+                  abs(f.minY - pFrame.minY) <= 28,
+                  abs(f.maxY - pFrame.maxY) <= 28
+            else { continue }
+
+            if primaryIsLeft {
+                guard abs(f.minX - pFrame.maxX) <= 28,
+                      abs(f.maxX - vis.maxX) <= 28
+                else { continue }
+                return (primary: primary, partner: w, isPrimaryLeft: true)
+            } else {
+                guard abs(pFrame.minX - f.maxX) <= 28,
+                      abs(f.minX - vis.minX) <= 28
+                else { continue }
+                return (primary: primary, partner: w, isPrimaryLeft: false)
+            }
+        }
+        return nil
+    }
+
+    public static func detectLivePairedPartner(
+        forPID pid: pid_t,
+        on screen: DisplayGeometry.ScreenInfo
+    ) -> (primary: OnScreenWindowSnapshot, partner: OnScreenWindowSnapshot, isPrimaryLeft: Bool)? {
+        let snapshots = onScreenWindowSnapshots()
+        guard !snapshots.isEmpty else { return nil }
+        return resolvePairedPartner(
+            forPID: pid,
+            in: snapshots,
+            visibleFrameQuartz: screen.visibleFrameQuartz
+        )
+    }
+
+    public static func resolveOpenComplementarySlot(
+        in frontToBackWindows: [OnScreenWindowSnapshot],
+        visibleFrameQuartz vis: CGRect,
+        excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier,
+        ignoreWindowNumber: CGWindowID = 0,
+        targetAppPID: pid_t? = nil,
+        coveringWindowFrame: CGRect? = nil
+    ) -> ComplementaryFillTarget? {
+        guard vis.width > 1, vis.height > 1 else { return nil }
+
+        var firstLeft: OnScreenWindowSnapshot? = nil
+        var firstRight: OnScreenWindowSnapshot? = nil
+        var windowsAboveLeft: [CGRect] = []
+        var windowsAboveRight: [CGRect] = []
+        var firstTopLeft: OnScreenWindowSnapshot? = nil
+        var firstBottomLeft: OnScreenWindowSnapshot? = nil
+        var firstTopRight: OnScreenWindowSnapshot? = nil
+        var firstBottomRight: OnScreenWindowSnapshot? = nil
+        var windowsAbove: [CGRect] = []
+
+        for w in frontToBackWindows {
+            if w.pid == excludingPID || w.windowNumber == ignoreWindowNumber { continue }
+            guard w.layer == 0 else { continue }
+            let f = w.frameQuartz
+            guard f.midX >= vis.minX, f.midX <= vis.maxX,
+                  f.midY >= vis.minY, f.midY <= vis.maxY
+            else { continue }
+
+            // A full-width window occludes everything behind it: if no split anchor appeared above it,
+            // we are not in a split workspace; if an anchor already appeared above it, stop scanning
+            // so buried windows underneath it are never mistaken for an exposed opposite partner.
+            if f.width >= vis.width * 0.82 && f.height >= vis.height * 0.75 {
+                if firstLeft == nil && firstRight == nil {
+                    return nil
+                }
+                break
+            }
+
+            let isSplitW = f.width >= vis.width * 0.24 && f.width <= vis.width * 0.76
+            let isFullH = f.height >= vis.height * 0.78 && abs(f.minY - vis.minY) <= 28
+            let isHalfH = f.height >= vis.height * 0.35 && f.height <= vis.height * 0.62
+
+            if isSplitW {
+                let flushLeft = abs(f.minX - vis.minX) <= 28
+                let flushRight = abs(f.maxX - vis.maxX) <= 28
+
+                if isFullH {
+                    if flushLeft && firstLeft == nil && firstTopLeft == nil && firstBottomLeft == nil {
+                        if let r = firstRight {
+                            // Only treat `w` as an already-paired left partner if it does not overlap `r`
+                            // (ignoring an old buried 1/2 window underneath a newer 2/3 right window).
+                            if f.maxX <= r.frameQuartz.minX + 28 {
+                                firstLeft = w
+                                windowsAboveLeft = windowsAbove
+                            }
+                        } else {
+                            firstLeft = w
+                            windowsAboveLeft = windowsAbove
+                        }
+                    } else if flushRight && firstRight == nil && firstTopRight == nil && firstBottomRight == nil {
+                        if let l = firstLeft {
+                            if f.minX >= l.frameQuartz.maxX - 28 {
+                                firstRight = w
+                                windowsAboveRight = windowsAbove
+                            }
+                        } else {
+                            firstRight = w
+                            windowsAboveRight = windowsAbove
+                        }
+                    }
+                } else if isHalfH {
+                    let flushTop = abs(f.minY - vis.minY) <= 28
+                    let flushBottom = abs(f.maxY - vis.maxY) <= 28
+                    if flushRight {
+                        if flushTop && firstTopRight == nil { firstTopRight = w }
+                        else if flushBottom && firstBottomRight == nil { firstBottomRight = w }
+                    } else if flushLeft {
+                        if flushTop && firstTopLeft == nil { firstTopLeft = w }
+                        else if flushBottom && firstBottomLeft == nil { firstBottomLeft = w }
+                    }
+                }
+            }
+
+            windowsAbove.append(f)
+
+            if firstLeft != nil && firstRight != nil {
+                break
+            }
+            if firstLeft != nil && firstTopRight != nil && firstBottomRight != nil {
+                break
+            }
+            if firstRight != nil && firstTopLeft != nil && firstBottomLeft != nil {
+                break
+            }
+        }
+
+        if let l = firstLeft, let r = firstRight,
+           abs(r.frameQuartz.minX - l.frameQuartz.maxX) <= 28 {
+            return nil
+        }
+
+        let anchor: OnScreenWindowSnapshot
+        let anchorIsLeft: Bool
+        let anchorAboveWindows: [CGRect]
+        if let l = firstLeft, firstRight == nil {
+            anchor = l
+            anchorIsLeft = true
+            anchorAboveWindows = windowsAboveLeft
+        } else if let r = firstRight, firstLeft == nil {
+            anchor = r
+            anchorIsLeft = false
+            anchorAboveWindows = windowsAboveRight
+        } else {
+            return nil
+        }
+
+        if let targetAppPID, anchor.pid == targetAppPID {
+            return nil
+        }
+
+        let anchorArea = max(1, anchor.frameQuartz.width * anchor.frameQuartz.height)
+        for aboveFrame in anchorAboveWindows {
+            let inter = aboveFrame.intersection(anchor.frameQuartz)
+            if !inter.isNull && (inter.width * inter.height) / anchorArea >= 0.80 {
+                return nil
+            }
+        }
+
+        if let cover = coveringWindowFrame {
+            let inter = cover.intersection(anchor.frameQuartz)
+            if !inter.isNull && (inter.width * inter.height) / anchorArea >= 0.85 {
+                return nil
+            }
+        }
+
+        let fill: CGRect
+        let dividerX: CGFloat
+        let ratio: CGFloat
+        if anchorIsLeft {
+            let gapRight = vis.maxX - anchor.frameQuartz.maxX
+            let topQuarter = firstTopRight.flatMap {
+                $0.frameQuartz.minX >= anchor.frameQuartz.maxX - 28 ? $0 : nil
+            }
+            let bottomQuarter = firstBottomRight.flatMap {
+                $0.frameQuartz.minX >= anchor.frameQuartz.maxX - 28 ? $0 : nil
+            }
+            if topQuarter != nil && bottomQuarter != nil {
+                return nil
+            } else if let topQ = topQuarter {
+                fill = CGRect(
+                    x: anchor.frameQuartz.maxX,
+                    y: topQ.frameQuartz.maxY,
+                    width: gapRight,
+                    height: vis.maxY - topQ.frameQuartz.maxY
+                ).integral
+                guard fill.height >= vis.height * 0.24 else { return nil }
+            } else if let botQ = bottomQuarter {
+                fill = CGRect(
+                    x: anchor.frameQuartz.maxX,
+                    y: vis.minY,
+                    width: gapRight,
+                    height: botQ.frameQuartz.minY - vis.minY
+                ).integral
+                guard fill.height >= vis.height * 0.24 else { return nil }
+            } else {
+                fill = CGRect(
+                    x: anchor.frameQuartz.maxX,
+                    y: vis.minY,
+                    width: gapRight,
+                    height: vis.height
+                ).integral
+            }
+            dividerX = anchor.frameQuartz.maxX
+            ratio = min(0.75, max(0.25, anchor.frameQuartz.width / max(1, vis.width)))
+        } else {
+            let gapLeft = anchor.frameQuartz.minX - vis.minX
+            let topQuarter = firstTopLeft.flatMap {
+                $0.frameQuartz.maxX <= anchor.frameQuartz.minX + 28 ? $0 : nil
+            }
+            let bottomQuarter = firstBottomLeft.flatMap {
+                $0.frameQuartz.maxX <= anchor.frameQuartz.minX + 28 ? $0 : nil
+            }
+            if topQuarter != nil && bottomQuarter != nil {
+                return nil
+            } else if let topQ = topQuarter {
+                fill = CGRect(
+                    x: vis.minX,
+                    y: topQ.frameQuartz.maxY,
+                    width: gapLeft,
+                    height: vis.maxY - topQ.frameQuartz.maxY
+                ).integral
+                guard fill.height >= vis.height * 0.24 else { return nil }
+            } else if let botQ = bottomQuarter {
+                fill = CGRect(
+                    x: vis.minX,
+                    y: vis.minY,
+                    width: gapLeft,
+                    height: botQ.frameQuartz.minY - vis.minY
+                ).integral
+                guard fill.height >= vis.height * 0.24 else { return nil }
+            } else {
+                fill = CGRect(
+                    x: vis.minX,
+                    y: vis.minY,
+                    width: gapLeft,
+                    height: vis.height
+                ).integral
+            }
+            dividerX = anchor.frameQuartz.minX
+            ratio = min(0.75, max(0.25, gapLeft / max(1, vis.width)))
+        }
+
+        guard fill.width >= vis.width * 0.24 else { return nil }
+
+        return ComplementaryFillTarget(
+            anchor: anchor,
+            anchorIsLeft: anchorIsLeft,
+            fillFrameQuartz: fill,
+            dividerXQuartz: dividerX,
+            splitRatio: ratio
+        )
+    }
+
+    public static func detectOpenComplementarySlot(
+        on screen: DisplayGeometry.ScreenInfo,
+        targetAppPID: pid_t? = nil
+    ) -> ComplementaryFillTarget? {
+        let snapshots = onScreenWindowSnapshots()
+        guard !snapshots.isEmpty else { return nil }
+        return resolveOpenComplementarySlot(
+            in: snapshots,
+            visibleFrameQuartz: screen.visibleFrameQuartz,
+            targetAppPID: targetAppPID
+        )
+    }
+
+    public static func resolveComplementaryFillForDoubleClick(
+        in frontToBackWindows: [OnScreenWindowSnapshot],
+        clickedWindow: OnScreenWindowSnapshot,
+        clickQuartz: CGPoint,
+        visibleFrameQuartz vis: CGRect,
+        excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier
+    ) -> ComplementaryFillTarget? {
+        guard vis.width > 1, vis.height > 1 else { return nil }
+        let c = clickedWindow.frameQuartz
+        // Titlebar band check (avoiding top-left traffic light buttons)
+        guard clickQuartz.y >= c.minY, clickQuartz.y <= c.minY + 60,
+              clickQuartz.x >= c.minX + 70, clickQuartz.x <= c.maxX - 12
+        else { return nil }
+
+        // Preserve macOS native double-click zoom if the clicked window is already maximized or docked
+        if c.width >= vis.width * 0.85 && c.height >= vis.height * 0.78 {
+            return nil
+        }
+        let clickedFullH = c.height >= vis.height * 0.78 && abs(c.minY - vis.minY) <= 28
+        let clickedSplitW = c.width >= vis.width * 0.24 && c.width <= vis.width * 0.76
+        if clickedFullH && clickedSplitW && (abs(c.minX - vis.minX) <= 28 || abs(c.maxX - vis.maxX) <= 28) {
+            return nil
+        }
+
+        return resolveOpenComplementarySlot(
+            in: frontToBackWindows,
+            visibleFrameQuartz: vis,
+            excludingPID: excludingPID,
+            ignoreWindowNumber: clickedWindow.windowNumber,
+            targetAppPID: nil,
+            coveringWindowFrame: c
+        )
+    }
+
+    private static func isInteractiveToolbarControlAtQuartzPoint(_ point: CGPoint, pid: pid_t) -> Bool {
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, 0.025)
+        var hitElement: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &hitElement) == .success,
+              var current = hitElement
+        else { return false }
+
+        let interactiveRoles: Set<String> = [
+            "AXButton", "AXTextField", "AXComboBox", "AXSearchField",
+            "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXTabButton", "AXMenuButton"
+        ]
+        AXUIElementSetMessagingTimeout(current, 0.025)
+        for _ in 0..<3 {
+            var roleRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(current, kAXRoleAttribute as CFString, &roleRef) == .success,
+               let role = roleRef as? String,
+               interactiveRoles.contains(role) {
+                return true
+            }
+            var parentRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &parentRef) == .success,
+                  let parent = parentRef,
+                  CFGetTypeID(parent) == AXUIElementGetTypeID()
+            else { break }
+            current = (parent as! AXUIElement)
+            AXUIElementSetMessagingTimeout(current, 0.025)
+        }
+        return false
+    }
+
+    public static func resolveDoubleClickFillFromSnapshots(
+        in frontToBackWindows: [OnScreenWindowSnapshot],
+        clickQuartz: CGPoint,
+        visibleFrameQuartz vis: CGRect,
+        excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier,
+        stopOnOwnProcess: Bool = true,
+        isRegularMovableWindow: (OnScreenWindowSnapshot) -> Bool = { _ in true }
+    ) -> DoubleClickFillResolution? {
+        guard vis.width > 1, vis.height > 1 else { return nil }
+        var clicked: OnScreenWindowSnapshot? = nil
+        for w in frontToBackWindows {
+            if w.pid == excludingPID {
+                if stopOnOwnProcess && w.frameQuartz.contains(clickQuartz) {
+                    return nil
+                }
+                continue
+            }
+            guard w.layer == 0,
+                  w.frameQuartz.width >= 120,
+                  w.frameQuartz.height >= 120,
+                  w.frameQuartz.contains(clickQuartz),
+                  isRegularMovableWindow(w)
+            else { continue }
+            clicked = w
+            break
+        }
+        guard let clicked,
+              let target = resolveComplementaryFillForDoubleClick(
+                  in: frontToBackWindows,
+                  clickedWindow: clicked,
+                  clickQuartz: clickQuartz,
+                  visibleFrameQuartz: vis,
+                  excludingPID: excludingPID
+              )
+        else { return nil }
+
+        return DoubleClickFillResolution(
+            windowNumber: clicked.windowNumber,
+            pid: clicked.pid,
+            preSnapFrame: clicked.frameQuartz,
+            target: target
+        )
+    }
+
+    public static func detectDoubleClickComplementaryFillAtPoint(
+        clickQuartz: CGPoint,
+        on screen: DisplayGeometry.ScreenInfo,
+        screens: [DisplayGeometry.ScreenInfo]
+    ) -> DoubleClickFillResolution? {
+        guard let list = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return nil
+        }
+
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let excludedBundles: Set<String> = [
+            "com.apple.dock",
+            "com.apple.controlcenter",
+            "com.apple.systemuiserver",
+            "com.apple.notificationcenterui",
+            "com.apple.WindowManager",
+            "com.iring.mac"
+        ]
+
+        var snapshots: [OnScreenWindowSnapshot] = []
+        snapshots.reserveCapacity(list.count)
+        var bundleByPID: [pid_t: String?] = [:]
+        var regularByPID: [pid_t: Bool] = [:]
+
+        for info in list {
+            guard let layer = info[kCGWindowLayer as String] as? Int,
+                  let pidVal = info[kCGWindowOwnerPID as String] as? Int32,
+                  let windowNum = info[kCGWindowNumber as String] as? CGWindowID
+            else { continue }
+            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha <= 0.01 { continue }
+            guard let bounds = info[kCGWindowBounds as String] as? [String: Any],
+                  let x = bounds["X"] as? Double,
+                  let y = bounds["Y"] as? Double,
+                  let w = bounds["Width"] as? Double,
+                  let h = bounds["Height"] as? Double
+            else { continue }
+            let rect = CGRect(x: x, y: y, width: w, height: h)
+
+            if pidVal == ownPID {
+                if snapshots.isEmpty && rect.contains(clickQuartz) {
+                    return nil
+                }
+                continue
+            }
+
+            guard layer >= 0 && layer <= 10, w >= 120 && h >= 120 else { continue }
+            let cachedBundle: String?
+            if let existing = bundleByPID[pidVal] {
+                cachedBundle = existing
+            } else {
+                let app = NSRunningApplication(processIdentifier: pidVal)
+                let bid = app?.bundleIdentifier
+                bundleByPID[pidVal] = bid
+                regularByPID[pidVal] = (app?.activationPolicy == .regular)
+                cachedBundle = bid
+            }
+            if let cachedBundle, excludedBundles.contains(cachedBundle) {
+                continue
+            }
+            snapshots.append(
+                OnScreenWindowSnapshot(
+                    windowNumber: windowNum,
+                    pid: pidVal,
+                    layer: layer,
+                    frameQuartz: rect
+                )
+            )
+        }
+
+        guard !snapshots.isEmpty else { return nil }
+        guard let res = resolveDoubleClickFillFromSnapshots(
+            in: snapshots,
+            clickQuartz: clickQuartz,
+            visibleFrameQuartz: screen.visibleFrameQuartz,
+            excludingPID: ownPID,
+            stopOnOwnProcess: false,
+            isRegularMovableWindow: { w in
+                guard regularByPID[w.pid] == true else { return false }
+                if let bid = bundleByPID[w.pid] ?? nil, bid == "com.apple.finder" {
+                    let matchingScreen = DisplayGeometry.screen(containingQuartzPoint: clickQuartz, screens: screens)
+                    if let scr = matchingScreen,
+                       w.frameQuartz.width >= scr.frameQuartz.width - 2 && w.frameQuartz.height >= scr.frameQuartz.height - 2 {
+                        return false
+                    }
+                }
+                return true
+            }
+        ) else {
+            return nil
+        }
+
+        if isInteractiveToolbarControlAtQuartzPoint(clickQuartz, pid: res.pid) {
+            return nil
+        }
+        return res
+    }
+
+    public static func detectComplementaryFillForDoubleClick(
+        clickedWindowNumber: CGWindowID,
+        clickedPID: pid_t,
+        clickedFrameQuartz: CGRect,
+        clickQuartz: CGPoint,
+        on screen: DisplayGeometry.ScreenInfo
+    ) -> ComplementaryFillTarget? {
+        let snapshots = onScreenWindowSnapshots()
+        guard !snapshots.isEmpty else { return nil }
+        let clicked = OnScreenWindowSnapshot(
+            windowNumber: clickedWindowNumber,
+            pid: clickedPID,
+            layer: 0,
+            frameQuartz: clickedFrameQuartz
+        )
+        guard let target = resolveComplementaryFillForDoubleClick(
+            in: snapshots,
+            clickedWindow: clicked,
+            clickQuartz: clickQuartz,
+            visibleFrameQuartz: screen.visibleFrameQuartz
+        ) else {
+            return nil
+        }
+        if isInteractiveToolbarControlAtQuartzPoint(clickQuartz, pid: clickedPID) {
+            return nil
+        }
+        return target
+    }
+
+    public static func resolveComplementarySlotStatus(
+        in frontToBackWindows: [OnScreenWindowSnapshot],
+        primaryWindowNumber: CGWindowID,
+        primaryZone: DisplayGeometry.WindowSnapZone,
+        primaryFrameQuartz: CGRect,
+        compZone: DisplayGeometry.WindowSnapZone,
+        compFrameQuartz: CGRect,
+        visibleFrameQuartz vis: CGRect,
+        excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier
+    ) -> ComplementarySlotStatus {
+        guard vis.width > 1, vis.height > 1 else { return .empty }
+        let isHorizontal = (primaryZone.isLeftSide && compZone.isRightSide)
+            || (primaryZone.isRightSide && compZone.isLeftSide)
+        let compArea = max(1, compFrameQuartz.width * compFrameQuartz.height)
+
+        var oppositeQuarters: [OnScreenWindowSnapshot] = []
+        var compOccludedByFloating = false
+
+        for w in frontToBackWindows {
+            if w.pid == excludingPID || w.windowNumber == primaryWindowNumber { continue }
+            guard w.layer == 0 else { continue }
+            let f = w.frameQuartz
+            guard f.midX >= vis.minX, f.midX <= vis.maxX,
+                  f.midY >= vis.minY, f.midY <= vis.maxY
+            else { continue }
+
+            // Unsnapped full-width window above any split candidate means the complementary side is not an exposed split partner.
+            if f.width >= vis.width * 0.82 && f.height >= vis.height * 0.75 {
+                return .empty
+            }
+
+            if compOccludedByFloating {
+                continue
+            }
+
+            if isHorizontal {
+                let onCompOuterEdge = compZone.isRightSide
+                    ? abs(f.maxX - vis.maxX) <= 32
+                    : abs(f.minX - vis.minX) <= 32
+                let isSplitWidth = f.width >= vis.width * 0.22 && f.width <= vis.width * 0.78
+                let isFullSplitHeight = f.height >= vis.height * 0.75 && abs(f.minY - vis.minY) <= 32
+
+                if onCompOuterEdge && isSplitWidth && isFullSplitHeight {
+                    return .pairedHorizontal(partner: w)
+                }
+
+                // Check stacked quarters (e.g. 1+2 layout: opposite side has top + bottom quarters)
+                let isQuarterHeight = f.height >= vis.height * 0.34 && f.height <= vis.height * 0.62
+                if onCompOuterEdge && isSplitWidth && isQuarterHeight {
+                    oppositeQuarters.append(w)
+                    let hasTop = oppositeQuarters.contains { abs($0.frameQuartz.minY - vis.minY) <= 32 }
+                    let hasBottom = oppositeQuarters.contains { abs($0.frameQuartz.maxY - vis.maxY) <= 32 }
+                    if hasTop && hasBottom {
+                        let minY = oppositeQuarters.map(\.frameQuartz.minY).min() ?? vis.minY
+                        let maxY = oppositeQuarters.map(\.frameQuartz.maxY).max() ?? vis.maxY
+                        if (maxY - minY) >= vis.height * 0.75 {
+                            return .alreadyOccupied
+                        }
+                    }
+                    continue
+                }
+            } else {
+                // Quarter snap (compZone is the vertical quarter mate on the same side)
+                let inter = f.intersection(compFrameQuartz)
+                if !inter.isNull {
+                    let interArea = inter.width * inter.height
+                    let wArea = max(1, f.width * f.height)
+                    if f.width <= vis.width * 0.78 && f.height <= vis.height * 0.72
+                        && (interArea / compArea) >= 0.65
+                        && (interArea / wArea) >= 0.65 {
+                        return .alreadyOccupied
+                    }
+                    if f.width <= vis.width * 0.78 && f.height >= vis.height * 0.75
+                        && (interArea / compArea) >= 0.65 {
+                        return .alreadyOccupied
+                    }
+                }
+            }
+
+            let interComp = f.intersection(compFrameQuartz)
+            if !interComp.isNull && (interComp.width * interComp.height) / compArea >= 0.65 {
+                compOccludedByFloating = true
+            }
+        }
+        return .empty
+    }
+
+    public static func detectComplementarySlotStatus(
+        primaryWindowNumber: CGWindowID,
+        primaryZone: DisplayGeometry.WindowSnapZone,
+        primaryFrameQuartz: CGRect,
+        compZone: DisplayGeometry.WindowSnapZone,
+        compFrameQuartz: CGRect,
+        on screen: DisplayGeometry.ScreenInfo
+    ) -> ComplementarySlotStatus {
+        let snapshots = onScreenWindowSnapshots()
+        guard !snapshots.isEmpty else { return .empty }
+        return resolveComplementarySlotStatus(
+            in: snapshots,
+            primaryWindowNumber: primaryWindowNumber,
+            primaryZone: primaryZone,
+            primaryFrameQuartz: primaryFrameQuartz,
+            compZone: compZone,
+            compFrameQuartz: compFrameQuartz,
+            visibleFrameQuartz: screen.visibleFrameQuartz
+        )
+    }
+
+    /// Returns window IDs cleanly docked on the opposite side of `screen` relative to `zone` so quarter Snap Assist avoids stealing them.
+    public static func oppositeDockedWindowNumbers(
+        for zone: DisplayGeometry.WindowSnapZone,
+        on screen: DisplayGeometry.ScreenInfo,
+        excludingWindowNumber: CGWindowID
+    ) -> Set<CGWindowID> {
+        guard !zone.isLeftSide && !zone.isRightSide else { return [] }
+        let vis = screen.visibleFrameQuartz
+        let snapshots = onScreenWindowSnapshots()
+        let zoneIsLeft = (zone == .topLeftQuarter || zone == .bottomLeftQuarter)
+        var docked: Set<CGWindowID> = []
+        for w in snapshots {
+            if w.windowNumber == excludingWindowNumber || w.layer != 0 { continue }
+            let f = w.frameQuartz
+            guard f.midX >= vis.minX, f.midX <= vis.maxX,
+                  f.midY >= vis.minY, f.midY <= vis.maxY,
+                  f.width >= vis.width * 0.22, f.width <= vis.width * 0.78,
+                  f.height >= vis.height * 0.34
+            else { continue }
+            let onOppositeOuterEdge = zoneIsLeft
+                ? abs(f.maxX - vis.maxX) <= 32
+                : abs(f.minX - vis.minX) <= 32
+            if onOppositeOuterEdge {
+                docked.insert(w.windowNumber)
+            }
+        }
+        return docked
+    }
+
+    private static func findTopWindowEntry(
+        atQuartzPoint point: CGPoint,
+        excludingPID: pid_t,
+        stopOnOwnProcess: Bool
+    ) -> (windowNumber: CGWindowID, pid: pid_t, bundleID: String?, frameQuartz: CGRect)? {
         guard let list = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
@@ -627,7 +1672,7 @@ public final class AXWindowController {
         for info in list {
             guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
                   let pidVal = info[kCGWindowOwnerPID as String] as? Int32,
-                  pidVal != excludingPID
+                  let windowNum = info[kCGWindowNumber as String] as? CGWindowID
             else { continue }
 
             if let alpha = info[kCGWindowAlpha as String] as? Double, alpha <= 0.01 {
@@ -643,6 +1688,11 @@ public final class AXWindowController {
 
             let rect = CGRect(x: x, y: y, width: w, height: h)
             guard rect.contains(point) else { continue }
+
+            if pidVal == excludingPID {
+                if stopOnOwnProcess { return nil }
+                continue
+            }
 
             guard let app = NSRunningApplication(processIdentifier: pidVal),
                   app.activationPolicy == .regular
@@ -660,9 +1710,138 @@ public final class AXWindowController {
                 }
             }
 
-            return (pid: pidVal, bundleID: bid, frameQuartz: rect)
+            return (windowNumber: windowNum, pid: pidVal, bundleID: bid, frameQuartz: rect)
         }
         return nil
+    }
+
+    public struct OpenWindowCandidate: Identifiable, Equatable, Sendable {
+        public let windowNumber: CGWindowID
+        public let pid: pid_t
+        public let bundleID: String
+        public let appName: String
+        public let windowTitle: String
+        public let frameQuartz: CGRect
+
+        public var id: CGWindowID { windowNumber }
+    }
+
+    /// Returns on-screen visible application windows in MRU front-to-back order for Snap Assist pairing,
+    /// falling back to hidden or windowless regular running apps when fewer than `maxCount` on-screen candidates exist.
+    public static func listSnapAssistCandidates(
+        excludingWindowNumber: CGWindowID,
+        excludingWindowNumbers: Set<CGWindowID> = [],
+        excludingPID: pid_t = 0,
+        ignoredBundleIDs: Set<String> = [],
+        maxCount: Int = 8
+    ) -> [OpenWindowCandidate] {
+        guard let list = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return []
+        }
+
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let excludedBundles: Set<String> = [
+            "com.apple.dock",
+            "com.apple.controlcenter",
+            "com.apple.systemuiserver",
+            "com.apple.notificationcenterui",
+            "com.apple.WindowManager",
+            "com.iring.mac"
+        ]
+        let screens = DisplayGeometry.allScreens()
+        var results: [OpenWindowCandidate] = []
+        var perPIDCount: [pid_t: Int] = [:]
+        var seenBundleIDs: Set<String> = []
+        var seenPIDs: Set<pid_t> = []
+
+        for info in list {
+            guard results.count < maxCount else { break }
+            guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
+                  let pidVal = info[kCGWindowOwnerPID as String] as? Int32,
+                  pidVal != ownPID,
+                  pidVal != excludingPID,
+                  let windowNum = info[kCGWindowNumber as String] as? CGWindowID,
+                  windowNum != excludingWindowNumber,
+                  !excludingWindowNumbers.contains(windowNum)
+            else { continue }
+
+            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha <= 0.01 {
+                continue
+            }
+            guard let bounds = info[kCGWindowBounds as String] as? [String: Any],
+                  let x = bounds["X"] as? Double,
+                  let y = bounds["Y"] as? Double,
+                  let w = bounds["Width"] as? Double,
+                  let h = bounds["Height"] as? Double,
+                  w >= 160 && h >= 120
+            else { continue }
+
+            let rect = CGRect(x: x, y: y, width: w, height: h)
+            guard let app = NSRunningApplication(processIdentifier: pidVal),
+                  app.activationPolicy == .regular
+            else { continue }
+
+            let bid = app.bundleIdentifier ?? "pid-\(pidVal)"
+            if excludedBundles.contains(bid) || ignoredBundleIDs.contains(bid) { continue }
+
+            if bid == "com.apple.finder" {
+                let mid = CGPoint(x: rect.midX, y: rect.midY)
+                if let scr = DisplayGeometry.screen(containingQuartzPoint: mid, screens: screens),
+                   rect.width >= scr.frameQuartz.width - 2 && rect.height >= scr.frameQuartz.height - 2 {
+                    continue
+                }
+            }
+
+            let usedCount = perPIDCount[pidVal, default: 0]
+            guard usedCount < 2 else { continue }
+            perPIDCount[pidVal] = usedCount + 1
+            seenBundleIDs.insert(bid)
+            seenPIDs.insert(pidVal)
+
+            let appName = app.localizedName ?? (info[kCGWindowOwnerName as String] as? String) ?? bid
+            let rawTitle = (info[kCGWindowName as String] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let windowTitle = rawTitle.isEmpty ? appName : rawTitle
+
+            results.append(OpenWindowCandidate(
+                windowNumber: windowNum,
+                pid: pidVal,
+                bundleID: bid,
+                appName: appName,
+                windowTitle: windowTitle,
+                frameQuartz: rect
+            ))
+        }
+
+        if results.count < maxCount {
+            for app in NSWorkspace.shared.runningApplications {
+                guard results.count < maxCount else { break }
+                guard app.activationPolicy == .regular,
+                      !app.isTerminated,
+                      app.processIdentifier != ownPID,
+                      app.processIdentifier != excludingPID,
+                      let bid = app.bundleIdentifier,
+                      !excludedBundles.contains(bid),
+                      !ignoredBundleIDs.contains(bid),
+                      !seenBundleIDs.contains(bid),
+                      !seenPIDs.contains(app.processIdentifier)
+                else { continue }
+                seenBundleIDs.insert(bid)
+                seenPIDs.insert(app.processIdentifier)
+                let appName = app.localizedName ?? bid
+                results.append(OpenWindowCandidate(
+                    windowNumber: 0,
+                    pid: app.processIdentifier,
+                    bundleID: bid,
+                    appName: appName,
+                    windowTitle: appName,
+                    frameQuartz: .zero
+                ))
+            }
+        }
+        return results
     }
 
     // MARK: - AXObserver (Bidirectional Sync)

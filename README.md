@@ -16,10 +16,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.4/iRing-v0.1.0-beta.4-macOS-arm64.dmg"><img src="docs/media/btn-download-zh.svg" alt="下载 macOS Beta（.dmg）" /></a>
+  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.5/iRing-v0.1.0-beta.5-macOS-arm64.dmg"><img src="docs/media/btn-download-zh.svg" alt="下载 macOS Beta（.dmg）" /></a>
   <br />
-  <a href="https://gitxhui.github.io/iRing/?lang=zh">官网</a> · <a href="#下载与安装">Homebrew</a> · <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.4/iRing-v0.1.0-beta.4-macOS-arm64.zip">ZIP</a> · <a href="docs/PRODUCT_OVERVIEW.md">产品全景手册</a><br />
-  <sub>免费公测 · macOS 15+ · Apple 芯片 · <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.4">Beta 4 版本说明</a></sub>
+  <a href="https://gitxhui.github.io/iRing/?lang=zh">官网</a> | <a href="#下载与安装">Homebrew</a> | <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.5/iRing-v0.1.0-beta.5-macOS-arm64.zip">ZIP</a><br />
+  <sub>免费公测 | macOS 15+ | Apple 芯片 | <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.5">Beta 5 版本说明</a></sub>
 </p>
 
 <p align="center">
@@ -41,8 +41,6 @@
 
 ## 影片
 
-<!-- 想在页面内直接播放：在 GitHub 网页编辑器里把 promo/out/iring-film-zh-1080p.mp4 拖进来，
-     会得到一个 https://github.com/user-attachments/assets/… 链接，把它单独放一行，即可替换下面的封面。 -->
 <p align="center">
   <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.2/iRing-film-zh.mp4"><img src="docs/media/film/poster-zh.jpg" width="720" alt="观看 60 秒 iRing 宣传片（有声）" /></a>
   <br />
@@ -76,19 +74,19 @@
 
 ### 两种入口：⌥ 或鼠标中键
 
-键盘用户按住左 **⌥**，鼠标用户按住**中键**，圆环就在光标处打开，之后的操作完全一样。鼠标触发键可以在设置中换成侧键。
+键盘用户按住左 **⌥**，鼠标用户按住**中键**，圆环就在光标处打开。还可在设置中一键将键盘切换为「按住 **⌥** 分屏 + **⌥ Tab** 切应用」，或将鼠标触发重映射为侧键。
 
 <p align="center"><img src="docs/media/film/entries-zh.webp" width="720" alt="两种入口：按住 ⌥ 或鼠标中键，打开同一个圆环" /></p>
 
 ### 切换：指向，松手
 
-指向目标应用，松手即切换。窗口默认保留原有尺寸和所在屏幕。
+指向目标应用，松手即切换。支持 **18 褶手风琴折扇**、硬币翻转、镜面翻转、机械光圈等出场动效与精选星芒粒子，窗口默认保留原有尺寸和所在屏幕。
 
 <p align="center"><img src="docs/media/film/switch-zh.webp" width="720" alt="指向应用后松手完成切换" /></p>
 
 ### 分屏：二分 · 四分 · 全屏
 
-圆环打开时按 **Tab** 或轻点触控板，或者用 **⌥ + 鼠标中键**，进入分屏环。上下左右是二分屏，四角是四分屏，中心是全屏。指向方向先看预览，松手才落位。
+圆环打开时按 **Tab** 或轻点触控板，或者用 **⌥ + 鼠标中键**，进入 **分屏环**。上下左右是二分屏，四角是四分屏，中心是全屏。指向方向先看预览，松手才落位。
 
 <p align="center"><img src="docs/media/film/tile-zh.webp" width="720" alt="依次演示二分屏、四分屏与全屏，松手前先预览" /></p>
 
@@ -98,9 +96,9 @@
 
 <p align="center"><img src="docs/media/film/resize-zh.webp" width="720" alt="双指滑动连续缩放窗口" /></p>
 
-### 灵动岛与光标浮岛：常用在手边，全量在光标
+### 边缘岛与光标岛：Dock 三区积木自由分流
 
-顶部**灵动岛**平时收成一条贴合刘海或屏幕四边的细条，悬停展开常用应用 Dock，并实时同步未读红点；按住图标往外拖即可直接 **9 区分屏预览**、取消固定或退出应用。按下 **`⌥ + Space`** 还可召唤 **瞬移光标浮岛（Cursor Island）**——把整条液态玻璃 Dock 直接空降到当前鼠标指针旁，滑选即切、按 `Q` 瞬退、拖出即可分屏。可在 5 栏设置中独立分层管理圆环极高频与灵动岛应用，或开启修饰键 + **1～9** 直达。
+桌面四边或刘海旁的**边缘岛**平时收成一条细长胶囊（折叠态自动保留运行中应用的未读红点），展开按区列出常用应用，按住图标往外拖即可 **9 区分屏预览**、取消固定或退出。按下 **`⌥ + Space`** 或在鼠标上 **`按住中键 + 轻点右键`**，随时在指针旁召唤 **光标岛**——把运行中的应用瞬间带到眼前，滑选即切、按 `Q` 瞬退、拖出即可分屏。可在设置的「双岛」中直接拖拽 **未运行常驻 / 已运行常驻 / 临时运行** 三块 Dock 积木（内置 **双岛分流 / Dock 模式 / 仅光标岛** 预设），或在视觉舞台里点 `+` 添加应用与修饰键 + **1～9** 直达。
 
 <p align="center"><img src="docs/media/film/island-zh.webp" width="720" alt="灵动岛展开、数字键直达与拖到屏幕边缘吸附" /></p>
 
@@ -112,16 +110,16 @@
 
 <table>
   <tr>
-    <td width="50%" valign="top"><b>多屏友好 & 拖拽分屏</b><br /><sub>切换应用默认保留所在屏幕；从顶部灵动岛或光标浮岛拖出图标即可跨屏投递并 9 区分屏预览。</sub></td>
-    <td width="50%" valign="top"><b>Liquid Glass 与护眼夜间光学</b><br /><sub>支持跟随系统 / 浅色 / 夜间切换，全界面光敏元素（双岛玻璃、边缘高光、红点角标、圆环与分屏遮罩）统一低眩光夜间精调。</sub></td>
+    <td width="50%" valign="top"><b>多屏友好 & 拖拽分屏</b><br /><sub>切换应用默认保留所在屏幕；从边缘岛或光标岛拖出图标即可跨屏投递并 9 区分屏预览。</sub></td>
+    <td width="50%" valign="top"><b>Liquid Glass 与护眼夜间光学</b><br /><sub>支持跟随系统 / 浅色 / 夜间切换，双岛玻璃、边缘高光、红点角标、圆环与分屏遮罩统一低眩光精调。</sub></td>
   </tr>
   <tr>
-    <td width="50%" valign="top"><b>三层应用架构 & 5 栏设置</b><br /><sub>圆环仅放 4～8 个极高频应用保障盲划肌肉记忆，灵动岛常驻 + 临时运行自动分流；全新 5 层引导即开即上手。</sub></td>
-    <td width="50%" valign="top"><b>粒子与预设体验</b><br /><sub>圆环带粒子动效，灵动岛和圆环动画速度分别可调，内置「灵动模式」与「简洁模式」两种预设。</sub></td>
+    <td width="50%" valign="top"><b>Dock 三区积木 & 5 栏可视化设置</b><br /><sub>「操控 / 双岛 / 圆环 / 分屏 / 通用」5 栏设置，内置无按键拖窗分屏、空侧第一优先级自动补位与中缝 ↔ 实时联调，支持 3D 翻转入口卡与可视化舞台。</sub></td>
+    <td width="50%" valign="top"><b>精选动效与预设体验</b><br /><sub>提供 3 款环体样式、手风琴折扇画圆等出场动效与星芒粒子，内置「灵动模式」与「简洁模式」两种预设。</sub></td>
   </tr>
   <tr>
     <td width="50%" valign="top"><b>切换行为</b><br /><sub>切窗时自动铺满屏幕、多屏时将应用拉回当前屏幕、切窗时鼠标自动跟随，都是可选开关。</sub></td>
-    <td width="50%" valign="top"><b>双语与自启</b><br /><sub>界面支持简体中文和英语，可设置开机自启动。详细功能梳理见 <a href="docs/PRODUCT_OVERVIEW.md">产品全景手册</a>。</sub></td>
+    <td width="50%" valign="top"><b>双语与自启</b><br /><sub>界面支持简体中文和英语，可设置开机自启动。</sub></td>
   </tr>
 </table>
 
@@ -129,17 +127,18 @@
 
 ## 快速上手
 
-1. [下载 iRing](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.4/iRing-v0.1.0-beta.4-macOS-arm64.dmg)，将 **iRing.app** 拖入「应用程序」。
+1. [下载 iRing](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.5/iRing-v0.1.0-beta.5-macOS-arm64.dmg)，将 **iRing.app** 拖入「应用程序」。
 2. 打开 iRing，按 **5 层入门引导** 开启「系统设置 → 隐私与安全性 → 辅助功能」权限，并在桌面光标处体验三大入口。
-3. 按住左 **⌥** 呼出快捷圆环，或按 **`⌥ + Space`** 原地召唤光标浮岛。
+3. 按住左 **⌥** 或鼠标**中键**呼出快捷圆环，或用 **`⌥ + Space`** / **`按住中键 + 轻点右键`** 原地召唤光标岛。
 
 **操作速查**
 
-| 操作 | ⌥ 键（键盘 / 触控板） | 鼠标中键 |
+| 操作 | ⌥ 键（键盘 / 触控板） | 鼠标操作 |
 | --- | --- | --- |
-| 打开圆环 | 按住左 **⌥** | 按住**中键** |
+| 打开圆环 | 按住左 **⌥**（可一键互换为 `⌥ + Tab`） | 按住**中键** |
 | 切换 | 指向应用，松开 ⌥ | 指向应用，松开中键 |
-| 分屏 | 圆环打开时按 **Tab** 或轻点触控板 | **⌥ + 中键** |
+| 分屏 | 圆环打开时按 **Tab** 或轻点触控板 | 独立绑定侧键，或设为 **中键 + 右键** |
+| 召唤光标岛 | **`⌥ + Space`** | **`按住中键 + 轻点右键`**（或独立侧键） |
 | 缩放 | 圆环打开时双指滑动 | 圆环打开时滚动滚轮 |
 
 <details>
@@ -149,14 +148,14 @@
 | 操作 | 默认方式 |
 | --- | --- |
 | 切应用 | 按住左 **⌥**，或按住鼠标中键，指向应用后松手 |
-| 分屏 | 按住 **⌥** 时按 **Tab** 或轻点触控板；或 **⌥ + 鼠标中键** |
+| 分屏 | 按住 **⌥** 时按 **Tab**（可一键与切应用分工互换）或轻点触控板 |
 | 缩放窗口 | 圆环打开时双指滑动，或滚动鼠标滚轮 |
-| 召唤瞬移光标浮岛 | **⌥ + Space**（支持滑选即切、`Q` 瞬退、拖出直接 9 区分屏） |
-| 灵动岛移到下一块屏幕 | **⌃ + ⌥ + →**，也可直接拖拽跨屏 |
-| 显示 / 隐藏顶边灵动岛 | 默认关闭，可在「操控与热键 → 更多全局快捷键」中自定义 |
-| 按顺序直达灵动岛里的应用 | 修饰键 + **1～9**（默认关闭，可在「操控与热键」设置中选择 ⌘、⌥、⌃ 等组合） |
+| 召唤光标岛 | **⌥ + Space** 或 **按住鼠标中键 + 轻点右键**（支持滑选、`Q` 瞬退、拖出 9 区分屏） |
+| 边缘岛移到下一块屏幕 | **⌃ + ⌥ + →**，也可直接拖拽跨屏 |
+| 显示 / 隐藏边缘岛 | 默认关闭，可在「操控与热键 → 全局快捷键」卡片中自定义 |
+| 按顺序直达边缘岛里的应用 | 修饰键 + **1～9**（默认关闭，可在「操控与热键 → 全局快捷键」中开启） |
 
-还可以在「快捷键」设置中开启独立的分屏触发键，开启时会提示快捷键冲突。
+还可以在「操控与热键」点击对应卡片 3D 翻转进入细调，冲突时会自动提示并提供一键修正。
 
 </details>
 
@@ -241,7 +240,7 @@
 
 ## 下载与安装
 
-- **手动安装**：从[官网](https://gitxhui.github.io/iRing/?lang=zh)下载，或直接下载 [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.4/iRing-v0.1.0-beta.4-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.4/iRing-v0.1.0-beta.4-macOS-arm64.zip)，将 **iRing.app** 拖入「应用程序」。
+- **手动安装**：从[官网](https://gitxhui.github.io/iRing/?lang=zh)下载，或直接下载 [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.5/iRing-v0.1.0-beta.5-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.5/iRing-v0.1.0-beta.5-macOS-arm64.zip)，将 **iRing.app** 拖入「应用程序」。
 - **Homebrew**：从项目的 [Tap](https://github.com/GitxHui/homebrew-tap) 安装同一个公测版。
 
 ```sh
@@ -251,7 +250,7 @@ brew install --cask gitxhui/tap/iring
 打开 iRing 后，在「系统设置 → 隐私与安全性 → 辅助功能」中启用 iRing。
 
 > [!NOTE]
-> Beta 采用临时签名，暂未经过 Apple 公证。如果 macOS 阻止首次打开，先对照[发布页](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.4)的 SHA-256 校验值。确认下载无误后，在终端执行以下命令，再重新打开 iRing。
+> Beta 采用临时签名，暂未经过 Apple 公证。如果 macOS 阻止首次打开，先对照[发布页](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.5)的 SHA-256 校验值。确认下载无误后，在终端执行以下命令，再重新打开 iRing。
 >
 > ```bash
 > xattr -cr /Applications/iRing.app
@@ -273,7 +272,7 @@ brew install --cask gitxhui/tap/iring
 <summary><b>数字键切换怎么开启？</b></summary>
 <br />
 
-数字切换默认关闭。在「快捷键」设置中开启，并选择修饰键（如 ⌘）。之后按修饰键 + 1～9，就会切到灵动岛里对应位置的应用。
+数字切换默认关闭。在「操控与热键 → 全局快捷键」中开启，并选择修饰键（如 ⌘）。之后按修饰键 + 1～9，就会切到边缘岛里对应位置的应用。
 
 </details>
 
@@ -289,7 +288,7 @@ brew install --cask gitxhui/tap/iring
 <summary><b>怎么改触发键？</b></summary>
 <br />
 
-在设置的「快捷键」中可以更换切应用和分屏圆环的快捷键；鼠标触发键可以录制为中键或侧键。
+在设置「操控与热键」页中可以更换快捷圆环、分屏环和光标岛的快捷键；鼠标触发键可以录制为中键或侧键。
 
 </details>
 
@@ -313,10 +312,8 @@ swift run iRingSelfTest
 
 如果只构建应用包，可以运行 `SKIP_INSTALL=1 ./Scripts/build_app.sh`。
 
-<sub>宣传片源码在 [`promo/`](promo/)：一个 [Remotion](https://www.remotion.dev/) 项目，画面全部用代码绘制，配乐和音效也由脚本合成。</sub>
-
 <p align="center"><img src="docs/media/divider.svg" width="820" alt="" /></p>
 
 <p align="center">
-  <sub><a href="docs/PRODUCT_OVERVIEW.md">产品全景梳理与定位手册</a> · <a href="CHANGELOG.md">更新记录</a> · <a href="LICENSE">MIT 协议</a> · <a href="https://github.com/GitxHui/iRing/issues">反馈问题</a></sub>
+  <sub><a href="CHANGELOG.md">更新记录</a> | <a href="LICENSE">MIT 协议</a> | <a href="https://github.com/GitxHui/iRing/issues">反馈问题</a></sub>
 </p>

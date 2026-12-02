@@ -42,8 +42,8 @@ public enum DockShapeMode: String, Codable, CaseIterable, Identifiable, Sendable
 
     public var label: String {
         switch self {
-        case .dynamicIsland: return L10n.t("灵动岛", "Dynamic Island")
-        case .radialOnly: return L10n.t("仅快捷圆环", "Radial Ring Only")
+        case .dynamicIsland: return L10n.t("边缘岛", "Edge Island")
+        case .radialOnly: return L10n.t("仅光标岛 + 圆环", "Cursor Island + Ring")
         }
     }
 
@@ -158,9 +158,9 @@ public enum AppListSourceMode: String, Codable, CaseIterable, Identifiable, Send
     public var detail: String {
         switch self {
         case .pinnedOnly:
-            return L10n.t("仅显示固定到灵动岛的常驻应用，顺序绝对稳定。", "Shows only apps pinned to the Dynamic Island in fixed order.")
+            return L10n.t("仅显示常用常驻列表中的应用，顺序绝对稳定。", "Shows only your pinned apps in fixed order.")
         case .pinnedAndRunning:
-            return L10n.t("左侧按固定顺序显示常驻应用，右侧分隔线后自动显示临时运行的应用。", "Keeps Island-pinned apps in fixed order on the left, with temporary running apps after a single divider.")
+            return L10n.t("左侧按固定顺序显示常驻应用，右侧分隔线后自动补充临时运行的应用。", "Keeps pinned apps in fixed order on the left, with temporary live apps after a divider.")
         case .runningOnly:
             return L10n.t("仅显示当前正在运行的应用，打开即出现、退出即消失。", "Shows only currently running apps; they appear on launch and vanish on quit.")
         }
@@ -173,35 +173,149 @@ public enum AppListSourceMode: String, Codable, CaseIterable, Identifiable, Send
 }
 
 /// Controls which tier of apps appears in the Loop Radial Ring.
+/// Mutually exclusive app zones decoupled from the macOS Dock (based on pinned list + running state).
+public enum DockAppZone: String, Codable, CaseIterable, Identifiable, Sendable, Hashable {
+    case pinnedStopped = "pinned_stopped"
+    case pinnedRunning = "pinned_running"
+    case transientRunning = "transient_running"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        L10n.t(
+            {
+                switch self {
+                case .pinnedStopped: return "未运行常驻应用"
+                case .pinnedRunning: return "已运行常驻应用"
+                case .transientRunning: return "临时运行应用"
+                }
+            }(),
+            {
+                switch self {
+                case .pinnedStopped: return "Pinned (Not Running)"
+                case .pinnedRunning: return "Pinned (Running)"
+                case .transientRunning: return "Temporary Running"
+                }
+            }()
+        )
+    }
+
+    public var shortTitle: String {
+        L10n.t(
+            {
+                switch self {
+                case .pinnedStopped: return "未运行常驻"
+                case .pinnedRunning: return "已运行常驻"
+                case .transientRunning: return "临时运行"
+                }
+            }(),
+            {
+                switch self {
+                case .pinnedStopped: return "Pinned Stopped"
+                case .pinnedRunning: return "Pinned Running"
+                case .transientRunning: return "Transient"
+                }
+            }()
+        )
+    }
+
+    public var summary: String {
+        L10n.t(
+            {
+                switch self {
+                case .pinnedStopped: return "已设为常驻、尚未启动的应用"
+                case .pinnedRunning: return "已设为常驻且正在运行的应用"
+                case .transientRunning: return "未设为常驻、临时打开的运行中应用"
+                }
+            }(),
+            {
+                switch self {
+                case .pinnedStopped: return "Pinned apps that are not currently running"
+                case .pinnedRunning: return "Pinned apps that are currently running"
+                case .transientRunning: return "Running apps outside your pinned list"
+                }
+            }()
+        )
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .pinnedStopped: return "pin.slash"
+        case .pinnedRunning: return "pin.fill"
+        case .transientRunning: return "bolt.circle"
+        }
+    }
+
+    public static func defaultZones(for sourceMode: AppListSourceMode) -> [DockAppZone] {
+        switch sourceMode {
+        case .pinnedOnly:
+            return [.pinnedStopped, .pinnedRunning]
+        case .pinnedAndRunning:
+            return [.pinnedStopped, .pinnedRunning, .transientRunning]
+        case .runningOnly:
+            return [.pinnedRunning, .transientRunning]
+        }
+    }
+
+    public static func legacySourceMode(for zones: [DockAppZone]) -> AppListSourceMode {
+        let set = Set(zones)
+        let hasStopped = set.contains(.pinnedStopped)
+        let hasTransient = set.contains(.transientRunning)
+        if hasStopped && hasTransient {
+            return .pinnedAndRunning
+        } else if hasStopped {
+            return .pinnedOnly
+        } else if set.contains(.pinnedRunning) && !hasTransient {
+            return .pinnedOnly
+        } else {
+            return .runningOnly
+        }
+    }
+}
+
+/// A rendered group of apps for a single `DockAppZone` inside an island.
+public struct IslandZoneGroup: Identifiable, Equatable, Sendable {
+    public let zone: DockAppZone
+    public let apps: [StageAppItem]
+
+    public var id: DockAppZone { zone }
+
+    public init(zone: DockAppZone, apps: [StageAppItem]) {
+        self.zone = zone
+        self.apps = apps
+    }
+}
+
 public enum RadialAppContentMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case pinnedAll = "pinned_all"
     case pinnedRunning = "pinned_running"
-    case runningAll = "running_all"
 
     public var id: String { rawValue }
 
     public var label: String {
         switch self {
-        case .pinnedAll: return L10n.t("极高频固定", "Pinned Favorites")
-        case .pinnedRunning: return L10n.t("仅已启动高频", "Running Favorites")
-        case .runningAll: return L10n.t("所有运行中", "All Running")
+        case .pinnedAll: return L10n.t("显示全部 DIY 应用", "All Ring Apps")
+        case .pinnedRunning: return L10n.t("仅已启动", "Running Only")
         }
     }
 
     public var detail: String {
         switch self {
         case .pinnedAll:
-            return L10n.t("只显示圆环极高频清单，扇区方向永不漂移，未启动也可一划即启。", "Shows your curated Ring favorites in locked directions; unlaunched apps open on flick.")
+            return L10n.t("显示全部圆环高频 DIY 应用，未启动的应用也可一划即启。", "Shows all curated Ring apps; unlaunched apps open on flick.")
         case .pinnedRunning:
-            return L10n.t("只显示圆环极高频清单中正在运行的应用（全部未启动时自动回退显示全部）。", "Shows only running Ring favorites (falls back to all favorites if none are running).")
-        case .runningAll:
-            return L10n.t("空间版 ⌘+Tab：自动显示当前所有运行中的应用，按最近使用顺时针排布。", "Spatial ⌘+Tab: mirrors all currently running apps clockwise by most recently used.")
+            return L10n.t("仅显示圆环高频清单中已启动的应用（全部未启动时自动回退显示全部）。", "Shows only running Ring apps (falls back to all if none are running).")
         }
     }
 
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
-        self = RadialAppContentMode(rawValue: raw) ?? .pinnedAll
+        switch raw {
+        case "pinned_running":
+            self = .pinnedRunning
+        default:
+            self = .pinnedAll
+        }
     }
 }
 
@@ -255,10 +369,10 @@ public enum RadialTriggerMode: String, Codable, CaseIterable, Identifiable, Send
 
     public var label: String {
         switch self {
-        case .middleClickDrag: return L10n.t("鼠标中键拖动", "Middle-Click & Drag")
-        case .optionMiddleClick: return L10n.t("⌥ + 鼠标中键拖动", "⌥ + Middle-Click & Drag")
-        case .optionRightDrag: return L10n.t("⌥ + 鼠标右键拖动", "⌥ + Right-Click & Drag")
-        case .customMouse: return L10n.t("自定义鼠标按键", "Custom Mouse Button")
+        case .middleClickDrag: return L10n.t("中键拖动", "Middle-Click")
+        case .optionMiddleClick: return L10n.t("⌥ + 中键", "⌥ + Middle")
+        case .optionRightDrag: return L10n.t("⌥ + 右键", "⌥ + Right")
+        case .customMouse: return L10n.t("自定义按键", "Custom Button")
         case .disabled: return L10n.t("关闭", "Off")
         }
     }
@@ -313,12 +427,12 @@ public enum RadialModifierKey: String, Codable, CaseIterable, Identifiable, Send
 
     public var label: String {
         switch self {
-        case .leftOption: return L10n.t("左 ⌥ (Left Option · 触控板推荐)", "Left ⌥ (Option · Trackpad)")
-        case .leftControl: return L10n.t("左 ⌃ (Left Control)", "Left ⌃ (Control)")
-        case .fnKey: return L10n.t("Fn / 🌐 键", "Fn / 🌐 Key")
-        case .rightOption: return L10n.t("右 ⌥ (Right Option)", "Right ⌥ (Option)")
-        case .rightCommand: return L10n.t("右 ⌘ (Right Command)", "Right ⌘ (Command)")
-        case .controlOption: return L10n.t("⌃ + ⌥ 组合修饰键", "⌃ + ⌥ Modifiers")
+        case .leftOption: return L10n.t("左 ⌥", "Left ⌥")
+        case .leftControl: return L10n.t("左 ⌃", "Left ⌃")
+        case .fnKey: return "Fn"
+        case .rightOption: return L10n.t("右 ⌥", "Right ⌥")
+        case .rightCommand: return L10n.t("右 ⌘", "Right ⌘")
+        case .controlOption: return "⌃ + ⌥"
         }
     }
 
@@ -655,6 +769,10 @@ public enum NumberSwitchModifier: String, Codable, CaseIterable, Identifiable, S
     case custom = "custom"
     case disabled = "disabled"
 
+    public static let selectableCases: [NumberSwitchModifier] = [
+        .disabled, .option, .control, .custom
+    ]
+
     public var id: String { rawValue }
 
     public var portableModifiers: UInt32? {
@@ -733,8 +851,6 @@ public enum IndicatorColorPreset: String, Codable, CaseIterable, Identifiable, S
 
 public enum LoopRadialStyle: String, Codable, CaseIterable, Identifiable, Sendable {
     case classicTahoe = "classic_tahoe"
-    case squircle = "squircle"
-    case appleGlow = "apple_glow"
     case solidDial = "solid_dial"
     case minimalHalo = "minimal_halo"
 
@@ -743,8 +859,6 @@ public enum LoopRadialStyle: String, Codable, CaseIterable, Identifiable, Sendab
     public var label: String {
         switch self {
         case .classicTahoe: return L10n.t("经典圆环", "Classic Ring")
-        case .squircle: return L10n.t("圆角方环", "Squircle Ring")
-        case .appleGlow: return L10n.t("流体极光", "Fluid Glow")
         case .solidDial: return L10n.t("饱满表盘", "Solid Dial")
         case .minimalHalo: return L10n.t("极简光环", "Minimal Halo")
         }
@@ -753,8 +867,6 @@ public enum LoopRadialStyle: String, Codable, CaseIterable, Identifiable, Sendab
     public var symbolName: String {
         switch self {
         case .classicTahoe: return "circle.circle"
-        case .squircle: return "app"
-        case .appleGlow: return "sparkles"
         case .solidDial: return "circle.fill"
         case .minimalHalo: return "circle"
         }
@@ -763,18 +875,13 @@ public enum LoopRadialStyle: String, Codable, CaseIterable, Identifiable, Sendab
     public var defaultThickness: Double {
         switch self {
         case .classicTahoe: return 32
-        case .squircle: return 30
-        case .appleGlow: return 30
         case .solidDial: return 48
         case .minimalHalo: return 12
         }
     }
 
     public var defaultCornerRatio: Double {
-        switch self {
-        case .squircle: return 0.52
-        case .classicTahoe, .appleGlow, .solidDial, .minimalHalo: return 1.0
-        }
+        return 1.0
     }
 
     public var usesRingGeometry: Bool {
@@ -784,8 +891,6 @@ public enum LoopRadialStyle: String, Codable, CaseIterable, Identifiable, Sendab
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
         switch raw {
-        case "squircle": self = .squircle
-        case "apple_glow", "aurora": self = .appleGlow
         case "solid_dial": self = .solidDial
         case "minimal_halo", "icon_orbit": self = .minimalHalo
         default: self = .classicTahoe
@@ -809,14 +914,14 @@ public enum LoopAccentTheme: String, Codable, CaseIterable, Identifiable, Sendab
     public var label: String {
         switch self {
         case .ocean: return L10n.t("海洋蓝", "Ocean Blue")
-        case .adaptiveApp: return L10n.t("颜色自适应（跟随应用）", "Adaptive (Follow App)")
+        case .adaptiveApp: return L10n.t("跟随应用色", "Follow App")
         case .system: return L10n.t("跟随系统", "System Accent")
         case .appleGlass: return L10n.t("液态玻璃", "Liquid Glass")
         case .emerald: return L10n.t("翡翠青", "Emerald")
         case .sunset: return L10n.t("日落霓虹", "Sunset Neon")
         case .nebula: return L10n.t("星云紫", "Nebula Purple")
         case .monochrome: return L10n.t("极简黑白", "Monochrome")
-        case .custom: return L10n.t("自定义调色盘", "Custom Color")
+        case .custom: return L10n.t("自定义", "Custom")
         }
     }
 
@@ -857,6 +962,66 @@ public enum SplitMouseTriggerMode: String, Codable, CaseIterable, Identifiable, 
         } else {
             self = SplitMouseTriggerMode(rawValue: raw) ?? .disabled
         }
+    }
+}
+
+/// What tapping Right-Click while holding Middle-Click (or a custom side button) triggers.
+public enum MouseChordAction: String, Codable, CaseIterable, Identifiable, Sendable {
+    case cursorIsland = "cursor_island"
+    case splitRing = "split_ring"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .cursorIsland: return L10n.t("光标岛", "Cursor Island")
+        case .splitRing: return L10n.t("分屏环", "Split Ring")
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = MouseChordAction(rawValue: raw) ?? .cursorIsland
+    }
+}
+
+/// Remembers the active device tab in Controls settings (mouse and trackpad/keyboard triggers both remain active simultaneously).
+public enum InputControlMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case trackpad = "trackpad"
+    case mouse = "mouse"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .trackpad: return L10n.t("触控板", "Trackpad")
+        case .mouse: return L10n.t("鼠标", "Mouse")
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = (raw == "mouse") ? .mouse : .trackpad
+    }
+}
+
+/// Role swap between long-pressing `⌥` vs `⌥ + Tab` on keyboard.
+public enum OptionKeyboardRole: String, Codable, CaseIterable, Identifiable, Sendable {
+    case holdAppTabSplit = "hold_app_tab_split"
+    case holdSplitTabApp = "hold_split_tab_app"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .holdAppTabSplit: return L10n.t("长按 ⌥ 切应用 / ⌥ Tab 分屏", "Hold ⌥ App / ⌥ Tab Split")
+        case .holdSplitTabApp: return L10n.t("长按 ⌥ 分屏 / ⌥ Tab 切应用", "Hold ⌥ Split / ⌥ Tab App")
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = OptionKeyboardRole(rawValue: raw) ?? .holdAppTabSplit
     }
 }
 
@@ -1146,10 +1311,6 @@ public enum MultiScreenAppPolicy: String, Codable, CaseIterable, Identifiable, S
 /// Visual particle effect style rendered around the Loop radial switcher.
 public enum LoopParticleStyle: String, Codable, CaseIterable, Identifiable, Sendable {
     case off = "off"
-    case sparkBurst = "spark_burst"
-    case orbitalDust = "orbital_dust"
-    case auroraRibbon = "aurora_ribbon"
-    case liquidRipple = "liquid_ripple"
     case starlightConfetti = "starlight_confetti"
     case vortexMagic = "vortex_magic"
     case vortexFireworks = "vortex_fireworks"
@@ -1169,10 +1330,6 @@ public enum LoopParticleStyle: String, Codable, CaseIterable, Identifiable, Send
     public var label: String {
         switch self {
         case .off: return L10n.t("关闭", "Off")
-        case .sparkBurst: return L10n.t("霓虹星爆", "Spark Burst")
-        case .orbitalDust: return L10n.t("液态星尘", "Orbital Dust")
-        case .auroraRibbon: return L10n.t("极光光带", "Aurora Ribbon")
-        case .liquidRipple: return L10n.t("液态水波", "Liquid Ripple")
         case .starlightConfetti: return L10n.t("璀璨星芒", "Starlight Confetti")
         case .vortexMagic: return L10n.t("魔法星环", "Magic Vortex")
         case .vortexFireworks: return L10n.t("璀璨烟花", "Fireworks")
@@ -1183,10 +1340,6 @@ public enum LoopParticleStyle: String, Codable, CaseIterable, Identifiable, Send
     public var symbolName: String {
         switch self {
         case .off: return "circle.slash"
-        case .sparkBurst: return "sparkles"
-        case .orbitalDust: return "atom"
-        case .auroraRibbon: return "wind"
-        case .liquidRipple: return "drop.circle"
         case .starlightConfetti: return "star.fill"
         case .vortexMagic: return "wand.and.sparkles"
         case .vortexFireworks: return "fireworks"
@@ -1196,7 +1349,7 @@ public enum LoopParticleStyle: String, Codable, CaseIterable, Identifiable, Send
 
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
-        self = LoopParticleStyle(rawValue: raw) ?? .sparkBurst
+        self = LoopParticleStyle(rawValue: raw) ?? .starlightConfetti
     }
 }
 
@@ -1244,7 +1397,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
     public var radialThickness: Double = 32
     public var radialCornerRatio: Double = 1.0
     public var radialParticleEffects: Bool = true
-    public var radialParticleStyle: LoopParticleStyle = .sparkBurst
+    public var radialParticleStyle: LoopParticleStyle = .starlightConfetti
     public var previewBorderThickness: Double = 5.5
     public var previewCornerRadius: Double = 16
 
@@ -1285,6 +1438,12 @@ public struct StageSettings: Codable, Equatable, Sendable {
     public var splitMouseTrigger: SplitMouseTriggerMode = .disabled
     public var splitCustomMouseButton: Int = 2
     public var splitCustomMouseModifiers: UInt32 = CustomKeyCombo.modOption
+    public var mouseChordAction: MouseChordAction = .cursorIsland
+    public var cursorIslandMouseTrigger: SplitMouseTriggerMode = .disabled
+    public var cursorIslandCustomMouseButton: Int = 3
+    public var cursorIslandCustomMouseModifiers: UInt32 = 0
+    public var inputControlMode: InputControlMode = .trackpad
+    public var optionKeyboardRole: OptionKeyboardRole = .holdAppTabSplit
     public var ringResizeModifier: RingResizeModifier = .command
     public var ringScrollResizeEnabled: Bool = true
     public var numberSwitchModifier: NumberSwitchModifier = .disabled
@@ -1296,7 +1455,128 @@ public struct StageSettings: Codable, Equatable, Sendable {
 
     public var radialAppOrderMode: RadialAppOrderMode = .addedOrder
     public var islandAppSource: AppListSourceMode = .pinnedAndRunning
+    public var cursorIslandAppSource: AppListSourceMode = .runningOnly
+    public var edgeIslandZones: [DockAppZone] = [.pinnedStopped]
+    public var cursorIslandZones: [DockAppZone] = [.pinnedRunning, .transientRunning]
     public var radialAppContent: RadialAppContentMode = .pinnedAll
+
+    public var isSplitIslandsPreset: Bool {
+        dockShape == .dynamicIsland
+            && cursorIslandEnabled
+            && Self.sanitizedZones(edgeIslandZones) == [.pinnedStopped]
+            && Self.sanitizedZones(cursorIslandZones) == [.pinnedRunning, .transientRunning]
+    }
+
+    public var isFullDockPreset: Bool {
+        dockShape == .dynamicIsland
+            && cursorIslandEnabled
+            && Self.sanitizedZones(edgeIslandZones) == [.pinnedStopped, .pinnedRunning, .transientRunning]
+            && Self.sanitizedZones(cursorIslandZones) == [.pinnedRunning, .transientRunning]
+    }
+
+    public var isCursorOnlyPreset: Bool {
+        dockShape == .radialOnly
+            && cursorIslandEnabled
+            && Self.sanitizedZones(cursorIslandZones) == [.pinnedStopped, .pinnedRunning, .transientRunning]
+    }
+
+    public mutating func applySplitIslandsPreset() {
+        dockShape = .dynamicIsland
+        cursorIslandEnabled = true
+        edgeIslandZones = [.pinnedStopped]
+        cursorIslandZones = [.pinnedRunning, .transientRunning]
+        syncLegacyIslandSourcesFromZones()
+    }
+
+    public mutating func applyFullDockPreset() {
+        dockShape = .dynamicIsland
+        cursorIslandEnabled = true
+        edgeIslandZones = [.pinnedStopped, .pinnedRunning, .transientRunning]
+        cursorIslandZones = [.pinnedRunning, .transientRunning]
+        syncLegacyIslandSourcesFromZones()
+    }
+
+    public mutating func applyCursorOnlyPreset() {
+        dockShape = .radialOnly
+        cursorIslandEnabled = true
+        edgeIslandZones = []
+        cursorIslandZones = [.pinnedStopped, .pinnedRunning, .transientRunning]
+        syncLegacyIslandSourcesFromZones()
+    }
+
+    public mutating func applyInputControlMode(_ mode: InputControlMode) {
+        inputControlMode = mode
+    }
+
+    public enum IslandZoneTrayTarget: String, Sendable {
+        case dock
+        case edge
+        case cursor
+    }
+
+    public mutating func syncLegacyIslandSourcesFromZones() {
+        edgeIslandZones = Self.sanitizedZones(edgeIslandZones)
+        cursorIslandZones = Self.sanitizedZones(cursorIslandZones)
+        islandAppSource = DockAppZone.legacySourceMode(for: edgeIslandZones)
+        cursorIslandAppSource = DockAppZone.legacySourceMode(for: cursorIslandZones)
+    }
+
+    /// Reorders or moves a `DockAppZone` pill across the Dock palette, Edge Island, and Cursor Island trays.
+    public mutating func moveDockZone(
+        _ zone: DockAppZone,
+        from source: IslandZoneTrayTarget,
+        to destination: IslandZoneTrayTarget,
+        onto targetZone: DockAppZone? = nil
+    ) {
+        if destination == .dock {
+            if source == .edge {
+                edgeIslandZones.removeAll { $0 == zone }
+            } else if source == .cursor {
+                cursorIslandZones.removeAll { $0 == zone }
+            }
+            syncLegacyIslandSourcesFromZones()
+            return
+        }
+
+        if source == .edge && destination == .cursor {
+            edgeIslandZones.removeAll { $0 == zone }
+        } else if source == .cursor && destination == .edge {
+            cursorIslandZones.removeAll { $0 == zone }
+        }
+
+        var list = (destination == .edge) ? edgeIslandZones : cursorIslandZones
+        let originalList = list
+        let oldIndex = list.firstIndex(of: zone)
+        list.removeAll { $0 == zone }
+
+        if let targetZone, targetZone != zone, let origTargetIdx = originalList.firstIndex(of: targetZone) {
+            let newTargetIdx = list.firstIndex(of: targetZone) ?? list.count
+            if let oldIndex, source == destination, oldIndex < origTargetIdx {
+                list.insert(zone, at: min(list.count, newTargetIdx + 1))
+            } else {
+                list.insert(zone, at: min(list.count, newTargetIdx))
+            }
+        } else if oldIndex != nil && source == destination && targetZone == zone {
+            // Dropped back onto itself: keep position unchanged.
+            list = originalList
+        } else {
+            list.append(zone)
+        }
+
+        if destination == .edge {
+            edgeIslandZones = Self.sanitizedZones(list)
+            if dockShape == .radialOnly {
+                dockShape = .dynamicIsland
+            }
+        } else {
+            cursorIslandZones = Self.sanitizedZones(list)
+        }
+        syncLegacyIslandSourcesFromZones()
+    }
+
+    public mutating func removeDockZone(_ zone: DockAppZone, from tray: IslandZoneTrayTarget) {
+        moveDockZone(zone, from: tray, to: .dock)
+    }
     public var radialMaxAppCount: Int = 10
     public var ignoredRunningBundleIDs: [String] = []
     public var indicatorStyle: IndicatorStyle = .dot
@@ -1304,6 +1584,24 @@ public struct StageSettings: Codable, Equatable, Sendable {
     public var indicatorSize: Double = 4.5
     public var showInactiveIndicator: Bool = false
     public var showNotificationBadges: Bool = true
+    public var windowDragSnapEnabled: Bool = true
+    public var windowDragSnapTopBarEnabled: Bool = true
+    public var splitAutoFillEnabled: Bool = true
+    public var syncWithSystemDock: Bool = false
+
+    public mutating func applySystemDockAppearance(
+        iconSize targetIconSize: Double,
+        magnificationScale targetMag: Double,
+        position targetPosition: DockEdgePosition,
+        pinnedExpanded targetPinned: Bool
+    ) {
+        iconSize = min(64.0, max(28.0, round(targetIconSize)))
+        magnificationScale = targetMag <= 1.02 ? 1.0 : min(1.80, max(1.04, (targetMag * 50.0).rounded() / 50.0))
+        islandPosition = targetPosition
+        dynamicIslandPinned = targetPinned
+        islandCustomWidth = 0
+        islandCustomHeight = 0
+    }
 
     public var effectiveDockThickness: Double {
         min(104, max(46, round(iconSize + max(18, iconSize * 0.42))))
@@ -1416,6 +1714,41 @@ public struct StageSettings: Codable, Equatable, Sendable {
         default: btnName = L10n.t("鼠标侧键 \(splitCustomMouseButton + 1)", "Mouse Button \(splitCustomMouseButton + 1)")
         }
         return modPrefix.isEmpty ? btnName : "\(modPrefix) + \(btnName)"
+    }
+
+    public var cursorIslandCustomMouseDisplayString: String {
+        let modPrefix = CustomKeyCombo.modifiersDisplayString(cursorIslandCustomMouseModifiers)
+        let btnName: String
+        switch cursorIslandCustomMouseButton {
+        case 1: btnName = L10n.t("鼠标右键", "Right-Click")
+        case 2: btnName = L10n.t("鼠标中键", "Middle-Click")
+        default: btnName = L10n.t("鼠标侧键 \(cursorIslandCustomMouseButton + 1)", "Mouse Button \(cursorIslandCustomMouseButton + 1)")
+        }
+        return modPrefix.isEmpty ? btnName : "\(modPrefix) + \(btnName)"
+    }
+
+    public mutating func applyOptionKeyboardRole(_ role: OptionKeyboardRole) {
+        optionKeyboardRole = role
+        switch role {
+        case .holdSplitTabApp:
+            let chosenMod: RadialModifierKey = (radialKeyboardMode == .modifierHold
+                && (radialModifierKey == .leftOption || radialModifierKey == .rightOption))
+                ? radialModifierKey
+                : .leftOption
+            splitKeyboardMode = .modifierHold
+            splitModifierKey = chosenMod
+            radialKeyboardMode = .disabled
+            splitRingHotkeyEnabled = false
+        case .holdAppTabSplit:
+            let chosenMod: RadialModifierKey = (splitKeyboardMode == .modifierHold
+                && (splitModifierKey == .leftOption || splitModifierKey == .rightOption))
+                ? splitModifierKey
+                : .leftOption
+            radialKeyboardMode = .modifierHold
+            radialModifierKey = chosenMod
+            splitKeyboardMode = .disabled
+            splitRingHotkeyEnabled = false
+        }
     }
 
     public var effectiveNumberSwitchModifiers: UInt32? {
@@ -1547,8 +1880,52 @@ public struct StageSettings: Codable, Equatable, Sendable {
         }
     }
 
-    /// Composes Loop Radial Ring items using the independent Ring membership (`pinInRing`) and `ringAppOrder`,
-    /// or spatial ⌘+Tab MRU running apps when `.runningAll` is selected.
+    /// Deduplicates zones while preserving the user-defined ordering.
+    public static func sanitizedZones(_ zones: [DockAppZone]) -> [DockAppZone] {
+        var seen = Set<DockAppZone>()
+        return zones.filter { seen.insert($0).inserted }
+    }
+
+    /// Composes ordered, mutually exclusive app groups for Edge Dynamic Island or Cursor Island.
+    public static func composeIslandZoneGroups(
+        pinnedApps: [StageAppItem],
+        runningRegularApps: [StageAppItem],
+        runningBundleIDs: Set<String>,
+        ignoredRunningBundleIDs: Set<String>,
+        zones: [DockAppZone]
+    ) -> (
+        groups: [IslandZoneGroup],
+        all: [StageAppItem]
+    ) {
+        let orderedZones = sanitizedZones(zones)
+        let pinnedIDs = Set(pinnedApps.map(\.bundleIdentifier))
+        let stoppedPinned = pinnedApps.filter { !runningBundleIDs.contains($0.bundleIdentifier) }
+        let runningPinned = pinnedApps.filter { runningBundleIDs.contains($0.bundleIdentifier) }
+        let transient = runningRegularApps.filter { item in
+            !pinnedIDs.contains(item.bundleIdentifier)
+                && !ignoredRunningBundleIDs.contains(item.bundleIdentifier)
+        }
+
+        var groups: [IslandZoneGroup] = []
+        var all: [StageAppItem] = []
+        for zone in orderedZones {
+            let items: [StageAppItem]
+            switch zone {
+            case .pinnedStopped:
+                items = stoppedPinned
+            case .pinnedRunning:
+                items = runningPinned
+            case .transientRunning:
+                items = transient
+            }
+            guard !items.isEmpty else { continue }
+            groups.append(IslandZoneGroup(zone: zone, apps: items))
+            all.append(contentsOf: items)
+        }
+        return (groups: groups, all: all)
+    }
+
+    /// Composes Loop Radial Ring items using the independent Ring membership (`pinInRing`) and `ringAppOrder`.
     public static func composeRadialApps(
         pinnedApps: [StageAppItem],
         ringAppOrder: [String],
@@ -1557,68 +1934,76 @@ public struct StageSettings: Codable, Equatable, Sendable {
         ignoredRunningBundleIDs: Set<String>,
         contentMode: RadialAppContentMode,
         orderMode: RadialAppOrderMode,
-        maxAppCount: Int,
+        maxAppCount: Int = 10,
+        usageCounts: [String: Int] = [:],
+        lastUsedTimestamps: [String: Double] = [:]
+    ) -> [StageAppItem] {
+        _ = runningRegularApps
+        _ = ignoredRunningBundleIDs
+        _ = maxAppCount
+        let ringPinned = resolvedRingPinnedApps(pinnedApps: pinnedApps, ringAppOrder: ringAppOrder)
+
+        let base: [StageAppItem]
+        switch contentMode {
+        case .pinnedAll:
+            base = ringPinned
+        case .pinnedRunning:
+            let runningPool = ringPinned.filter { runningBundleIDs.contains($0.bundleIdentifier) }
+            base = runningPool.isEmpty ? ringPinned : runningPool
+        }
+
+        switch orderMode {
+        case .addedOrder:
+            return base
+        case .frequentFirst:
+            return sortedFrequentFirst(
+                Array(base.enumerated()),
+                runningBundleIDs: runningBundleIDs,
+                usageCounts: usageCounts,
+                lastUsedTimestamps: lastUsedTimestamps
+            )
+        }
+    }
+
+    /// Composes the full DIY Ring list for the visual ring editor, always keeping all pinned apps
+    /// visible while matching the active `orderMode` and `contentMode` ordering.
+    public static func composeRingEditorApps(
+        pinnedApps: [StageAppItem],
+        ringAppOrder: [String],
+        runningBundleIDs: Set<String>,
+        contentMode: RadialAppContentMode,
+        orderMode: RadialAppOrderMode,
         usageCounts: [String: Int] = [:],
         lastUsedTimestamps: [String: Double] = [:]
     ) -> [StageAppItem] {
         let ringPinned = resolvedRingPinnedApps(pinnedApps: pinnedApps, ringAppOrder: ringAppOrder)
-        let cap = min(16, max(6, maxAppCount))
-
-        switch contentMode {
-        case .pinnedAll:
-            switch orderMode {
-            case .addedOrder:
-                return ringPinned
-            case .frequentFirst:
-                return sortedFrequentFirst(
-                    Array(ringPinned.enumerated()),
+        switch orderMode {
+        case .addedOrder:
+            return ringPinned
+        case .frequentFirst:
+            if contentMode == .pinnedRunning {
+                let runningPool = ringPinned.enumerated().filter { runningBundleIDs.contains($0.element.bundleIdentifier) }
+                let stoppedPool = ringPinned.enumerated().filter { !runningBundleIDs.contains($0.element.bundleIdentifier) }
+                let sortedRunning = sortedFrequentFirst(
+                    runningPool,
                     runningBundleIDs: runningBundleIDs,
                     usageCounts: usageCounts,
                     lastUsedTimestamps: lastUsedTimestamps
                 )
-            }
-
-        case .pinnedRunning:
-            let runningPool = ringPinned.filter { runningBundleIDs.contains($0.bundleIdentifier) }
-            let base = runningPool.isEmpty ? ringPinned : runningPool
-            switch orderMode {
-            case .addedOrder:
-                return base
-            case .frequentFirst:
-                return sortedFrequentFirst(
-                    Array(base.enumerated()),
+                let sortedStopped = sortedFrequentFirst(
+                    stoppedPool,
                     runningBundleIDs: runningBundleIDs,
                     usageCounts: usageCounts,
                     lastUsedTimestamps: lastUsedTimestamps
                 )
+                return sortedRunning + sortedStopped
             }
-
-        case .runningAll:
-            var seen: Set<String> = []
-            var pool: [StageAppItem] = []
-            for item in runningRegularApps where !ignoredRunningBundleIDs.contains(item.bundleIdentifier) {
-                if seen.insert(item.bundleIdentifier).inserted {
-                    pool.append(item)
-                }
-            }
-            for item in pinnedApps where runningBundleIDs.contains(item.bundleIdentifier) && !ignoredRunningBundleIDs.contains(item.bundleIdentifier) {
-                if seen.insert(item.bundleIdentifier).inserted {
-                    pool.append(item)
-                }
-            }
-            guard !pool.isEmpty else { return ringPinned }
-            let mruSorted = pool.enumerated().sorted { lhs, rhs in
-                let lid = lhs.element.bundleIdentifier
-                let rid = rhs.element.bundleIdentifier
-                let lTime = lastUsedTimestamps[lid] ?? 0
-                let rTime = lastUsedTimestamps[rid] ?? 0
-                if lTime != rTime { return lTime > rTime }
-                let lCount = usageCounts[lid] ?? 0
-                let rCount = usageCounts[rid] ?? 0
-                if lCount != rCount { return lCount > rCount }
-                return lhs.offset < rhs.offset
-            }.map(\.element)
-            return Array(mruSorted.prefix(cap))
+            return sortedFrequentFirst(
+                Array(ringPinned.enumerated()),
+                runningBundleIDs: runningBundleIDs,
+                usageCounts: usageCounts,
+                lastUsedTimestamps: lastUsedTimestamps
+            )
         }
     }
 
@@ -1723,6 +2108,12 @@ public struct StageSettings: Codable, Equatable, Sendable {
             && cursorIslandSoundEffects
     }
 
+    public mutating func setUnifiedAnimationSpeed(_ speed: AnimationSpeedPreset) {
+        animationSpeed = speed
+        islandAnimationSpeed = speed
+        ringAnimationSpeed = speed
+    }
+
     public mutating func applyMinimalMotionPreset() {
         radialParticleStyle = .off
         radialParticleEffects = false
@@ -1741,7 +2132,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
     }
 
     public mutating func applyVividMotionPreset() {
-        radialParticleStyle = .sparkBurst
+        radialParticleStyle = .starlightConfetti
         radialParticleEffects = true
         magnificationScale = 1.42
         animateOpeningApps = true
@@ -1849,7 +2240,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
         let legacyParticleEffects = try c.decodeIfPresent(Bool.self, forKey: .radialParticleEffects) ?? true
         self.radialParticleEffects = legacyParticleEffects
         self.radialParticleStyle = try c.decodeIfPresent(LoopParticleStyle.self, forKey: .radialParticleStyle)
-            ?? (legacyParticleEffects ? .sparkBurst : .off)
+            ?? (legacyParticleEffects ? .starlightConfetti : .off)
         self.previewBorderThickness = try c.decodeIfPresent(Double.self, forKey: .previewBorderThickness) ?? 5.5
         self.previewCornerRadius = try c.decodeIfPresent(Double.self, forKey: .previewCornerRadius) ?? 16
         self.hideInactiveStagedApps = try c.decodeIfPresent(Bool.self, forKey: .hideInactiveStagedApps) ?? false
@@ -1893,6 +2284,18 @@ public struct StageSettings: Codable, Equatable, Sendable {
         self.splitMouseTrigger = try c.decodeIfPresent(SplitMouseTriggerMode.self, forKey: .splitMouseTrigger) ?? .disabled
         self.splitCustomMouseButton = try c.decodeIfPresent(Int.self, forKey: .splitCustomMouseButton) ?? 2
         self.splitCustomMouseModifiers = try c.decodeIfPresent(UInt32.self, forKey: .splitCustomMouseModifiers) ?? CustomKeyCombo.modOption
+        self.mouseChordAction = try c.decodeIfPresent(MouseChordAction.self, forKey: .mouseChordAction) ?? .cursorIsland
+        self.cursorIslandMouseTrigger = try c.decodeIfPresent(SplitMouseTriggerMode.self, forKey: .cursorIslandMouseTrigger) ?? .disabled
+        self.cursorIslandCustomMouseButton = try c.decodeIfPresent(Int.self, forKey: .cursorIslandCustomMouseButton) ?? 3
+        self.cursorIslandCustomMouseModifiers = try c.decodeIfPresent(UInt32.self, forKey: .cursorIslandCustomMouseModifiers) ?? 0
+        if let decodedInputMode = try c.decodeIfPresent(InputControlMode.self, forKey: .inputControlMode) {
+            self.inputControlMode = decodedInputMode
+        } else if self.radialKeyboardMode == .disabled && self.splitKeyboardMode == .disabled && self.radialTrigger != .disabled {
+            self.inputControlMode = .mouse
+        } else {
+            self.inputControlMode = .trackpad
+        }
+        self.optionKeyboardRole = try c.decodeIfPresent(OptionKeyboardRole.self, forKey: .optionKeyboardRole) ?? .holdAppTabSplit
         let decodedResizeMod = try c.decodeIfPresent(RingResizeModifier.self, forKey: .ringResizeModifier) ?? .command
         self.ringResizeModifier = decodedResizeMod
         self.ringScrollResizeEnabled = try c.decodeIfPresent(Bool.self, forKey: .ringScrollResizeEnabled)
@@ -1907,19 +2310,24 @@ public struct StageSettings: Codable, Equatable, Sendable {
         self.scrollWheelBehavior = try c.decodeIfPresent(ScrollWheelBehavior.self, forKey: .scrollWheelBehavior) ?? .browse
         self.radialAppOrderMode = try c.decodeIfPresent(RadialAppOrderMode.self, forKey: .radialAppOrderMode) ?? .addedOrder
         self.islandAppSource = try c.decodeIfPresent(AppListSourceMode.self, forKey: .islandAppSource) ?? .pinnedAndRunning
+        self.cursorIslandAppSource = try c.decodeIfPresent(AppListSourceMode.self, forKey: .cursorIslandAppSource)
+            ?? (self.dockShape == .radialOnly ? self.islandAppSource : .runningOnly)
+        if let decodedEdgeZones = try c.decodeIfPresent([DockAppZone].self, forKey: .edgeIslandZones) {
+            self.edgeIslandZones = Self.sanitizedZones(decodedEdgeZones)
+        } else {
+            self.edgeIslandZones = DockAppZone.defaultZones(for: self.islandAppSource)
+        }
+        if let decodedCursorZones = try c.decodeIfPresent([DockAppZone].self, forKey: .cursorIslandZones) {
+            self.cursorIslandZones = Self.sanitizedZones(decodedCursorZones)
+        } else {
+            self.cursorIslandZones = DockAppZone.defaultZones(for: self.cursorIslandAppSource)
+        }
         if let content = try c.decodeIfPresent(RadialAppContentMode.self, forKey: .radialAppContent) {
             self.radialAppContent = content
         } else {
             let legacy = try decoder.container(keyedBy: LegacyAppLayerKeys.self)
-            let legacySource = try legacy.decodeIfPresent(String.self, forKey: .radialAppSource)
             let legacyShowInactive = try legacy.decodeIfPresent(Bool.self, forKey: .showInactiveAppsInRing)
-            if legacySource == "running_only" {
-                self.radialAppContent = .runningAll
-            } else if legacyShowInactive == false {
-                self.radialAppContent = .pinnedRunning
-            } else {
-                self.radialAppContent = .pinnedAll
-            }
+            self.radialAppContent = (legacyShowInactive == false) ? .pinnedRunning : .pinnedAll
         }
         let decodedMaxRing = try c.decodeIfPresent(Int.self, forKey: .radialMaxAppCount) ?? 10
         self.radialMaxAppCount = min(16, max(6, decodedMaxRing))
@@ -1929,6 +2337,10 @@ public struct StageSettings: Codable, Equatable, Sendable {
         self.indicatorSize = try c.decodeIfPresent(Double.self, forKey: .indicatorSize) ?? 4.5
         self.showInactiveIndicator = try c.decodeIfPresent(Bool.self, forKey: .showInactiveIndicator) ?? false
         self.showNotificationBadges = try c.decodeIfPresent(Bool.self, forKey: .showNotificationBadges) ?? true
+        self.windowDragSnapEnabled = try c.decodeIfPresent(Bool.self, forKey: .windowDragSnapEnabled) ?? true
+        self.windowDragSnapTopBarEnabled = try c.decodeIfPresent(Bool.self, forKey: .windowDragSnapTopBarEnabled) ?? true
+        self.splitAutoFillEnabled = try c.decodeIfPresent(Bool.self, forKey: .splitAutoFillEnabled) ?? true
+        self.syncWithSystemDock = try c.decodeIfPresent(Bool.self, forKey: .syncWithSystemDock) ?? false
     }
 }
 

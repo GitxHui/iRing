@@ -34,9 +34,13 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         statusItem.button?.toolTip = L10n.t("iRing — 灵动岛与快捷圆环", "iRing — Dynamic Island & Radial Ring")
 
         // 1. Core Island & Screen Controls
-        if let cursorShortcut = coordinator.settings.effectiveCursorIslandShortcut?.displayString {
+        if coordinator.settings.cursorIslandEnabled {
+            let baseCursorTitle = L10n.t("光标处召唤浮岛", "Summon Cursor Island")
+            let cursorTitle = coordinator.settings.effectiveCursorIslandShortcut
+                .map { "\(baseCursorTitle)  (\($0.displayString))" }
+                ?? baseCursorTitle
             let cursorItem = NSMenuItem(
-                title: L10n.t("光标处召唤浮岛  (\(cursorShortcut))", "Summon Cursor Island  (\(cursorShortcut))"),
+                title: cursorTitle,
                 action: #selector(handleSummonCursorIsland),
                 keyEquivalent: ""
             )
@@ -44,19 +48,19 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             menu.addItem(cursorItem)
         }
 
-        let toggleBase = coordinator.isStageHidden
-            ? L10n.t("显示灵动岛", "Show Dynamic Island")
-            : L10n.t("隐藏灵动岛", "Hide Dynamic Island")
-        let toggleTitle = coordinator.settings.effectiveToggleShortcut.map { "\(toggleBase)  (\($0.displayString))" } ?? toggleBase
-        let toggleItem = NSMenuItem(
-            title: toggleTitle,
-            action: #selector(handleToggleStage),
-            keyEquivalent: ""
-        )
-        toggleItem.target = self
-        menu.addItem(toggleItem)
-
         if coordinator.settings.dockShape == .dynamicIsland {
+            let toggleBase = coordinator.isStageHidden
+                ? L10n.t("显示灵动岛", "Show Dynamic Island")
+                : L10n.t("隐藏灵动岛", "Hide Dynamic Island")
+            let toggleTitle = coordinator.settings.effectiveToggleShortcut.map { "\(toggleBase)  (\($0.displayString))" } ?? toggleBase
+            let toggleItem = NSMenuItem(
+                title: toggleTitle,
+                action: #selector(handleToggleStage),
+                keyEquivalent: ""
+            )
+            toggleItem.target = self
+            menu.addItem(toggleItem)
+
             let pinItem = NSMenuItem(
                 title: L10n.t("固定展开灵动岛", "Keep Island Expanded"),
                 action: #selector(handleTogglePinned),
@@ -65,6 +69,14 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             pinItem.target = self
             pinItem.state = coordinator.settings.dynamicIslandPinned ? .on : .off
             menu.addItem(pinItem)
+        } else {
+            let showEdgeItem = NSMenuItem(
+                title: L10n.t("显示边缘岛", "Show Edge Island"),
+                action: #selector(handleEnableEdgeIsland),
+                keyEquivalent: ""
+            )
+            showEdgeItem.target = self
+            menu.addItem(showEdgeItem)
         }
 
         if NSScreen.screens.count > 1 {
@@ -209,6 +221,11 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleToggleStage() {
         coordinator.toggleStageVisibility()
+    }
+
+    @objc private func handleEnableEdgeIsland() {
+        coordinator.isStageHidden = false
+        coordinator.setDockShape(.dynamicIsland)
     }
 
     @objc private func handleTogglePinned() {

@@ -460,7 +460,7 @@ public struct OnboardingPermissionView: View {
                 .keyboardShortcut(.defaultAction)
 
             case .pickApps:
-                Button(L10n.t("下一步 · 上手试一试", "Next · Try It Live")) {
+                Button(L10n.t("下一步 - 上手试一试", "Next - Try It Live")) {
                     prepareSandboxBaselines()
                     moveTo(.tryTrio, forward: true)
                 }
@@ -470,7 +470,7 @@ public struct OnboardingPermissionView: View {
 
             case .tryTrio:
                 let allTried = triedAppRing && triedSplitRing && triedCursorIsland
-                Button(allTried ? L10n.t("全部掌握 · 开启 iRing ✨", "All Set · Launch iRing ✨") : L10n.t("完成引导", "Finish Setup")) {
+                Button(allTried ? L10n.t("全部掌握 - 开启 iRing ✨", "All Set - Launch iRing ✨") : L10n.t("完成引导", "Finish Setup")) {
                     triggerFinaleCeremony()
                 }
                 .buttonStyle(.borderedProminent)
@@ -672,7 +672,7 @@ public struct OnboardingPermissionView: View {
                         icon: "hand.point.up.braille.fill",
                         title: L10n.t("触控板为主", "Trackpad First"),
                         badge: L10n.t("推荐 MacBook", "MacBook"),
-                        detail: L10n.t("按住左 ⌥ 呼出圆环 · ⌥+Space 召浮岛", "Hold Left ⌥ for Ring · ⌥+Space for Island")
+                        detail: L10n.t("按住左 ⌥ 呼出圆环 / ⌥+Space 召浮岛", "Hold Left ⌥ for Ring / ⌥+Space for Island")
                     )
 
                     devicePresetCard(
@@ -680,13 +680,13 @@ public struct OnboardingPermissionView: View {
                         icon: "computermouse.fill",
                         title: L10n.t("外接鼠标为主", "Mouse First"),
                         badge: L10n.t("中键 + 右键", "Mid + Right"),
-                        detail: L10n.t("按住中键呼出圆环 · 轻点右键秒切分屏", "Hold Middle for Ring · Tap Right for Split")
+                        detail: L10n.t("按住中键呼圆环 / 轻点右键召浮岛", "Hold Middle for Ring / Tap Right for Island")
                     )
                 }
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text(L10n.t("浮岛与灵动岛材质", "Island Visual Material"))
+                Text(L10n.t("双岛材质", "Island Material"))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
 
@@ -694,13 +694,13 @@ public struct OnboardingPermissionView: View {
                     themePreviewCard(
                         theme: .obsidian,
                         title: L10n.t("曜石黑", "Obsidian"),
-                        subtitle: L10n.t("深邃沉浸 · 高对比聚焦", "Deep matte black · High contrast")
+                        subtitle: L10n.t("深邃沉浸，高对比聚焦", "Deep matte black, high contrast")
                     )
 
                     themePreviewCard(
                         theme: .appleGlass,
                         title: L10n.t("液态玻璃", "Liquid Glass"),
-                        subtitle: L10n.t("半透高光 · 原生果味通透", "Translucent glass · Specular edge")
+                        subtitle: L10n.t("半透高光，原生果味通透", "Translucent glass, specular edge")
                     )
                 }
             }
@@ -884,6 +884,20 @@ public struct OnboardingPermissionView: View {
                 .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
                 Button {
+                    let result = coordinator.importSystemDockApps(replaceIslandList: false)
+                    if result.addedOrUpdated > 0 {
+                        OnboardingAudioFeedback.shared.playUnlock(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
+                    } else {
+                        OnboardingAudioFeedback.shared.playOptionSelect(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
+                    }
+                } label: {
+                    Label(L10n.t("复制系统 Dock", "Copy Dock"), systemImage: "dock.arrow.down.rectangle")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button {
                     let added = coordinator.addCurrentlyRunningRegularApps(limit: 6)
                     if added > 0 {
                         OnboardingAudioFeedback.shared.playUnlock(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
@@ -919,7 +933,7 @@ public struct OnboardingPermissionView: View {
                 .foregroundStyle(.secondary)
 
                 if ringCount > 8 {
-                    Text(L10n.t("· 建议精简至 ≤8 个以保盲划手感", "· ≤8 recommended for muscle memory"))
+                    Text(L10n.t("（建议精简至 ≤8 个以保盲划手感）", "(≤8 recommended for muscle memory)"))
                         .font(.system(size: 11))
                         .foregroundStyle(.orange)
                 }
@@ -1074,7 +1088,7 @@ public struct OnboardingPermissionView: View {
                 sandboxCard(
                     icon: "capsule.fill",
                     color: .cyan,
-                    title: L10n.t("瞬移光标浮岛", "Teleporting Cursor Island"),
+                    title: L10n.t("光标岛", "Cursor Island"),
                     shortcut: cursorShortcut,
                     instruction: L10n.t("像 Spotlight 一样把整条桌面 Dock 瞬移到指针旁，支持直接拖拽图标分屏。", "Teleports your full Dock right beside your cursor — click, hover, or drag to split."),
                     unlocked: triedCursorIsland
@@ -1266,6 +1280,7 @@ public struct OnboardingPermissionView: View {
         coordinator.updateSettings { s in
             switch preset {
             case .trackpad:
+                s.inputControlMode = .trackpad
                 s.radialTrigger = .optionRightDrag
                 s.radialKeyboardMode = .modifierHold
                 s.radialModifierKey = .leftOption
@@ -1274,6 +1289,7 @@ public struct OnboardingPermissionView: View {
                 s.splitMouseTrigger = .disabled
                 s.ringScrollResizeEnabled = true
             case .mouse:
+                s.inputControlMode = .mouse
                 s.radialTrigger = .middleClickDrag
                 s.radialKeyboardMode = .modifierHold
                 s.radialModifierKey = .leftOption

@@ -161,6 +161,9 @@ public final class IslandDragSplitController {
 
     nonisolated(unsafe) private var localKeyMonitor: Any?
     nonisolated(unsafe) private var globalKeyMonitor: Any?
+    nonisolated(unsafe) private var localMouseUpMonitor: Any?
+    nonisolated(unsafe) private var globalMouseUpMonitor: Any?
+    private var dragWatchdogTimer: Timer?
 
     private let ghostPanelSide: CGFloat = 96
     private let unpinPanelSize = CGSize(width: 196, height: 50)
@@ -196,8 +199,11 @@ public final class IslandDragSplitController {
     }
 
     deinit {
+        dragWatchdogTimer?.invalidate()
         if let localKeyMonitor { NSEvent.removeMonitor(localKeyMonitor) }
         if let globalKeyMonitor { NSEvent.removeMonitor(globalKeyMonitor) }
+        if let localMouseUpMonitor { NSEvent.removeMonitor(localMouseUpMonitor) }
+        if let globalMouseUpMonitor { NSEvent.removeMonitor(globalMouseUpMonitor) }
     }
 
     private static func makeHost<V: View>(_ view: V) -> NSView {
@@ -353,14 +359,19 @@ public final class IslandDragSplitController {
         }
 
         let layout = DisplayGeometry.islandDragSplitTarget(atQuartzPoint: mouseQuartz, on: targetScreen)
-        let baseFrame: CGRect = (targetScreen.id == coordinator.pinnedScreenID)
-            ? coordinator.currentLockedStageFrameQuartz()
-            : DisplayGeometry.fullStageFrameQuartz(on: targetScreen, margin: CGFloat(coordinator.settings.effectiveOuterMargin))
+        let baseFrame: CGRect
+        if layout.isSplitLayout {
+            baseFrame = DisplayGeometry.fullStageFrameQuartz(on: targetScreen, margin: 0)
+        } else {
+            baseFrame = (targetScreen.id == coordinator.pinnedScreenID)
+                ? coordinator.currentLockedStageFrameQuartz()
+                : DisplayGeometry.fullStageFrameQuartz(on: targetScreen, margin: CGFloat(coordinator.settings.effectiveOuterMargin))
+        }
         let targetFrameQuartz = DisplayGeometry.radialLayoutFrameQuartz(
             layout,
             base: baseFrame,
             screen: targetScreen,
-            splitGap: CGFloat(coordinator.settings.splitGap)
+            splitGap: 0
         )
 
         let prevTarget = activeSplitCommit
@@ -713,9 +724,37 @@ public final class IslandDragSplitController {
                 }
             }
         }
+        localMouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+            if let self, self.activeItem != nil {
+                NSCursor.arrow.set()
+                self.endDrag(mouseAppKit: NSEvent.mouseLocation)
+            }
+            return event
+        }
+        globalMouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in
+            Task { @MainActor in
+                if let self, self.activeItem != nil {
+                    NSCursor.arrow.set()
+                    self.endDrag(mouseAppKit: NSEvent.mouseLocation)
+                }
+            }
+        }
+        let timer = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.activeItem != nil else { return }
+                if !CGEventSource.buttonState(.hidSystemState, button: .left) {
+                    NSCursor.arrow.set()
+                    self.endDrag(mouseAppKit: NSEvent.mouseLocation)
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        dragWatchdogTimer = timer
     }
 
     private func removeEscapeMonitor() {
+        dragWatchdogTimer?.invalidate()
+        dragWatchdogTimer = nil
         if let localKeyMonitor {
             NSEvent.removeMonitor(localKeyMonitor)
             self.localKeyMonitor = nil
@@ -723,6 +762,14 @@ public final class IslandDragSplitController {
         if let globalKeyMonitor {
             NSEvent.removeMonitor(globalKeyMonitor)
             self.globalKeyMonitor = nil
+        }
+        if let localMouseUpMonitor {
+            NSEvent.removeMonitor(localMouseUpMonitor)
+            self.localMouseUpMonitor = nil
+        }
+        if let globalMouseUpMonitor {
+            NSEvent.removeMonitor(globalMouseUpMonitor)
+            self.globalMouseUpMonitor = nil
         }
     }
 }

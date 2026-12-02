@@ -16,10 +16,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.4/iRing-v0.1.0-beta.4-macOS-arm64.dmg"><img src="docs/media/btn-download-en.svg" alt="Download the Mac beta (.dmg)" /></a>
+  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.5/iRing-v0.1.0-beta.5-macOS-arm64.dmg"><img src="docs/media/btn-download-en.svg" alt="Download the Mac beta (.dmg)" /></a>
   <br />
-  <a href="https://gitxhui.github.io/iRing/?lang=en">Website</a> · <a href="#install">Homebrew</a> · <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.4/iRing-v0.1.0-beta.4-macOS-arm64.zip">ZIP</a><br />
-  <sub>Free public beta · macOS 15+ · Apple silicon · <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.4">Beta 4 release notes</a></sub>
+  <a href="https://gitxhui.github.io/iRing/?lang=en">Website</a> | <a href="#install">Homebrew</a> | <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.5/iRing-v0.1.0-beta.5-macOS-arm64.zip">ZIP</a><br />
+  <sub>Free public beta | macOS 15+ | Apple silicon | <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.5">Beta 5 release notes</a></sub>
 </p>
 
 <p align="center">
@@ -77,19 +77,19 @@
 
 ### Two ways in: ⌥ or the middle mouse button
 
-Keyboard people hold left **⌥**. Mouse people hold the **middle button**. Both open the same ring at the cursor, and you can remap the mouse trigger to the middle or a side button.
+Keyboard people hold left **⌥**. Mouse people hold the **middle button**. Both open the same ring at the cursor. You can swap **⌥** and **⌥ Tab** roles in one click, or remap mouse triggers to side buttons.
 
 <p align="center"><img src="docs/media/film/entries-en.webp" width="720" alt="Holding ⌥ and holding the middle mouse button both open the same ring" /></p>
 
 ### Switch: point, release
 
-Point at an app and let go — it comes straight to the front. Windows keep their size and stay on their display by default.
+Point at an app and let go — it comes straight to the front, featuring curated ring styles, starlight particles, and an **18-pleat folding-fan** unfold animation. Windows keep their size and stay on their display by default.
 
 <p align="center"><img src="docs/media/film/switch-en.webp" width="720" alt="Pointing at an app in the ring and releasing to switch" /></p>
 
 ### Tile: halves · quarters · full screen
 
-Inside the ring, press **Tab** or tap the trackpad (or use **⌥ + middle button**) to open the tiling ring. Edges give halves, corners give quarters, the centre goes full screen — and you see a preview before you let go.
+Inside the ring, press **Tab** or tap the trackpad (or bind a mouse button/chord) to open the **Split Ring**. Edges give halves, corners give quarters, the centre goes full screen — and you see a preview before you let go.
 
 <p align="center"><img src="docs/media/film/tile-en.webp" width="720" alt="Tiling windows into halves, quarters and full screen with a live preview" /></p>
 
@@ -99,9 +99,9 @@ With the ring open, swipe two fingers or scroll the mouse wheel to resize the se
 
 <p align="center"><img src="docs/media/film/resize-en.webp" width="720" alt="Two-finger swipe resizing a window from 100% to 58% to 84%" /></p>
 
-### The Dynamic Island & Cursor Island (`⌥ + Space`)
+### Edge Island & Cursor Island (`⌥ + Space` / `Mid + Right`)
 
-Collapsed, the Dynamic Island sits slim around the notch and expands on hover with unread badges. Drag any icon off the island to **preview and tile into 9 screen zones** or unpin/quit it cleanly. Press **`⌥ + Space`** anywhere to summon **Cursor Island** — teleporting your full Liquid Glass dock straight to the pointer for slide switching, instant `Q` quit, or drag-to-split, all organized with 3-tier app layering, a 5-tab Settings window, and a 5-layer onboarding walkthrough.
+Collapsed, the **Edge Island** sits slim around the notch while keeping unread badges visible, and expands on hover; drag any icon off the island to **preview and tile into 9 screen zones**, unpin, or quit. Press **`⌥ + Space`** or **hold Middle-Click + tap Right-Click** anywhere to summon **Cursor Island** right under your pointer for slide switching, instant `Q` quit, or drag-to-split. Drag and arrange the **3 Dock zones** (*Pinned Stopped / Pinned Running / Temporary Running*) visually across both islands using presets (*Split Islands / Dock Mode / Cursor Only*) inside the clean 5-tab Settings window.
 
 <p align="center"><img src="docs/media/film/island-en.webp" width="720" alt="The island expanding by the notch, switching by slot and docking to the screen edges" /></p>
 
@@ -114,11 +114,11 @@ Collapsed, the Dynamic Island sits slim around the notch and expands on hover wi
 <table>
   <tr>
     <td width="33%" valign="top"><b>Multi-display aware</b><br /><sub>Switching leaves windows on their own displays, so reference material stays on your second screen.</sub></td>
-    <td width="33%" valign="top"><b>Liquid Glass &amp; Low-Glare Night Mode</b><br /><sub>System / Light / Dark switching with unified nocturnal optical calibration across islands, rings, badges, split previews, and glint effects.</sub></td>
-    <td width="33%" valign="top"><b>Particles &amp; Clean Mode</b><br /><sub>Separate animation speeds for the ring and the island, plus Vivid and distraction-free Clean Mode presets.</sub></td>
+    <td width="33%" valign="top"><b>Liquid Glass &amp; Low-Glare Night Mode</b><br /><sub>System / Light / Dark switching with unified nocturnal optical calibration across both islands, rings, badges, split previews, and glint effects.</sub></td>
+    <td width="33%" valign="top"><b>Curated Effects &amp; Clean Mode</b><br /><sub>18-pleat folding-fan unfold, starlight particles, and Vivid vs distraction-free Clean Mode presets.</sub></td>
   </tr>
   <tr>
-    <td width="33%" valign="top"><b>App order</b><br /><sub>Sort by the order you added apps or by how often you use them, with running apps first.</sub></td>
+    <td width="33%" valign="top"><b>Visual 3-Zone Dock Builder &amp; Smart Split</b><br /><sub>5 streamlined Settings tabs (<em>Controls / Islands / Ring / Split / General</em>) with no-modifier drag snap, open-slot first-priority auto-fill, live center-divider resize, and 3D-flipping trigger cards.</sub></td>
     <td width="33%" valign="top"><b>Switch behaviour</b><br /><sub>Optional "Auto-Fit Window on Switch", "Pull Apps from Other Displays", and a cursor that follows the switched window.</sub></td>
     <td width="33%" valign="top"><b>English &amp; 中文</b><br /><sub>Bilingual interface, and iRing can launch at login.</sub></td>
   </tr>
@@ -130,13 +130,14 @@ Collapsed, the Dynamic Island sits slim around the notch and expands on hover wi
 
 1. Download the DMG and drag **iRing.app** into **Applications**.
 2. Open iRing and allow it in **System Settings → Privacy & Security → Accessibility**.
-3. Hold left **⌥** or the middle mouse button. The ring appears at your cursor.
+3. Hold left **⌥** or the **middle mouse button** for Loop Ring, or use **`⌥ + Space`** / **`Hold Middle + Tap Right`** for Cursor Island.
 
-| | ⌥ key (keyboard / trackpad) | Middle mouse button |
+| | ⌥ key (keyboard / trackpad) | Mouse |
 | --- | --- | --- |
-| **Open the ring** | Hold left **⌥** | Hold the middle button |
+| **Open the ring** | Hold left **⌥** (or swap with `⌥ Tab`) | Hold the **middle button** |
 | **Switch** | Point, release **⌥** | Point, release the button |
-| **Tile** | **Tab** or a trackpad tap while the ring is open | **⌥ + middle button** |
+| **Tile** | **Tab** or a trackpad tap while the ring is open | Side button, or assign to **Mid + Right** |
+| **Cursor Island** | **`⌥ + Space`** | **Hold middle + tap right** (or side button) |
 | **Resize** | Two-finger swipe while the ring is open | Scroll the wheel while the ring is open |
 
 <details>
@@ -146,14 +147,14 @@ Collapsed, the Dynamic Island sits slim around the notch and expands on hover wi
 | Action | Default control |
 | --- | --- |
 | Switch apps | Hold left **⌥** or the middle mouse button, point at an app, release |
-| Tile a window | While holding **⌥**, press **Tab** or tap the trackpad; or **⌥ + middle mouse button** |
+| Tile a window | While holding **⌥**, press **Tab** (one-click swappable with app switch) or tap the trackpad |
 | Resize a window | With the ring open, swipe two fingers or scroll the mouse wheel |
-| Summon Cursor Island at pointer | **⌥ + Space** (glide-select, `Q` to quit, or drag off to tile) |
-| Move the island to the next display | **⌃ + ⌥ + →**, or drag it to another display |
-| Toggle the edge Dynamic Island | Off by default; assign in Controls → More Shortcuts |
-| Jump to an app by island slot | Modifier + **1–9** (off by default; choose ⌘, ⌥, ⌃ and more in Controls settings) |
+| Summon Cursor Island at pointer | **⌥ + Space** or **Hold Middle + Tap Right** (glide-select, `Q` to quit, or drag off to tile) |
+| Move Edge Island to the next display | **⌃ + ⌥ + →**, or drag it to another display |
+| Toggle Edge Island | Off by default; assign in Controls → Global Shortcuts |
+| Jump to an app by Edge Island slot | Modifier + **1–9** (off by default; choose ⌘, ⌥, ⌃ and more in Controls → Global Shortcuts) |
 
-You can also enable a dedicated tiling shortcut in Shortcuts settings, which warns you about conflicts. "Auto-Fit Window on Switch" and "Pull Apps from Other Displays" are separate toggles, both off by default.
+Click any of the 4 trigger cards in Controls settings to 3D-flip straight into its dedicated shortcuts, with automatic conflict detection. "Auto-Fit Window on Switch" and "Pull Apps from Other Displays" are separate toggles in General, both off by default.
 
 </details>
 
@@ -238,7 +239,7 @@ You can also enable a dedicated tiling shortcut in Shortcuts settings, which war
 
 ## Install
 
-- **Manual install.** Download from the [website](https://gitxhui.github.io/iRing/?lang=en) or get the [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.4/iRing-v0.1.0-beta.4-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.4/iRing-v0.1.0-beta.4-macOS-arm64.zip) directly. Drag **iRing.app** to **Applications**.
+- **Manual install.** Download from the [website](https://gitxhui.github.io/iRing/?lang=en) or get the [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.5/iRing-v0.1.0-beta.5-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.5/iRing-v0.1.0-beta.5-macOS-arm64.zip) directly. Drag **iRing.app** to **Applications**.
 - **Homebrew.** Install the same beta from the project's [tap](https://github.com/GitxHui/homebrew-tap).
 
 ```sh
@@ -248,7 +249,7 @@ brew install --cask gitxhui/tap/iring
 Open iRing and enable it in **System Settings → Privacy & Security → Accessibility**.
 
 > [!NOTE]
-> The beta is ad hoc signed and has yet to be notarized by Apple. If macOS blocks the first launch, first check the download against the SHA-256 checksum on the [release page](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.4). For a verified copy, run the following command and reopen the app.
+> The beta is ad hoc signed and has yet to be notarized by Apple. If macOS blocks the first launch, first check the download against the SHA-256 checksum on the [release page](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.5). For a verified copy, run the following command and reopen the app.
 >
 > ```bash
 > xattr -cr /Applications/iRing.app
@@ -270,7 +271,7 @@ Prebuilt packages target Apple silicon (arm64). Intel Mac users can try [buildin
 <summary><b>How do I turn on number-key switching?</b></summary>
 <br />
 
-It's off by default. Enable it in Shortcuts settings and pick a modifier such as ⌘. Then modifier + 1–9 jumps to the app in that slot of the island.
+It's off by default. Enable it in Controls → Global Shortcuts and pick a modifier such as ⌘. Then modifier + 1–9 jumps to the app in that slot of Edge Island.
 
 </details>
 
@@ -286,7 +287,7 @@ Open **System Settings → Privacy & Security → Accessibility**, remove iRing 
 <summary><b>How do I change the triggers?</b></summary>
 <br />
 
-In Shortcuts settings you can change the mouse trigger (middle or side button), enable a dedicated tiling shortcut, and set the number-key modifier. iRing warns you if a shortcut conflicts.
+In Controls settings, click any of the 4 cards (Loop Ring, Split Ring, Cursor Island, Global Shortcuts) to configure keyboard or mouse triggers; iRing warns you if a shortcut conflicts.
 
 </details>
 
@@ -310,10 +311,8 @@ swift run iRingSelfTest
 
 Use `SKIP_INSTALL=1 ./Scripts/build_app.sh` to build without installing into Applications.
 
-<sub>The promo film lives in [`promo/`](promo/): a [Remotion](https://www.remotion.dev/) project where every frame is drawn in code, and the music and sound effects are synthesized by script.</sub>
-
 <p align="center"><img src="docs/media/divider.svg" width="820" alt="" /></p>
 
 <p align="center">
-  <sub><a href="docs/PRODUCT_OVERVIEW.md">Product Overview (中文)</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="LICENSE">MIT License</a> · <a href="https://github.com/GitxHui/iRing/issues">Report an issue</a></sub>
+  <sub><a href="CHANGELOG.md">Changelog</a> | <a href="LICENSE">MIT License</a> | <a href="https://github.com/GitxHui/iRing/issues">Report an issue</a></sub>
 </p>

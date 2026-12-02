@@ -44,6 +44,8 @@ struct DockCanvasHost<Content: View>: View {
 
 /// Non-activating borderless panel hosting the macOS 26 Liquid Glass Dock without stealing typing focus.
 public final class StageDockPanel: NSPanel {
+    public var onPointerActivity: (() -> Void)?
+
     public override var canBecomeKey: Bool { false }
     public override var canBecomeMain: Bool { false }
 
@@ -61,9 +63,25 @@ public final class StageDockPanel: NSPanel {
         self.isMovableByWindowBackground = false
         self.hidesOnDeactivate = false
         self.worksWhenModal = false
+        self.acceptsMouseMovedEvents = true
         self.level = .floating
         self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         self.animationBehavior = .none
+    }
+
+    public override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        onPointerActivity?()
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        onPointerActivity?()
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        onPointerActivity?()
     }
 }
 
@@ -251,6 +269,16 @@ public final class DockPanelController: NSObject {
         hostingView.wantsLayer = true
         hostingView.layer?.backgroundColor = NSColor.clear.cgColor
         hostingView.layer?.shadowOpacity = 0
+        panel.onPointerActivity = { [weak self] in
+            self?.processPointerLocation()
+        }
+        let trackingArea = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: panel,
+            userInfo: nil
+        )
+        hostingView.addTrackingArea(trackingArea)
         panel.contentView = hostingView
     }
 
@@ -675,8 +703,14 @@ public final class DockPanelController: NSObject {
             return event
         }
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
-            Task { @MainActor in
-                self?.processPointerLocation()
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.processPointerLocation()
+                }
+            } else {
+                DispatchQueue.main.async {
+                    self?.processPointerLocation()
+                }
             }
         }
     }
@@ -685,6 +719,16 @@ public final class DockPanelController: NSObject {
         guard !coordinator.isStageHidden, panel.isVisible else {
             if interactionState.pointerInPanel != nil {
                 interactionState.pointerInPanel = nil
+            }
+            return
+        }
+
+        if coordinator.isExternalWindowDragActive {
+            interactionState.pointerInPanel = nil
+            hoverExitWorkItem?.cancel()
+            hoverExitWorkItem = nil
+            if coordinator.isDockPointerHovering {
+                coordinator.setDockPointerHovering(false)
             }
             return
         }
@@ -812,14 +856,9 @@ public final class DockPanelController: NSObject {
                 if !mouseButtonsPressed && !coordinator.isCursorIslandVisible && isTouchingCollapsedIsland {
                     islandCollapseWorkItem?.cancel()
                     islandCollapseWorkItem = nil
-                    if islandExpandWorkItem == nil {
-                        let work = DispatchWorkItem { [weak self] in
-                            self?.islandExpandWorkItem = nil
-                            self?.coordinator.setDynamicIslandExpanded(true)
-                        }
-                        islandExpandWorkItem = work
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
-                    }
+                    islandExpandWorkItem?.cancel()
+                    islandExpandWorkItem = nil
+                    coordinator.setDynamicIslandExpanded(true)
                 } else {
                     islandExpandWorkItem?.cancel()
                     islandExpandWorkItem = nil
@@ -939,6 +978,9 @@ public final class DockPanelController: NSObject {
     // MARK: - Auxiliary Native Windows (Settings & Add App)
 
     public func showSettingsWindow() {
+        coordinator.onCursorIslandDismissRequested?()
+        coordinator.onRadialCancelPendingSession?()
+        coordinator.onSnapOverlaysDismissRequested?()
         if let existing = settingsWindow {
             NSApp.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
@@ -961,6 +1003,9 @@ public final class DockPanelController: NSObject {
     }
 
     public func showAddAppWindow(initialTab: AppManagerTab = .island) {
+        coordinator.onCursorIslandDismissRequested?()
+        coordinator.onRadialCancelPendingSession?()
+        coordinator.onSnapOverlaysDismissRequested?()
         appManagerState.selectedTab = initialTab
         if let existing = addAppWindow {
             NSApp.activate(ignoringOtherApps: true)

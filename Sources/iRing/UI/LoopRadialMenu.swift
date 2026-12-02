@@ -171,7 +171,6 @@ public final class LoopRadialState: ObservableObject {
     @Published public var lockedSplitApp: StageAppItem? = nil
     @Published public var splitSectorIndex: Int? = nil
     @Published public var wedgeRotationDegrees: Double = 0
-    @Published public var pointerDistance: CGFloat = 0
     @Published public var anchorScreenID: String? = nil
     @Published public var sessionApps: [StageAppItem] = []
     @Published public var layoutTarget: RadialLayoutTarget = .stage
@@ -233,6 +232,7 @@ public final class LoopRadialController {
         case none
         case appSwitcher(buttonNumber: Int)
         case splitLayout(buttonNumber: Int)
+        case cursorIsland
     }
 
     private let coordinator: StageCoordinator
@@ -263,10 +263,15 @@ public final class LoopRadialController {
     private var ringCenterAppKit: CGPoint = .zero
     private var holdTimer: DispatchWorkItem?
     private var sessionGeneration: UInt64 = 0
+    private var sessionOnScreenWindowFrames: [pid_t: CGRect]? = nil
+    private var sessionRunningPIDByBundleID: [String: pid_t]? = nil
+    private var didResolveSessionOpenSlot = false
+    private var sessionOpenSlot: AXWindowController.ComplementaryFillTarget? = nil
     /// Latest pointer seen this session (AppKit coords); preferred over NSEvent.mouseLocation.
     var lastPointerAppKit: CGPoint?
     private var previewHideWork: DispatchWorkItem?
     private var ringHideWork: DispatchWorkItem?
+    private var sessionWatchdogTimer: Timer?
     private var scrollAccumulator: CGFloat = 0
     private var lastScrollStepUptime: TimeInterval = 0
     private let deadzoneRadius: CGFloat = 22
@@ -303,6 +308,7 @@ public final class LoopRadialController {
     }
 
     deinit {
+        sessionWatchdogTimer?.invalidate()
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
         if let tap = cgEventTap {
@@ -328,12 +334,50 @@ public final class LoopRadialController {
         endTriggerSession(commit: false)
     }
 
+    /// Opens the Loop App Ring latched and pre-targeted to fill `frameQuartz` on `screenID`.
+    public func openAppRingToFill(
+        frameQuartz: CGRect,
+        screenID: String,
+        anchorAppKit: CGPoint,
+        excludingBundleID: String? = nil
+    ) {
+        coordinator.onCursorIslandDismissRequested?()
+        coordinator.onSnapOverlaysDismissRequested?()
+        if triggerSource != .none || state.isVisible {
+            endTriggerSession(commit: false)
+        }
+        refreshEventTapIfTrusted()
+        prepareTriggerSnapshot()
+        downMouseAppKit = anchorAppKit
+        lastPointerAppKit = anchorAppKit
+
+        var fillApps = coordinator.ringEditorApps
+        if let excludingBundleID {
+            let filtered = fillApps.filter { $0.bundleIdentifier != excludingBundleID }
+            if !filtered.isEmpty {
+                fillApps = filtered
+            }
+        }
+        state.sessionApps = Array(fillApps.prefix(coordinator.settings.radialMaxAppCount))
+
+        triggerSource = .keyboardCombo
+        isHoldingTrigger = false
+        isKeyboardLatched = true
+        activeButtonNumber = -1
+        state.anchorScreenID = screenID
+        state.pendingFillFrameQuartz = frameQuartz
+        state.mode = .appSwitcher
+        state.selectedIndex = nil
+        revealRing(centeredNear: anchorAppKit)
+        updatePreview()
+    }
+
     public func refreshEventTapIfTrusted() {
         guard cgEventTap == nil, AXWindowController.isAccessibilityTrusted(promptIfNeeded: false) else { return }
         let eventTypes: [CGEventType] = [
             .otherMouseDown, .otherMouseDragged, .otherMouseUp,
             .rightMouseDown, .rightMouseDragged, .rightMouseUp,
-            .leftMouseDown, .flagsChanged, .scrollWheel, .keyDown
+            .leftMouseDown, .mouseMoved, .flagsChanged, .scrollWheel, .keyDown
         ]
         let mask: CGEventMask = eventTypes.reduce(0) { $0 | (1 << $1.rawValue) }
 
@@ -365,26 +409,38 @@ public final class LoopRadialController {
                     }
                     return Unmanaged.passUnretained(event)
 
-                case .otherMouseDragged, .otherMouseUp:
+                case .otherMouseDragged:
                     let btn = Int(event.getIntegerValueField(.mouseEventButtonNumber))
-                    guard controller.tapShouldCaptureOtherMouse(buttonNumber: btn) else {
-                        return Unmanaged.passUnretained(event)
-                    }
-                    // The tap swallows these events, so NSEvent.mouseLocation stops updating;
-                    // read the pointer from the event itself (Quartz, top-left origin).
                     let quartz = event.location
-                    let nsFlags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
-                    if type == .otherMouseDragged {
-                        DispatchQueue.main.async { controller.handlePointerMoved(quartzLocation: quartz) }
-                        return nil
+                    let capture = MainActor.assumeIsolated { () -> (shouldHandle: Bool, shouldSwallow: Bool, generation: UInt64) in
+                        let res = controller.tapCaptureOtherMouseDragged(buttonNumber: btn)
+                        if res.shouldHandle {
+                            controller.handlePointerMoved(quartzLocation: quartz, expectedGeneration: res.generation)
+                        }
+                        return res
                     }
+                    return capture.shouldSwallow ? nil : Unmanaged.passUnretained(event)
+
+                case .mouseMoved:
+                    let quartz = event.location
                     MainActor.assumeIsolated {
-                        controller.lastPointerAppKit = controller.appKitPoint(fromQuartz: quartz)
-                        controller.handleMouseTriggerUp(flags: nsFlags)
+                        if controller.isHoldingTrigger || controller.isKeyboardLatched {
+                            controller.handlePointerMoved(quartzLocation: quartz, expectedGeneration: controller.sessionGeneration)
+                        }
                     }
-                    // Never swallow the button-up: the matching down was passed through, and
-                    // eating the up leaves the session believing the button is still held
-                    // (NSEvent.pressedMouseButtons stuck), which blocks island auto-collapse.
+                    return Unmanaged.passUnretained(event)
+
+                case .otherMouseUp:
+                    let btn = Int(event.getIntegerValueField(.mouseEventButtonNumber))
+                    if btn >= 2 {
+                        let quartz = event.location
+                        let nsFlags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
+                        MainActor.assumeIsolated {
+                            controller.handleTapOtherMouseUp(buttonNumber: btn, quartzLocation: quartz, flags: nsFlags)
+                        }
+                    }
+                    // Never swallow the button-up: eating the up leaves NSEvent.pressedMouseButtons
+                    // stuck and blocks island auto-collapse.
                     return Unmanaged.passUnretained(event)
 
                 case .rightMouseDown:
@@ -460,13 +516,13 @@ public final class LoopRadialController {
                         return nil
                     } else if controller.tapShouldPromotePendingHoldWithTab(keyCode: code, flags: nsFlags) {
                         if !isAutoRepeat {
-                            MainActor.assumeIsolated { controller.promotePendingModifierHoldToSplitRing() }
+                            MainActor.assumeIsolated { controller.promotePendingModifierHoldWithTab() }
                         }
                         return nil
                     } else if controller.tapShouldPromotePendingHoldToCursorIsland(keyCode: code, isAutoRepeat: isAutoRepeat, flags: nsFlags) {
                         return nil
                     } else if !isAutoRepeat && controller.tapShouldStartOptionTabSplit(keyCode: code, flags: nsFlags) {
-                        MainActor.assumeIsolated { controller.beginOptionTabSplitSession() }
+                        MainActor.assumeIsolated { controller.beginOptionTabSession() }
                         return nil
                     } else if controller.tapCancelPendingModifierHoldIfNeeded() {
                         return Unmanaged.passUnretained(event)
@@ -507,6 +563,22 @@ public final class LoopRadialController {
             break
         }
 
+        if coordinator.settings.cursorIslandEnabled {
+            switch coordinator.settings.cursorIslandMouseTrigger {
+            case .optionMiddle:
+                if buttonNumber == 2 && flags.contains(.option) {
+                    return .cursorIsland
+                }
+            case .customMouse:
+                if buttonNumber == coordinator.settings.cursorIslandCustomMouseButton
+                    && portableModifiers(from: flags) == coordinator.settings.cursorIslandCustomMouseModifiers {
+                    return .cursorIsland
+                }
+            case .optionScroll, .optionRight, .disabled:
+                break
+            }
+        }
+
         switch coordinator.settings.radialTrigger {
         case .middleClickDrag:
             return buttonNumber == 2 ? .appSwitcher(buttonNumber: 2) : .none
@@ -537,6 +609,22 @@ public final class LoopRadialController {
             break
         }
 
+        if coordinator.settings.cursorIslandEnabled {
+            switch coordinator.settings.cursorIslandMouseTrigger {
+            case .optionRight:
+                if flags.contains(.option) {
+                    return .cursorIsland
+                }
+            case .customMouse:
+                if coordinator.settings.cursorIslandCustomMouseButton == 1
+                    && portableModifiers(from: flags) == coordinator.settings.cursorIslandCustomMouseModifiers {
+                    return .cursorIsland
+                }
+            case .optionMiddle, .optionScroll, .disabled:
+                break
+            }
+        }
+
         switch coordinator.settings.radialTrigger {
         case .optionRightDrag:
             return flags.contains(.option) ? .appSwitcher(buttonNumber: 1) : .none
@@ -565,6 +653,11 @@ public final class LoopRadialController {
     }
 
     private func handleMouseChordRightClick() {
+        if coordinator.settings.mouseChordAction == .cursorIsland && coordinator.settings.cursorIslandEnabled {
+            endTriggerSession(commit: false)
+            coordinator.onCursorIslandSummonRequested?(nil)
+            return
+        }
         if !state.isVisible {
             holdTimer?.cancel()
             holdTimer = nil
@@ -589,6 +682,9 @@ public final class LoopRadialController {
         case .appSwitcher(let b):
             preemptPendingModifierHoldForMouseTrigger()
             beginTriggerSession(buttonNumber: b)
+        case .cursorIsland:
+            preemptPendingModifierHoldForMouseTrigger()
+            coordinator.onCursorIslandSummonRequested?(nil)
         case .none:
             if case .mouse = triggerSource {
                 return
@@ -599,7 +695,7 @@ public final class LoopRadialController {
 
     private func handleTapRightMouseDown(flags: NSEvent.ModifierFlags) -> Bool {
         // Ergonomic two-finger mouse chord: while holding Middle-Click or a side button for the Ring,
-        // tapping Right-Click toggles directly into/out of Split Ring without leaking a context menu.
+        // tapping Right-Click triggers the configured chord action (Cursor Island or Split Ring) cleanly.
         if case .mouse(let activeBtn) = triggerSource, activeBtn != 1, isHoldingTrigger {
             swallowNextRightMouseUp = true
             swallowRightMouseUpDeadline = ProcessInfo.processInfo.systemUptime + 5.0
@@ -622,6 +718,12 @@ public final class LoopRadialController {
             preemptPendingModifierHoldForMouseTrigger()
             beginTriggerSession(buttonNumber: b)
             return false
+        case .cursorIsland:
+            swallowNextRightMouseUp = true
+            swallowRightMouseUpDeadline = ProcessInfo.processInfo.systemUptime + 5.0
+            preemptPendingModifierHoldForMouseTrigger()
+            coordinator.onCursorIslandSummonRequested?(nil)
+            return true
         case .none:
             _ = tapCancelPendingModifierHoldIfNeeded()
             return false
@@ -629,11 +731,12 @@ public final class LoopRadialController {
     }
 
     private func handleTapRightMouseDragged(quartzLocation: CGPoint) -> Bool {
-        if swallowNextRightMouseUp || (state.isVisible && triggerSource == .mouse(buttonNumber: 1)) {
-            DispatchQueue.main.async { self.handlePointerMoved(quartzLocation: quartzLocation) }
+        let activeSession = (isHoldingTrigger || isKeyboardLatched) && triggerSource != .none
+        if activeSession && (swallowNextRightMouseUp || (state.isVisible && triggerSource == .mouse(buttonNumber: 1))) {
+            handlePointerMoved(quartzLocation: quartzLocation, expectedGeneration: sessionGeneration)
             return true
         }
-        return false
+        return swallowNextRightMouseUp
     }
 
     private func handleTapRightMouseUp(quartzLocation: CGPoint, flags: NSEvent.ModifierFlags) -> Bool {
@@ -650,15 +753,27 @@ public final class LoopRadialController {
         return false
     }
 
-    private nonisolated func tapShouldStartOptionScrollSplit(flags: NSEvent.ModifierFlags) -> Bool {
-        false
+    private func tapCaptureOtherMouseDragged(buttonNumber: Int) -> (shouldHandle: Bool, shouldSwallow: Bool, generation: UInt64) {
+        guard isHoldingTrigger,
+              case .mouse(let activeBtn) = triggerSource,
+              activeBtn == buttonNumber
+        else {
+            return (false, false, 0)
+        }
+        return (true, state.isVisible, sessionGeneration)
     }
 
-    private nonisolated func tapShouldCaptureOtherMouse(buttonNumber: Int) -> Bool {
-        MainActor.assumeIsolated {
-            guard state.isVisible, case .mouse(let activeBtn) = triggerSource else { return false }
-            return activeBtn == buttonNumber
-        }
+    private func handleTapOtherMouseUp(buttonNumber: Int, quartzLocation: CGPoint, flags: NSEvent.ModifierFlags) {
+        guard case .mouse(let activeBtn) = triggerSource,
+              activeBtn == buttonNumber,
+              !isResizeModifierLatched
+        else { return }
+        lastPointerAppKit = appKitPoint(fromQuartz: quartzLocation)
+        handleMouseTriggerUp(flags: flags)
+    }
+
+    private nonisolated func tapShouldStartOptionScrollSplit(flags: NSEvent.ModifierFlags) -> Bool {
+        false
     }
 
     private nonisolated func tapShouldConsumeLeftClick() -> Bool {
@@ -721,8 +836,8 @@ public final class LoopRadialController {
                   !isOptionTabAlreadyBoundByCustomHotkey(),
                   flags.intersection([.control, .option, .shift, .command]) == .option
             else { return false }
-            // Only promote Option App Ring holds (Left/Right ⌥ + Tab -> Split Ring); pass through ⌃ + Tab to apps/browsers.
-            if case .modifierHold(let modKey, false) = triggerSource {
+            // Promote Option hold + Tab into its complementary role (App Ring <-> Split Ring).
+            if case .modifierHold(let modKey, _) = triggerSource {
                 return modKey == .leftOption || modKey == .rightOption
             }
             return false
@@ -742,14 +857,19 @@ public final class LoopRadialController {
         }
     }
 
-    private func promotePendingModifierHoldToSplitRing() {
-        guard !state.isVisible, case .modifierHold = triggerSource else { return }
+    private func promotePendingModifierHoldWithTab() {
+        guard !state.isVisible, case .modifierHold(_, let isSplitHold) = triggerSource else { return }
         coordinator.onCursorIslandDismissRequested?()
         holdTimer?.cancel()
         holdTimer = nil
-        configureSplitCursorHitTest()
-        revealRing(centeredNear: downMouseAppKit)
-        updatePreview()
+        if isSplitHold {
+            state.mode = .appSwitcher
+            revealRing(centeredNear: downMouseAppKit)
+        } else {
+            configureSplitCursorHitTest()
+            revealRing(centeredNear: downMouseAppKit)
+            updatePreview()
+        }
     }
 
     private nonisolated func tapCancelPendingModifierHoldIfNeeded() -> Bool {
@@ -818,6 +938,7 @@ public final class LoopRadialController {
         isHoldingTrigger = false
         isKeyboardLatched = true
         scrollAccumulator = 0
+        stopSessionWatchdog()
     }
 
     func handleMouseTriggerUp(flags: NSEvent.ModifierFlags) {
@@ -872,6 +993,25 @@ public final class LoopRadialController {
             break
         }
 
+        if coordinator.settings.cursorIslandEnabled {
+            switch coordinator.settings.cursorIslandMouseTrigger {
+            case .optionMiddle:
+                if !isRight && btn == 2 && optHeld { return .cursorIsland }
+            case .optionRight:
+                if isRight && optHeld { return .cursorIsland }
+            case .customMouse:
+                if coordinator.settings.cursorIslandCustomMouseButton == 1 {
+                    if isRight && mods == coordinator.settings.cursorIslandCustomMouseModifiers {
+                        return .cursorIsland
+                    }
+                } else if !isRight && btn == coordinator.settings.cursorIslandCustomMouseButton && mods == coordinator.settings.cursorIslandCustomMouseModifiers {
+                    return .cursorIsland
+                }
+            case .optionScroll, .disabled:
+                break
+            }
+        }
+
         switch coordinator.settings.radialTrigger {
         case .disabled:
             return .none
@@ -905,12 +1045,15 @@ public final class LoopRadialController {
             case .appSwitcher(let btn):
                 preemptPendingModifierHoldForMouseTrigger()
                 beginTriggerSession(buttonNumber: btn)
+            case .cursorIsland:
+                preemptPendingModifierHoldForMouseTrigger()
+                coordinator.onCursorIslandSummonRequested?(nil)
             case .none:
                 break
             }
 
         case .otherMouseDragged, .rightMouseDragged, .mouseMoved:
-            guard isHoldingTrigger || isKeyboardLatched else { return }
+            guard cgEventTap == nil, (isHoldingTrigger || isKeyboardLatched) else { return }
             let btn = (event.type == .rightMouseDragged) ? 1 : event.buttonNumber
             if event.type != .mouseMoved {
                 guard case .mouse(let activeBtn) = triggerSource, btn == activeBtn else { return }
@@ -953,7 +1096,7 @@ public final class LoopRadialController {
             }
             if tapShouldPromotePendingHoldWithTab(keyCode: code, flags: event.modifierFlags) {
                 if !event.isARepeat {
-                    promotePendingModifierHoldToSplitRing()
+                    promotePendingModifierHoldWithTab()
                 }
                 return
             }
@@ -961,7 +1104,7 @@ public final class LoopRadialController {
                 return
             }
             if !event.isARepeat && tapShouldStartOptionTabSplit(keyCode: code, flags: event.modifierFlags) {
-                beginOptionTabSplitSession()
+                beginOptionTabSession()
                 return
             }
             splitDoubleTapArmedKeyCode = nil
@@ -997,9 +1140,10 @@ public final class LoopRadialController {
         isResizeModifierHeld = false
         isResizeModifierLatched = false
         lastResizePointerAppKit = nil
-        if coordinator.settings.showNotificationBadges {
-            coordinator.refreshRuntimeInfo()
-        }
+        sessionOnScreenWindowFrames = nil
+        sessionRunningPIDByBundleID = nil
+        didResolveSessionOpenSlot = false
+        sessionOpenSlot = nil
 
         let screens = DisplayGeometry.allScreens()
         let primaryH = DisplayGeometry.primaryScreenHeight()
@@ -1021,7 +1165,6 @@ public final class LoopRadialController {
         state.pendingFillFrameQuartz = nil
         state.customWindowScale = 1.0
         state.isResizeModifierActiveUI = false
-        state.pointerDistance = 0
         state.layoutTarget = .stage
     }
 
@@ -1065,9 +1208,10 @@ public final class LoopRadialController {
         configureSplitCursorHitTest()
         revealRing(centeredNear: downMouseAppKit)
         updatePreview()
+        startSessionWatchdog()
     }
 
-    private func beginOptionTabSplitSession() {
+    private func beginOptionTabSession() {
         guard triggerSource == .none, !coordinator.isHotkeysSuspended else { return }
         coordinator.onCursorIslandDismissRequested?()
         triggerSource = .optionTabSplit
@@ -1075,9 +1219,15 @@ public final class LoopRadialController {
         isKeyboardLatched = false
         activeButtonNumber = -1
         prepareTriggerSnapshot()
-        configureSplitCursorHitTest()
-        revealRing(centeredNear: downMouseAppKit)
-        updatePreview()
+        if coordinator.settings.optionKeyboardRole == .holdSplitTabApp {
+            state.mode = .appSwitcher
+            revealRing(centeredNear: downMouseAppKit)
+        } else {
+            configureSplitCursorHitTest()
+            revealRing(centeredNear: downMouseAppKit)
+            updatePreview()
+        }
+        startSessionWatchdog()
     }
 
     private func beginOptionScrollSplitSession(delta: CGFloat, precise: Bool) {
@@ -1102,12 +1252,17 @@ public final class LoopRadialController {
         activeButtonNumber = buttonNumber
         prepareTriggerSnapshot()
 
-        let timer = DispatchWorkItem { [weak self] in
-            guard let self, self.isHoldingTrigger, !self.state.isVisible else { return }
-            self.revealRing(centeredNear: self.downMouseAppKit)
+        if buttonNumber >= 3 || coordinator.settings.radialTrigger == .optionMiddleClick {
+            revealRing(centeredNear: downMouseAppKit)
+        } else {
+            let timer = DispatchWorkItem { [weak self] in
+                guard let self, self.isHoldingTrigger, !self.state.isVisible else { return }
+                self.revealRing(centeredNear: self.downMouseAppKit)
+            }
+            holdTimer = timer
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.075, execute: timer)
         }
-        holdTimer = timer
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: timer)
+        startSessionWatchdog()
     }
 
     private func handleKeyboardComboPressed() {
@@ -1142,6 +1297,7 @@ public final class LoopRadialController {
         } else if state.isVisible {
             isKeyboardLatched = true
             isHoldingTrigger = false
+            stopSessionWatchdog()
         } else {
             endTriggerSession(commit: false)
         }
@@ -1181,13 +1337,14 @@ public final class LoopRadialController {
         } else if state.isVisible {
             isKeyboardLatched = true
             isHoldingTrigger = false
+            stopSessionWatchdog()
         } else {
             endTriggerSession(commit: false)
         }
     }
 
     private func handleLatchedLeftClick() {
-        guard state.isVisible else { return }
+        guard state.isVisible, triggerSource != .none else { return }
         if isHoldingTrigger && state.mode == .appSwitcher {
             toggleSplitRingMode()
             return
@@ -1371,6 +1528,7 @@ public final class LoopRadialController {
                     configureSplitCursorHitTest()
                     revealRing(centeredNear: downMouseAppKit)
                     updatePreview()
+                    startSessionWatchdog()
                     return
                 } else {
                     splitDoubleTapArmedKeyCode = keyCode
@@ -1392,7 +1550,8 @@ public final class LoopRadialController {
                 self.updatePreview()
             }
             holdTimer = timer
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: timer)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: timer)
+            startSessionWatchdog()
             return
         }
 
@@ -1412,7 +1571,8 @@ public final class LoopRadialController {
             self.revealRing(centeredNear: self.downMouseAppKit)
         }
         holdTimer = timer
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24, execute: timer)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: timer)
+        startSessionWatchdog()
     }
 
     private func performHaptic(_ pattern: NSHapticFeedbackManager.FeedbackPattern) {
@@ -1421,6 +1581,8 @@ public final class LoopRadialController {
     }
 
     private func revealRing(centeredNear anchorAppKit: CGPoint) {
+        coordinator.onCursorIslandDismissRequested?()
+        coordinator.onSnapOverlaysDismissRequested?()
         ringHideWork?.cancel()
         ringHideWork = nil
         let panelSize = LoopArtworkMetrics.panelSize(for: coordinator.settings)
@@ -1465,7 +1627,10 @@ public final class LoopRadialController {
         CGPoint(x: p.x, y: DisplayGeometry.primaryScreenHeight() - p.y)
     }
 
-    func handlePointerMoved(quartzLocation: CGPoint? = nil) {
+    func handlePointerMoved(quartzLocation: CGPoint? = nil, expectedGeneration: UInt64? = nil) {
+        guard isHoldingTrigger || isKeyboardLatched, triggerSource != .none else { return }
+        if let expectedGeneration, expectedGeneration != sessionGeneration { return }
+
         // Events coming from our own tap are authoritative; the pressed-button poll and
         // NSEvent.mouseLocation can both be stale while the tap is swallowing the drag.
         if !isResizeModifierLatched, quartzLocation == nil, case .mouse(let btn) = triggerSource, btn >= 0 {
@@ -1505,7 +1670,7 @@ public final class LoopRadialController {
         }
         if !state.isVisible {
             let moved = hypot(current.x - downMouseAppKit.x, current.y - downMouseAppKit.y)
-            guard moved >= 8.0 else { return }
+            guard moved >= 4.0 else { return }
             holdTimer?.cancel()
             if case .modifierHold(_, true) = triggerSource {
                 configureSplitCursorHitTest()
@@ -1528,17 +1693,16 @@ public final class LoopRadialController {
             itemCount: count,
             deadzoneRadius: deadzoneRadius
         )
-        state.pointerDistance = result.distance
 
         guard state.selectedIndex != result.index else { return }
         let speed = coordinator.settings.ringAnimationSpeed
-        let springResp = max(0.14, speed.ringSpringResponse * 0.85)
+        let springResp = max(0.06, speed.ringSpringResponse * 0.36)
         if let idx = result.index {
             let nextDeg = Self.shortestTargetDegrees(from: state.wedgeRotationDegrees, toIndex: idx, count: count)
             if state.selectedIndex == nil || speed.isInstant {
                 state.wedgeRotationDegrees = nextDeg
             } else {
-                withAnimation(.interactiveSpring(response: springResp, dampingFraction: 0.80)) {
+                withAnimation(.interactiveSpring(response: springResp, dampingFraction: 0.90)) {
                     state.wedgeRotationDegrees = nextDeg
                 }
             }
@@ -1547,7 +1711,7 @@ public final class LoopRadialController {
         if speed.isInstant {
             state.selectedIndex = result.index
         } else {
-            withAnimation(.interactiveSpring(response: springResp, dampingFraction: 0.78)) {
+            withAnimation(.interactiveSpring(response: springResp, dampingFraction: 0.90)) {
                 state.selectedIndex = result.index
             }
         }
@@ -1561,20 +1725,19 @@ public final class LoopRadialController {
             deadzoneRadius: deadzoneRadius,
             centerDefault: .maximize
         )
-        state.pointerDistance = hypot(currentAppKit.x - ringCenterAppKit.x, currentAppKit.y - ringCenterAppKit.y)
         let changedSector = state.splitSectorIndex != res.sectorIndex
         let changedTarget = state.layoutTarget != res.target
 
         guard changedSector || changedTarget else { return }
 
         let speed = coordinator.settings.ringAnimationSpeed
-        let springResp = max(0.14, speed.ringSpringResponse * 0.82)
+        let springResp = max(0.06, speed.ringSpringResponse * 0.36)
         if let sector = res.sectorIndex {
             let nextDeg = Self.shortestTargetDegrees(from: state.wedgeRotationDegrees, toIndex: sector, count: 8)
             if state.splitSectorIndex == nil || speed.isInstant {
                 state.wedgeRotationDegrees = nextDeg
             } else {
-                withAnimation(.interactiveSpring(response: springResp, dampingFraction: 0.80)) {
+                withAnimation(.interactiveSpring(response: springResp, dampingFraction: 0.90)) {
                     state.wedgeRotationDegrees = nextDeg
                 }
             }
@@ -1583,7 +1746,7 @@ public final class LoopRadialController {
             state.splitSectorIndex = res.sectorIndex
             state.layoutTarget = res.target
         } else {
-            withAnimation(.interactiveSpring(response: springResp, dampingFraction: 0.78)) {
+            withAnimation(.interactiveSpring(response: springResp, dampingFraction: 0.90)) {
                 state.splitSectorIndex = res.sectorIndex
                 state.layoutTarget = res.target
             }
@@ -1663,6 +1826,7 @@ public final class LoopRadialController {
     }
 
     func handleKey(_ keyCode: Int) {
+        guard (isHoldingTrigger || isKeyboardLatched), triggerSource != .none, state.isVisible else { return }
         switch keyCode {
         case 48:
             if state.mode == .appSwitcher && state.selectedIndex == nil {
@@ -1745,21 +1909,73 @@ public final class LoopRadialController {
             && !isResizeModifierLatched
     }
 
+    private func pidForBundleID(_ bundleID: String) -> pid_t? {
+        if sessionRunningPIDByBundleID == nil {
+            var pidMap: [String: pid_t] = [:]
+            for app in NSWorkspace.shared.runningApplications {
+                if let bid = app.bundleIdentifier, pidMap[bid] == nil {
+                    pidMap[bid] = app.processIdentifier
+                }
+            }
+            sessionRunningPIDByBundleID = pidMap
+        }
+        return sessionRunningPIDByBundleID?[bundleID]
+    }
+
+    /// When a screen already has one half/two-thirds split window and an open complementary slot,
+    /// switching to another app in Loop Ring treats filling that open slot as top priority,
+    /// so the ring preview tracks the complementary split slot instead of the app's old window/layout.
+    private func activeAutoFillSlotForSelectedApp() -> AXWindowController.ComplementaryFillTarget? {
+        guard state.mode == .appSwitcher,
+              state.layoutTarget == .stage,
+              state.pendingFillFrameQuartz == nil,
+              coordinator.settings.splitAutoFillEnabled,
+              AXWindowController.isAccessibilityTrusted(promptIfNeeded: false)
+        else { return nil }
+
+        if !didResolveSessionOpenSlot {
+            didResolveSessionOpenSlot = true
+            let screens = DisplayGeometry.allScreens()
+            let activeScr = (state.anchorScreenID.flatMap { id in screens.first(where: { $0.id == id }) })
+                ?? coordinator.resolvedScreen()
+            sessionOpenSlot = activeScr.flatMap { AXWindowController.detectOpenComplementarySlot(on: $0) }
+        }
+        guard let slot = sessionOpenSlot else { return nil }
+
+        let apps = state.sessionApps.isEmpty ? coordinator.radialDisplayedApps : state.sessionApps
+        if let idx = state.selectedIndex, idx >= 0, idx < apps.count {
+            let targetBID = apps[idx].bundleIdentifier
+            if let pid = pidForBundleID(targetBID), pid == slot.anchor.pid {
+                return nil
+            }
+        }
+        return slot
+    }
+
     private func resolvedPreviewFrameQuartz() -> CGRect? {
         if let pinned = state.pendingFillFrameQuartz {
             return pinned
+        }
+        if let autoSlot = activeAutoFillSlotForSelectedApp() {
+            guard state.customWindowScale < 0.999 else {
+                return autoSlot.fillFrameQuartz
+            }
+            return DisplayGeometry.scaledFrameQuartz(
+                autoSlot.fillFrameQuartz,
+                scale: state.customWindowScale,
+                within: autoSlot.fillFrameQuartz,
+                anchor: .stage
+            )
         }
         if isPreservingAppSwitchPreview {
             let apps = state.sessionApps.isEmpty ? coordinator.radialDisplayedApps : state.sessionApps
             if let idx = state.selectedIndex, idx >= 0, idx < apps.count {
                 let targetBID = apps[idx].bundleIdentifier
-                if let running = AXWindowController.runningApp(bundleIdentifier: targetBID) {
-                    let win = coordinator.isAccessibilityTrusted
-                        ? AXWindowController.primaryWindow(for: running.processIdentifier)
-                        : nil
-                    let existingFrame = win.flatMap { AXWindowController.frame(of: $0) }
-                        ?? AXWindowController.onScreenWindowFramesQuartz(for: running.processIdentifier).first
-                    if let existingFrame, !existingFrame.isEmpty {
+                if let pid = pidForBundleID(targetBID) {
+                    if sessionOnScreenWindowFrames == nil {
+                        sessionOnScreenWindowFrames = AXWindowController.allOnScreenPrimaryWindowFramesQuartz()
+                    }
+                    if let existingFrame = sessionOnScreenWindowFrames?[pid], !existingFrame.isEmpty {
                         let screens = DisplayGeometry.allScreens()
                         let winScreenID = DisplayGeometry.screen(containingQuartzRect: existingFrame, screens: screens)?.id
                         let dockScreen = (state.anchorScreenID.flatMap { id in screens.first(where: { $0.id == id }) })
@@ -1818,7 +2034,7 @@ public final class LoopRadialController {
 
         let screens = DisplayGeometry.allScreens()
         let screenInfo: DisplayGeometry.ScreenInfo?
-        if isPreservingAppSwitchPreview {
+        if isPreservingAppSwitchPreview && activeAutoFillSlotForSelectedApp() == nil {
             screenInfo = DisplayGeometry.screen(containingQuartzRect: frameQ, screens: screens)
                 ?? (state.anchorScreenID.flatMap { id in screens.first(where: { $0.id == id }) })
                 ?? screens.first
@@ -1878,6 +2094,8 @@ public final class LoopRadialController {
     }
 
     private func hidePreview() {
+        previewHideWork?.cancel()
+        previewHideWork = nil
         guard state.previewVisible || previewPanel.isVisible else { return }
         let speed = coordinator.settings.ringAnimationSpeed
         if speed.isInstant {
@@ -1970,6 +2188,12 @@ public final class LoopRadialController {
             return
         }
 
+        stopSessionWatchdog()
+        sessionGeneration &+= 1
+        sessionOnScreenWindowFrames = nil
+        sessionRunningPIDByBundleID = nil
+        didResolveSessionOpenSlot = false
+        sessionOpenSlot = nil
         triggerSource = .none
         isHoldingTrigger = false
         isKeyboardLatched = false
@@ -1994,6 +2218,11 @@ public final class LoopRadialController {
             state.isResizeModifierActiveUI = false
             state.mode = .appSwitcher
             state.sessionApps = []
+            ringHideWork?.cancel()
+            ringHideWork = nil
+            ringPanel.alphaValue = 0
+            ringPanel.orderOut(nil)
+            hidePreview()
             return
         }
 
@@ -2007,6 +2236,8 @@ public final class LoopRadialController {
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let effectiveStyle = reduceMotion ? AppearAnimationStyle.flash : coordinator.settings.appearAnimationStyle
         if speed.isInstant || effectiveStyle == .flash {
+            ringHideWork?.cancel()
+            ringHideWork = nil
             state.isVisible = false
             state.selectedIndex = nil
             state.committedIndex = nil
@@ -2038,8 +2269,12 @@ public final class LoopRadialController {
                 state.isVisible = false
             }
             let generation = sessionGeneration
+            ringHideWork?.cancel()
             let work = DispatchWorkItem { [weak self] in
-                guard let self, !self.state.isVisible else { return }
+                guard let self else { return }
+                self.ringHideWork = nil
+                guard !self.state.isVisible else { return }
+                self.ringPanel.alphaValue = 0
                 self.ringPanel.orderOut(nil)
                 if self.sessionGeneration == generation {
                     self.state.committedIndex = nil
@@ -2076,6 +2311,7 @@ public final class LoopRadialController {
             let sourceRect = CGRect(x: cx - iconSide * 0.5, y: cy - iconSide * 0.5, width: iconSide, height: iconSide)
             coordinator.switchToApp(
                 bundleID: ordered[idx].bundleIdentifier,
+                preferredScreenID: screenID,
                 overrideFrameQuartz: frame,
                 sourceIconRectAppKit: sourceRect,
                 isSplitLayout: passOverrideFrameForApp
@@ -2107,6 +2343,63 @@ public final class LoopRadialController {
             } else {
                 coordinator.applySplitLayoutToFrontmostWindow(layout: layout, screenID: screenID, overrideFrameQuartz: targetFrame)
             }
+        }
+    }
+
+    // MARK: - Active Session HID Watchdog
+
+    private func startSessionWatchdog() {
+        stopSessionWatchdog()
+        let timer = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.checkSessionWatchdog()
+            }
+        }
+        sessionWatchdogTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func stopSessionWatchdog() {
+        sessionWatchdogTimer?.invalidate()
+        sessionWatchdogTimer = nil
+    }
+
+    private func checkSessionWatchdog() {
+        guard isHoldingTrigger else {
+            stopSessionWatchdog()
+            if state.isVisible && !isKeyboardLatched && triggerSource == .none {
+                state.isVisible = false
+                ringPanel.alphaValue = 0
+                ringPanel.orderOut(nil)
+                hidePreview()
+            }
+            return
+        }
+
+        switch triggerSource {
+        case .mouse(let btn):
+            if let cgBtn = CGMouseButton(rawValue: UInt32(btn)),
+               !CGEventSource.buttonState(.hidSystemState, button: cgBtn) {
+                endTriggerSession(commit: state.isVisible)
+            }
+        case .optionTabSplit, .optionScrollSplit:
+            if !CGEventSource.flagsState(.hidSystemState).contains(.maskAlternate) {
+                endTriggerSession(commit: state.isVisible)
+            }
+        case .modifierHold(let modKey, _):
+            let flags = CGEventSource.flagsState(.hidSystemState)
+            let stillHeld: Bool = switch modKey {
+            case .leftOption, .rightOption: flags.contains(.maskAlternate)
+            case .leftControl: flags.contains(.maskControl)
+            case .rightCommand: flags.contains(.maskCommand)
+            case .fnKey: flags.contains(.maskSecondaryFn)
+            case .controlOption: flags.contains(.maskControl) && flags.contains(.maskAlternate)
+            }
+            if !stillHeld {
+                endTriggerSession(commit: state.isVisible)
+            }
+        case .keyboardCombo, .splitHotkey, .none:
+            break
         }
     }
 }
@@ -2203,6 +2496,14 @@ public struct LoopRadialArtwork: View {
 
     public static func panelSize(for settings: StageSettings) -> CGFloat {
         LoopArtworkMetrics.panelSize(for: settings)
+    }
+
+    public static func previewLayoutMetrics(
+        for settings: StageSettings,
+        count: Int
+    ) -> (panelSide: CGFloat, orbit: CGFloat, iconSize: CGFloat) {
+        let m = LoopArtworkMetrics(settings: settings, count: count)
+        return (LoopArtworkMetrics.panelSize(for: settings), m.orbit, m.iconSize)
     }
 
     public init(
@@ -2310,7 +2611,8 @@ public struct LoopRadialArtwork: View {
                     style: appearStyle,
                     metrics: metrics,
                     palette: palette,
-                    shadow: ringShadowStyle(palette: palette)
+                    shadow: ringShadowStyle(palette: palette),
+                    isDark: colorScheme == .dark
                 ))
                 centerEmblemLayer
                     .scaleEffect(isShown ? 1.0 : 0.78)
@@ -2381,12 +2683,9 @@ public struct LoopRadialArtwork: View {
     }
 
     private func ringShadowStyle(palette: (primary: Color, secondary: Color)) -> (color: Color, radius: CGFloat, y: CGFloat) {
-        let hasSelection = (mode == .splitLayout) ? (splitSectorIndex != nil) : (selectedIndex != nil)
         switch settings.radialStyle {
-        case .classicTahoe, .squircle, .solidDial:
+        case .classicTahoe, .solidDial:
             return (.black.opacity(colorScheme == .dark ? 0.32 : 0.16), 16, 6)
-        case .appleGlow:
-            return (palette.primary.opacity(hasSelection ? 0.38 : 0.24), 16, 4)
         case .minimalHalo:
             return (.black.opacity(0.18), 10, 0)
         }
@@ -2406,7 +2705,7 @@ public struct LoopRadialArtwork: View {
                 case .minimalHalo:
                     let thin = min(16, max(8, metrics.thickness))
                     return .donut(diameter: d, thickness: thin)
-                case .classicTahoe, .squircle, .appleGlow:
+                case .classicTahoe:
                     let isCircle = cr >= d / 2 - 2
                     return isCircle
                         ? .donut(diameter: d, thickness: metrics.thickness)
@@ -2531,10 +2830,8 @@ public struct LoopRadialArtwork: View {
     @ViewBuilder
     private func ringBody(metrics: LoopArtworkMetrics, palette: (primary: Color, secondary: Color)) -> some View {
         switch settings.radialStyle {
-        case .classicTahoe, .squircle:
+        case .classicTahoe:
             saturatedTahoeRingBody(metrics: metrics, palette: palette)
-        case .appleGlow:
-            appleIntelligenceGlowBody(metrics: metrics, palette: palette)
         case .solidDial:
             solidDialBody(metrics: metrics, palette: palette)
         case .minimalHalo:
@@ -2637,13 +2934,13 @@ public struct LoopRadialArtwork: View {
             .animation(
                 (reduceMotion || settings.ringAnimationSpeed.isInstant)
                     ? nil
-                    : .spring(response: max(0.14, settings.ringAnimationSpeed.ringSpringResponse * 1.15), dampingFraction: 0.76),
+                    : .spring(response: max(0.07, settings.ringAnimationSpeed.ringSpringResponse * 0.42), dampingFraction: 0.88),
                 value: hasSelection
             )
             .rotationEffect(.degrees(wedgeRotationDegrees))
         }
         .opacity(hasSelection ? 1.0 : 0.0)
-        .animation(.easeOut(duration: 0.14), value: hasSelection)
+        .animation(.easeOut(duration: 0.07), value: hasSelection)
     }
 
     // 1 & 2. Saturated Loop Tahoe Ring & Squircle (NSVisualEffectView OUTSIDE .compositingGroup)
@@ -2704,103 +3001,6 @@ public struct LoopRadialArtwork: View {
                 }
             }
             .compositingGroup()
-        }
-        .frame(width: d, height: d)
-    }
-
-    // 3. Apple Intelligence Flowing Multi-Color Aurora Ring
-    private func appleIntelligenceGlowBody(
-        metrics: LoopArtworkMetrics,
-        palette: (primary: Color, secondary: Color)
-    ) -> some View {
-        let d = metrics.ringDiameter
-        let cr = metrics.cornerRadius
-        let thickness = metrics.thickness
-        let hasSelection = (mode == .splitLayout) ? (splitSectorIndex != nil) : (selectedIndex != nil)
-        let isCircle = cr >= d / 2 - 2
-        let maskKind: LoopBlurView.MaskKind = isCircle
-            ? .donut(diameter: d, thickness: thickness)
-            : .squircleDonut(diameter: d, cornerRadius: cr, thickness: thickness)
-        // Display-P3 stops with an intermediate between each hue pair so the angular gradient
-        // never passes through muddy sRGB midpoints (e.g. orange→green turning brown).
-        let auroraColors: [Color] = [
-            Color(.displayP3, red: 0.10, green: 0.50, blue: 1.00),
-            Color(.displayP3, red: 0.45, green: 0.40, blue: 1.00),
-            Color(.displayP3, red: 0.74, green: 0.34, blue: 0.94),
-            Color(.displayP3, red: 0.98, green: 0.30, blue: 0.62),
-            Color(.displayP3, red: 1.00, green: 0.36, blue: 0.36),
-            Color(.displayP3, red: 1.00, green: 0.60, blue: 0.22),
-            Color(.displayP3, red: 0.98, green: 0.82, blue: 0.30),
-            Color(.displayP3, red: 0.45, green: 0.88, blue: 0.48),
-            Color(.displayP3, red: 0.30, green: 0.82, blue: 0.92),
-            Color(.displayP3, red: 0.10, green: 0.50, blue: 1.00)
-        ]
-        let animateAurora = isShown && continuousAnimation && !reduceMotion
-
-        return ZStack {
-            backdropBlurView(mask: maskKind, diameter: d, cornerRadius: cr, thickness: thickness, isCircle: isCircle)
-                .frame(width: d, height: d)
-
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !animateAurora)) { timeline in
-                let time = timeline.date.timeIntervalSinceReferenceDate
-                let phase = (time * 42.0).truncatingRemainder(dividingBy: 360.0)
-                // Counter-rotating, slower phase for the soft outer bloom gives the flow depth.
-                let bloomPhase = (-time * 27.0).truncatingRemainder(dividingBy: 360.0)
-                ZStack {
-                    // Layered glow: wide diffuse bloom + medium haze under the crisp rim.
-                    Group {
-                        if isCircle {
-                            Circle()
-                                .strokeBorder(AngularGradient(colors: auroraColors, center: .center, angle: .degrees(bloomPhase)), lineWidth: 12)
-                                .blur(radius: 12)
-                                .opacity(hasSelection ? 0.30 : 0.42)
-                            Circle()
-                                .strokeBorder(AngularGradient(colors: auroraColors, center: .center, angle: .degrees(phase)), lineWidth: 5)
-                                .blur(radius: 4)
-                                .opacity(0.55)
-                        } else {
-                            RoundedRectangle(cornerRadius: cr, style: .continuous)
-                                .strokeBorder(AngularGradient(colors: auroraColors, center: .center, angle: .degrees(bloomPhase)), lineWidth: 12)
-                                .blur(radius: 12)
-                                .opacity(hasSelection ? 0.30 : 0.42)
-                            RoundedRectangle(cornerRadius: cr, style: .continuous)
-                                .strokeBorder(AngularGradient(colors: auroraColors, center: .center, angle: .degrees(phase)), lineWidth: 5)
-                                .blur(radius: 4)
-                                .opacity(0.55)
-                        }
-                    }
-                    .allowsHitTesting(false)
-
-                    Color.black.opacity(colorScheme == .dark ? 0.46 : 0.36)
-                        .overlay {
-                            AngularGradient(colors: auroraColors, center: .center, angle: .degrees(phase))
-                                .opacity(hasSelection ? 0.30 : 0.46)
-                        }
-                        .overlay(activeWedgeOverlay(metrics: metrics, palette: palette).opacity(0.96))
-                        .mask {
-                            strokeRingMask(isCircle: isCircle, cornerRadius: cr, thickness: thickness)
-                        }
-
-                    Group {
-                        if isCircle {
-                            Circle()
-                                .strokeBorder(
-                                    AngularGradient(colors: auroraColors, center: .center, angle: .degrees(phase)),
-                                    lineWidth: 1.4
-                                )
-                                .opacity(0.85)
-                        } else {
-                            RoundedRectangle(cornerRadius: cr, style: .continuous)
-                                .strokeBorder(
-                                    AngularGradient(colors: auroraColors, center: .center, angle: .degrees(phase)),
-                                    lineWidth: 1.4
-                                )
-                                .opacity(0.85)
-                        }
-                    }
-                }
-                .compositingGroup()
-            }
         }
         .frame(width: d, height: d)
     }
@@ -2907,7 +3107,7 @@ public enum LoopAppearAnimationTiming {
         case .flash:
             return 0.0
         case .fanUnfold:
-            return max(0.18, speed.ringSpringResponse * 1.15)
+            return max(0.30, speed.ringSpringResponse * 1.85)
         case .irisAperture:
             return max(0.16, speed.ringSpringResponse * 1.08) * 1.35
         }
@@ -2917,7 +3117,7 @@ public enum LoopAppearAnimationTiming {
         let open = openDuration(for: style, speed: speed)
         switch style {
         case .fanUnfold:
-            return open * 0.82
+            return open * 0.84
         case .irisAperture:
             return open * 0.56
         case .roll, .mirrorFlip:
@@ -2937,7 +3137,7 @@ public enum LoopAppearAnimationTiming {
         case .flash:
             return nil
         case .fanUnfold:
-            return .timingCurve(0.20, 0.90, 0.28, 1.0, duration: openDuration(for: .fanUnfold, speed: speed))
+            return .timingCurve(0.18, 0.94, 0.24, 1.0, duration: openDuration(for: .fanUnfold, speed: speed))
         case .irisAperture:
             return .spring(response: max(0.16, speed.ringSpringResponse * 1.08), dampingFraction: 0.78)
         }
@@ -3056,19 +3256,34 @@ private struct LoopFlipSceneModifier: AnimatableModifier {
                 )
                 .offset(y: dropOffsetY)
                 .opacity(opacity)
+        case .fanUnfold:
+            let clampedP = min(1.0, max(0.0, progress))
+            let pitchTilt = (1.0 - clampedP) * 11.0
+            let scale = max(0.45, 0.86 + 0.14 * clampedP)
+            let opacity = min(1.0, clampedP * 4.5)
+            content
+                .scaleEffect(scale)
+                .rotation3DEffect(
+                    .degrees(pitchTilt),
+                    axis: (x: 1.0, y: 0.0, z: 0.0),
+                    anchor: .center,
+                    perspective: 0.45
+                )
+                .opacity(opacity)
         default:
             content
         }
     }
 }
 
-/// Animates the ring chrome (coin/mirror specular sweeps, sweep mask + leading fan-rib blade, iris twist, or instant None) with proper post-mask shadow.
+/// Animates the ring chrome (coin/mirror specular sweeps, sweep mask + 3D pleated fan ribs & light-blade, iris twist, or instant None) with proper post-mask shadow.
 private struct LoopRingAppearChromeModifier: AnimatableModifier {
     var progress: Double
     let style: AppearAnimationStyle
     let metrics: LoopArtworkMetrics
     let palette: (primary: Color, secondary: Color)
     let shadow: (color: Color, radius: CGFloat, y: CGFloat)
+    let isDark: Bool
 
     var animatableData: Double {
         get { progress }
@@ -3181,37 +3396,26 @@ private struct LoopRingAppearChromeModifier: AnimatableModifier {
                 .shadow(color: shadow.color, radius: shadow.radius, y: shadow.y)
                 .opacity(clampedP)
         case .fanUnfold:
-            let bladeAngle = -90.0 + 360.0 * clampedP
-            let showBlade = clampedP > 0.02 && clampedP < 0.98
-            let bladeOpacity = showBlade ? min(1.0, min(clampedP * 6.0, (1.0 - clampedP) * 6.0)) : 0.0
-            let outerR = metrics.ringDiameter * 0.5
-            let innerR = max(6.0, outerR - metrics.thickness)
             content
                 .mask(LoopFanSweepShape(sweepFraction: clampedP))
-                .shadow(color: shadow.color, radius: shadow.radius, y: shadow.y)
+                .shadow(
+                    color: shadow.color,
+                    radius: shadow.radius * CGFloat(0.84 + 0.16 * clampedP),
+                    y: shadow.y * CGFloat(0.70 + 0.30 * clampedP)
+                )
                 .overlay {
-                    if bladeOpacity > 0.01 {
-                        Path { path in
-                            let rad = bladeAngle * .pi / 180.0
-                            let half = metrics.ringDiameter * 0.5
-                            path.move(to: CGPoint(x: half + cos(rad) * innerR, y: half + sin(rad) * innerR))
-                            path.addLine(to: CGPoint(x: half + cos(rad) * outerR, y: half + sin(rad) * outerR))
-                        }
-                        .stroke(
-                            LinearGradient(
-                                colors: [palette.primary, Color.white],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            ),
-                            style: StrokeStyle(lineWidth: 2.8, lineCap: .round)
+                    if clampedP > 0.005 && clampedP < 0.995 {
+                        LoopFanRibOverlay(
+                            progress: clampedP,
+                            metrics: metrics,
+                            palette: palette,
+                            isDark: isDark
                         )
-                        .shadow(color: palette.primary.opacity(0.85), radius: 6)
                         .frame(width: metrics.ringDiameter, height: metrics.ringDiameter)
-                        .opacity(bladeOpacity)
                         .allowsHitTesting(false)
                     }
                 }
-                .opacity(min(1.0, max(0.0, clampedP * 4.0)))
+                .opacity(min(1.0, max(0.0, clampedP * 4.5)))
         case .irisAperture:
             content
                 .shadow(color: shadow.color, radius: shadow.radius, y: shadow.y)
@@ -3222,9 +3426,155 @@ private struct LoopRingAppearChromeModifier: AnimatableModifier {
     }
 }
 
+/// Renders cohesive accordion-like folding-fan pleats, hairline creases, and flush silk edge sheen strictly inside the ring silhouette.
+private struct LoopFanRibOverlay: View {
+    let progress: Double
+    let metrics: LoopArtworkMetrics
+    let palette: (primary: Color, secondary: Color)
+    let isDark: Bool
+
+    var body: some View {
+        Canvas { ctx, size in
+            let clampedP = min(1.0, max(0.0, progress))
+            guard clampedP > 0.005 && clampedP < 0.995 else { return }
+
+            let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+            let outerR = metrics.ringDiameter * 0.5
+            let innerR = max(6.0, outerR - metrics.thickness)
+            let startDeg = -90.0
+            let sweepDeg = 360.0 * clampedP
+            let leadDeg = startDeg + sweepDeg
+            let leadRad = leadDeg * .pi / 180.0
+            let envOpacity = min(1.0, min(clampedP * 6.0, (1.0 - clampedP) * 5.5))
+
+            // 18 accordion pleats all compressed at 12 o'clock initially and expanding together.
+            let pleatCount = 18
+            let foldDepth = pow(1.0 - clampedP, 0.65) * sin(min(1.0, clampedP * 4.2) * .pi * 0.5)
+
+            if foldDepth > 0.01 {
+                for i in 0..<pleatCount {
+                    let a0 = startDeg + (Double(i) / Double(pleatCount)) * sweepDeg
+                    let a1 = startDeg + (Double(i + 1) / Double(pleatCount)) * sweepDeg
+                    guard a1 > a0 + 0.15 else { continue }
+
+                    var pleat = Path()
+                    pleat.addArc(
+                        center: center,
+                        radius: outerR,
+                        startAngle: .degrees(a0),
+                        endAngle: .degrees(a1),
+                        clockwise: false
+                    )
+                    pleat.addArc(
+                        center: center,
+                        radius: innerR,
+                        startAngle: .degrees(a1),
+                        endAngle: .degrees(a0),
+                        clockwise: true
+                    )
+                    pleat.closeSubpath()
+
+                    if i % 2 == 0 {
+                        ctx.fill(
+                            pleat,
+                            with: .color(Color.white.opacity((isDark ? 0.15 : 0.24) * foldDepth))
+                        )
+                    } else {
+                        ctx.fill(
+                            pleat,
+                            with: .color(Color.black.opacity((isDark ? 0.24 : 0.12) * foldDepth))
+                        )
+                        ctx.fill(
+                            pleat,
+                            with: .color(palette.secondary.opacity(0.10 * foldDepth))
+                        )
+                    }
+                }
+
+                // Hairline internal fold creases moving flush with each expanding pleat.
+                for i in 1..<pleatCount {
+                    let creaseDeg = startDeg + (Double(i) / Double(pleatCount)) * sweepDeg
+                    let rad = creaseDeg * .pi / 180.0
+                    let dirX = CGFloat(cos(rad))
+                    let dirY = CGFloat(sin(rad))
+
+                    var crease = Path()
+                    crease.move(to: CGPoint(x: center.x + dirX * (innerR + 0.5), y: center.y + dirY * (innerR + 0.5)))
+                    crease.addLine(to: CGPoint(x: center.x + dirX * (outerR - 0.5), y: center.y + dirY * (outerR - 0.5)))
+
+                    let isMountain = (i % 2 == 0)
+                    let creaseColor: Color = isMountain
+                        ? Color.white.opacity((isDark ? 0.24 : 0.36) * foldDepth)
+                        : Color.black.opacity((isDark ? 0.22 : 0.12) * foldDepth)
+                    ctx.stroke(crease, with: .color(creaseColor), style: StrokeStyle(lineWidth: 0.7, lineCap: .butt))
+                }
+            }
+
+            // Integrated silk sweep sheen trailing behind the leading fold strictly inside [innerR, outerR].
+            let wakeDeg = min(42.0, sweepDeg)
+            if wakeDeg > 1.2 {
+                let wakeStartDeg = leadDeg - wakeDeg
+                let wakeStartRad = wakeStartDeg * .pi / 180.0
+                let frac = wakeDeg / 360.0
+                let midR = (innerR + outerR) * 0.5
+
+                var wakeArc = Path()
+                wakeArc.addArc(
+                    center: center,
+                    radius: midR,
+                    startAngle: .degrees(wakeStartDeg),
+                    endAngle: .degrees(leadDeg),
+                    clockwise: false
+                )
+                let wakeGradient = Gradient(stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: palette.primary.opacity(0.14 * envOpacity), location: frac * 0.60),
+                    .init(color: Color.white.opacity(0.28 * envOpacity), location: frac),
+                    .init(color: .clear, location: min(1.0, frac + 0.002))
+                ])
+                ctx.stroke(
+                    wakeArc,
+                    with: .conicGradient(wakeGradient, center: center, angle: .radians(wakeStartRad)),
+                    style: StrokeStyle(lineWidth: max(2.0, outerR - innerR), lineCap: .butt)
+                )
+            }
+
+            // Delicate flush anchor edge at 12 o'clock fading cleanly as the circle closes.
+            let anchorAlpha = min(1.0, min(clampedP * 6.0, (1.0 - clampedP) * 4.5))
+            if anchorAlpha > 0.01 {
+                var anchorEdge = Path()
+                anchorEdge.move(to: CGPoint(x: center.x, y: center.y - innerR))
+                anchorEdge.addLine(to: CGPoint(x: center.x, y: center.y - outerR))
+                ctx.stroke(
+                    anchorEdge,
+                    with: .color(Color.white.opacity((isDark ? 0.50 : 0.62) * anchorAlpha)),
+                    style: StrokeStyle(lineWidth: 1.1, lineCap: .butt)
+                )
+            }
+
+            // Crisp flush leading fold edge (1.5pt strictly inside [innerR, outerR]).
+            var leadEdge = Path()
+            leadEdge.move(to: CGPoint(x: center.x + CGFloat(cos(leadRad)) * innerR, y: center.y + CGFloat(sin(leadRad)) * innerR))
+            leadEdge.addLine(to: CGPoint(x: center.x + CGFloat(cos(leadRad)) * outerR, y: center.y + CGFloat(sin(leadRad)) * outerR))
+            ctx.stroke(
+                leadEdge,
+                with: .linearGradient(
+                    Gradient(colors: [
+                        palette.primary.opacity(0.70 * envOpacity),
+                        Color.white.opacity(0.90 * envOpacity)
+                    ]),
+                    startPoint: CGPoint(x: center.x + CGFloat(cos(leadRad)) * innerR, y: center.y + CGFloat(sin(leadRad)) * innerR),
+                    endPoint: CGPoint(x: center.x + CGFloat(cos(leadRad)) * outerR, y: center.y + CGFloat(sin(leadRad)) * outerR)
+                ),
+                style: StrokeStyle(lineWidth: 1.5, lineCap: .butt)
+            )
+        }
+    }
+}
+
 /// 120fps finishing particle scatter/splash flourish fired as the ring appear animation completes.
 private struct LoopAppearFlourishCanvas: View {
-    static let totalLifetime: TimeInterval = 0.54
+    static let totalLifetime: TimeInterval = 0.50
 
     let style: AppearAnimationStyle
     let metrics: LoopArtworkMetrics
@@ -3281,124 +3631,107 @@ private struct LoopAppearFlourishCanvas: View {
         outerR: CGFloat,
         elapsed: TimeInterval
     ) {
-        let life: TimeInterval = 0.52
+        let life: TimeInterval = 0.46
         guard elapsed < life else { return }
         let t = elapsed / life
-        let fade = pow(1.0 - t, 1.55)
+        let fade = pow(1.0 - t, 1.65)
         let glow = palette.primary
         let accent = palette.secondary
         let core = isDark ? Color.white : palette.primary
 
-        // Brief vertical closure glint at 12 o'clock where the fan seam locks.
-        if elapsed < 0.18 {
-            let gt = elapsed / 0.18
-            let gf = pow(1.0 - gt, 2.0)
-            let midR = (innerR + outerR) * 0.5
-            let glintCenter = CGPoint(x: center.x, y: center.y - midR)
-            let haloR = CGFloat(6.0 + 10.0 * gt)
+        // a) Soft hairline vertical seam-seal glow strictly between innerR and outerR at 12 o'clock.
+        if elapsed < 0.20 {
+            let gt = elapsed / 0.20
+            let gf = pow(1.0 - gt, 1.8)
+            var seamLine = Path()
+            seamLine.move(to: CGPoint(x: center.x, y: center.y - innerR))
+            seamLine.addLine(to: CGPoint(x: center.x, y: center.y - outerR))
+
             ctx.drawLayer { layer in
-                layer.addFilter(.blur(radius: 4.0))
-                layer.fill(Self.circle(glintCenter, haloR), with: .color(core.opacity(0.68 * gf)))
+                layer.addFilter(.blur(radius: 3.2))
+                layer.stroke(
+                    seamLine,
+                    with: .color(glow.opacity(0.68 * gf)),
+                    style: StrokeStyle(lineWidth: 4.0, lineCap: .butt)
+                )
             }
-            ctx.fill(Self.circle(glintCenter, 2.6), with: .color(Color.white.opacity(0.85 * gf)))
+            ctx.stroke(
+                seamLine,
+                with: .color(Color.white.opacity(0.86 * gf)),
+                style: StrokeStyle(lineWidth: 1.4, lineCap: .butt)
+            )
         }
 
-        // Primary 12 o'clock closure splash (clockwise-biased spray conserving fan sweep momentum).
-        struct Streak { let tail: CGPoint; let head: CGPoint; let width: CGFloat; let color: Color }
-        struct Droplet { let pos: CGPoint; let radius: CGFloat; let color: Color; let alpha: Double }
-        var streaks: [Streak] = []
-        var droplets: [Droplet] = []
+        // b) Symmetrical rim light-waves gliding clockwise & counter-clockwise from 12 o'clock (0° -> ±62°).
+        if elapsed < 0.32 {
+            let wt = elapsed / 0.32
+            let easedW = 1.0 - pow(1.0 - wt, 2.5)
+            let wf = pow(1.0 - wt, 1.55)
+            let headDeg = 62.0 * easedW
+            let tailDeg = max(0.0, headDeg - 22.0 * (1.0 - wt * 0.35))
+            let rimR = outerR + 0.5
 
-        let splashCount = 14
-        let splashDrag = 5.8
-        func splashDist(_ v0: Double, _ tt: Double) -> Double {
-            v0 * (1.0 - exp(-splashDrag * tt)) / splashDrag
+            var cwArc = Path()
+            cwArc.addArc(
+                center: center,
+                radius: rimR,
+                startAngle: .degrees(-90.0 + tailDeg),
+                endAngle: .degrees(-90.0 + headDeg),
+                clockwise: false
+            )
+            var ccwArc = Path()
+            ccwArc.addArc(
+                center: center,
+                radius: rimR,
+                startAngle: .degrees(-90.0 - headDeg),
+                endAngle: .degrees(-90.0 - tailDeg),
+                clockwise: false
+            )
+
+            ctx.drawLayer { layer in
+                layer.addFilter(.blur(radius: 2.5))
+                let bloomColor = glow.opacity((isDark ? 0.55 : 0.45) * wf)
+                layer.stroke(cwArc, with: .color(bloomColor), style: StrokeStyle(lineWidth: 3.6, lineCap: .round))
+                layer.stroke(ccwArc, with: .color(bloomColor), style: StrokeStyle(lineWidth: 3.6, lineCap: .round))
+            }
+            let sheenColor = (isDark ? Color.white : palette.primary).opacity(0.70 * wf)
+            ctx.stroke(cwArc, with: .color(sheenColor), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+            ctx.stroke(ccwArc, with: .color(sheenColor), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
         }
 
-        for k in 0..<splashCount {
-            let r0 = innerR + (outerR - innerR) * CGFloat(0.20 + 0.78 * Self.noise(k, 11))
+        // c) 10 delicate glistening dust motes carrying gentle clockwise tangential momentum.
+        struct DustMote { let pos: CGPoint; let radius: CGFloat; let color: Color; let alpha: Double }
+        var motes: [DustMote] = []
+        let drag = 5.4
+        for k in 0..<10 {
+            let r0 = innerR + (outerR - innerR) * CGFloat(0.22 + 0.74 * Self.noise(k, 11))
             let seamAngle = -Double.pi * 0.5 + (Self.noise(k, 12) - 0.5) * 0.14
             let origin = CGPoint(x: center.x + CGFloat(cos(seamAngle)) * r0, y: center.y + CGFloat(sin(seamAngle)) * r0)
-            let launchAngle = -Double.pi * 0.5 - 0.18 + Self.noise(k, 13) * 1.13
-            let v0 = 55.0 + Self.noise(k, 14) * 80.0
-            let driftY = 14.0 * elapsed * elapsed
-            let c: Color = (k % 3 == 0) ? core : ((k % 3 == 1) ? glow : accent)
-
-            let d1 = splashDist(v0, elapsed)
-            let pHead = CGPoint(
-                x: origin.x + CGFloat(cos(launchAngle) * d1),
-                y: origin.y + CGFloat(sin(launchAngle) * d1 + driftY)
+            let launchAngle = -Double.pi * 0.5 + 0.05 + Self.noise(k, 13) * 0.72
+            let v0 = 24.0 + Self.noise(k, 14) * 38.0
+            let dist = v0 * (1.0 - exp(-drag * elapsed)) / drag
+            let pos = CGPoint(
+                x: origin.x + CGFloat(cos(launchAngle) * dist),
+                y: origin.y + CGFloat(sin(launchAngle) * dist)
             )
-            if k < 6 {
-                let tPrev = max(0.0, elapsed - 0.065)
-                let d0 = splashDist(v0, tPrev)
-                let driftPrev = 14.0 * tPrev * tPrev
-                let pTail = CGPoint(
-                    x: origin.x + CGFloat(cos(launchAngle) * d0),
-                    y: origin.y + CGFloat(sin(launchAngle) * d0 + driftPrev)
-                )
-                streaks.append(Streak(
-                    tail: pTail,
-                    head: pHead,
-                    width: CGFloat(1.2 + Self.noise(k, 15) * 1.1) * CGFloat(1.0 - t * 0.60),
-                    color: c
-                ))
-            } else {
-                let twinkle = 0.78 + 0.22 * sin(elapsed * 26.0 + Double(k))
-                droplets.append(Droplet(
-                    pos: pHead,
-                    radius: CGFloat(1.15 + Self.noise(k, 16) * 1.25) * CGFloat(1.0 - t * 0.45),
-                    color: c,
-                    alpha: fade * twinkle
-                ))
-            }
-        }
-
-        // Secondary rim tangential shed along the final sweep arc (-195 deg to -90 deg).
-        let shedCount = 10
-        let shedDrag = 5.2
-        func shedDist(_ v0: Double, _ tt: Double) -> Double {
-            v0 * (1.0 - exp(-shedDrag * tt)) / shedDrag
-        }
-
-        for k in 0..<shedCount {
-            let arcAngle = -Double.pi * 1.08 + Self.noise(k, 21) * (Double.pi * 0.58)
-            let rStart = outerR + 1.5
-            let origin = CGPoint(x: center.x + CGFloat(cos(arcAngle)) * rStart, y: center.y + CGFloat(sin(arcAngle)) * rStart)
-            let launchAngle = arcAngle + Double.pi * 0.5 - (0.28 + Self.noise(k, 22) * 0.27)
-            let v0 = 32.0 + Self.noise(k, 23) * 46.0
-            let d = shedDist(v0, elapsed)
-            let pos = CGPoint(x: origin.x + CGFloat(cos(launchAngle) * d), y: origin.y + CGFloat(sin(launchAngle) * d))
-            let c: Color = (k % 3 == 0) ? core : ((k % 2 == 0) ? glow : accent)
-            let twinkle = 0.72 + 0.28 * sin(elapsed * 24.0 + Double(k) * 1.3)
-            droplets.append(Droplet(
+            let c: Color = (k % 3 == 0) ? core : ((k % 3 == 1) ? glow : accent)
+            let twinkle = 0.75 + 0.25 * sin(elapsed * 24.0 + Double(k))
+            motes.append(DustMote(
                 pos: pos,
-                radius: CGFloat(1.05 + Self.noise(k, 24) * 1.15) * CGFloat(1.0 - t * 0.42),
+                radius: CGFloat(1.0 + Self.noise(k, 15) * 0.9) * CGFloat(1.0 - t * 0.45),
                 color: c,
-                alpha: fade * twinkle * 0.90
+                alpha: fade * twinkle * 0.85
             ))
         }
 
         ctx.drawLayer { layer in
-            layer.addFilter(.blur(radius: 2.8))
-            for st in streaks {
-                var p = Path()
-                p.move(to: st.tail)
-                p.addLine(to: st.head)
-                layer.stroke(p, with: .color(glow.opacity(0.68 * fade)), style: StrokeStyle(lineWidth: st.width * 2.4, lineCap: .round))
-            }
-            for dr in droplets {
-                layer.fill(Self.circle(dr.pos, dr.radius * 1.65), with: .color(glow.opacity(0.55 * dr.alpha)))
+            layer.addFilter(.blur(radius: 2.0))
+            for m in motes {
+                layer.fill(Self.circle(m.pos, m.radius * 1.6), with: .color(glow.opacity(0.45 * m.alpha)))
             }
         }
-        for st in streaks {
-            var p = Path()
-            p.move(to: st.tail)
-            p.addLine(to: st.head)
-            ctx.stroke(p, with: .color(st.color.opacity(fade)), style: StrokeStyle(lineWidth: st.width, lineCap: .round))
-        }
-        for dr in droplets {
-            ctx.fill(Self.circle(dr.pos, dr.radius), with: .color(dr.color.opacity(dr.alpha)))
+        for m in motes {
+            ctx.fill(Self.circle(m.pos, m.radius), with: .color(m.color.opacity(m.alpha)))
         }
     }
 
@@ -3676,9 +4009,6 @@ private struct LoopVortexParticleLayer: View {
                 .onChange(of: style) { _, _ in
                     systemVersion &+= 1
                 }
-                .onChange(of: palette.primary) { _, _ in
-                    systemVersion &+= 1
-                }
             }
         }
         .allowsHitTesting(false)
@@ -3810,10 +4140,6 @@ private struct LoopParticleCanvas: View {
         return x - floor(x)
     }
 
-    private static func circle(_ p: CGPoint, _ r: CGFloat) -> Path {
-        Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
-    }
-
     private static func fourPointStar(center: CGPoint, outerRadius: CGFloat, innerRadius: CGFloat, rotation: Double) -> Path {
         var path = Path()
         for idx in 0..<8 {
@@ -3846,7 +4172,7 @@ private struct LoopParticleCanvas: View {
         tracker.lastTime = now
         if let current = tracker.angle, hasSelection {
             let diff = atan2(sin(targetRad - current), cos(targetRad - current))
-            tracker.angle = current + diff * (1 - exp(-dt / 0.06))
+            tracker.angle = current + diff * (1 - exp(-dt / 0.022))
         } else {
             tracker.angle = targetRad
         }
@@ -3863,16 +4189,6 @@ private struct LoopParticleCanvas: View {
         switch style {
         case .off, .vortexMagic, .vortexFireworks, .vortexSpark:
             return
-        case .sparkBurst:
-            drawRimArcGlow(ctx: &ctx, center: center, ringR: ringR, sliceRad: sliceRad, halfSweep: halfSweep, hasSelection: hasSelection)
-            drawSparkBurst(ctx: &ctx, center: center, now: now)
-        case .orbitalDust:
-            drawRimArcGlow(ctx: &ctx, center: center, ringR: ringR, sliceRad: sliceRad, halfSweep: halfSweep, hasSelection: hasSelection)
-            drawOrbitalDust(ctx: &ctx, center: center, ringR: ringR, sliceRad: sliceRad, hasSelection: hasSelection, now: now)
-        case .auroraRibbon:
-            drawAuroraRibbon(ctx: &ctx, center: center, ringR: ringR, sliceRad: sliceRad, halfSweep: halfSweep, hasSelection: hasSelection, now: now)
-        case .liquidRipple:
-            drawLiquidRipple(ctx: &ctx, center: center, ringR: ringR, sliceRad: sliceRad, halfSweep: halfSweep, hasSelection: hasSelection, now: now)
         case .starlightConfetti:
             drawRimArcGlow(ctx: &ctx, center: center, ringR: ringR, sliceRad: sliceRad, halfSweep: halfSweep, hasSelection: hasSelection)
             drawStarlightConfetti(ctx: &ctx, center: center, now: now)
@@ -3903,209 +4219,6 @@ private struct LoopParticleCanvas: View {
                 rim,
                 with: .color(palette.primary.opacity(isDark ? 0.85 : 0.70)),
                 style: StrokeStyle(lineWidth: 6, lineCap: .round)
-            )
-        }
-    }
-
-    private func drawSparkBurst(ctx: inout GraphicsContext, center: CGPoint, now: TimeInterval) {
-        let life: TimeInterval = 0.52
-        let elapsed = now - burstTime
-        guard burstTime > 0, elapsed >= 0, elapsed < life else { return }
-
-        let glow = palette.primary
-        let core = isDark ? Color.white : palette.primary
-        let t = elapsed / life
-        let fade = pow(1 - t, 1.5)
-        let iconCenter = CGPoint(
-            x: center.x + cos(burstAngleRad) * metrics.orbit,
-            y: center.y + sin(burstAngleRad) * metrics.orbit
-        )
-        let startR = metrics.iconSize * 0.56
-        let sparkCount = 14
-        struct Spark { let head: CGPoint; let tail: CGPoint; let width: CGFloat; let isCore: Bool }
-        var sparks: [Spark] = []
-
-        for k in 0..<sparkCount {
-            let a = Double(k) / Double(sparkCount) * 2 * .pi + (Self.noise(k, 7) - 0.5) * 0.35
-            let speed = 58 + Self.noise(k, 8) * 72
-            let drag = 6.4
-            func dist(_ tt: Double) -> Double { speed * (1 - exp(-drag * tt)) / drag }
-            let d1 = startR + dist(elapsed)
-            let d0 = startR + dist(max(0, elapsed - 0.07))
-            sparks.append(Spark(
-                head: CGPoint(x: iconCenter.x + cos(a) * d1, y: iconCenter.y + sin(a) * d1),
-                tail: CGPoint(x: iconCenter.x + cos(a) * d0, y: iconCenter.y + sin(a) * d0),
-                width: CGFloat(1.1 + Self.noise(k, 9) * 1.2) * CGFloat(1 - t * 0.68),
-                isCore: k % 3 == 0
-            ))
-        }
-
-        ctx.drawLayer { layer in
-            layer.addFilter(.blur(radius: 3))
-            for sp in sparks {
-                var p = Path()
-                p.move(to: sp.tail)
-                p.addLine(to: sp.head)
-                layer.stroke(p, with: .color(glow.opacity(0.70 * fade)), style: StrokeStyle(lineWidth: sp.width * 2.6, lineCap: .round))
-            }
-        }
-        for sp in sparks {
-            var p = Path()
-            p.move(to: sp.tail)
-            p.addLine(to: sp.head)
-            ctx.stroke(p, with: .color((sp.isCore ? core : glow).opacity(fade)), style: StrokeStyle(lineWidth: sp.width, lineCap: .round))
-        }
-
-        let rippleR = metrics.iconSize * (0.55 + 0.45 * (1 - pow(1 - t, 3)))
-        ctx.stroke(
-            Self.circle(iconCenter, rippleR),
-            with: .color(glow.opacity(0.55 * fade)),
-            style: StrokeStyle(lineWidth: 1.5 * CGFloat(1 - t) + 0.5)
-        )
-    }
-
-    private func drawOrbitalDust(
-        ctx: inout GraphicsContext,
-        center: CGPoint,
-        ringR: CGFloat,
-        sliceRad: Double,
-        hasSelection: Bool,
-        now: TimeInterval
-    ) {
-        let moteCount = 24
-        let glow = palette.primary
-        let accent = palette.secondary
-        let core = isDark ? Color.white : palette.primary
-        let baseOrbitR = ringR + 8
-
-        ctx.drawLayer { layer in
-            layer.addFilter(.blur(radius: 2.2))
-            for idx in 0..<moteCount {
-                let speed = 0.42 + Self.noise(idx, 11) * 0.48
-                let theta = Double(idx) / Double(moteCount) * 2 * .pi + now * speed
-                let radialDrift = sin(now * (1.8 + Self.noise(idx, 13)) + Double(idx)) * 7.5
-                let r = baseOrbitR + CGFloat(radialDrift)
-                let pt = CGPoint(x: center.x + CGFloat(cos(theta)) * r, y: center.y + CGFloat(sin(theta)) * r)
-
-                let angleDiff = abs(atan2(sin(theta - sliceRad), cos(theta - sliceRad)))
-                let focusBoost: Double = hasSelection ? max(0, 1.0 - angleDiff / 1.1) : 0.22
-                let alpha = (0.28 + 0.58 * focusBoost) * (0.75 + 0.25 * sin(now * 2.4 + Double(idx)))
-                let dotR = CGFloat(1.3 + Self.noise(idx, 17) * 1.8 + focusBoost * 1.2)
-                let color = (idx % 3 == 0) ? accent : glow
-                layer.fill(Self.circle(pt, dotR * 1.4), with: .color(color.opacity(alpha * 0.72)))
-            }
-        }
-
-        for idx in 0..<moteCount {
-            let speed = 0.42 + Self.noise(idx, 11) * 0.48
-            let theta = Double(idx) / Double(moteCount) * 2 * .pi + now * speed
-            let radialDrift = sin(now * (1.8 + Self.noise(idx, 13)) + Double(idx)) * 7.5
-            let r = baseOrbitR + CGFloat(radialDrift)
-            let pt = CGPoint(x: center.x + CGFloat(cos(theta)) * r, y: center.y + CGFloat(sin(theta)) * r)
-            let angleDiff = abs(atan2(sin(theta - sliceRad), cos(theta - sliceRad)))
-            let focusBoost: Double = hasSelection ? max(0, 1.0 - angleDiff / 1.1) : 0.22
-            let alpha = 0.32 + 0.62 * focusBoost
-            let dotR = CGFloat(0.9 + Self.noise(idx, 17) * 1.1 + focusBoost * 0.7)
-            ctx.fill(Self.circle(pt, dotR), with: .color((focusBoost > 0.55 ? core : glow).opacity(alpha)))
-        }
-
-        let elapsed = now - burstTime
-        let pulseLife: TimeInterval = 0.48
-        if burstTime > 0, elapsed >= 0, elapsed < pulseLife {
-            let t = elapsed / pulseLife
-            let fade = pow(1 - t, 1.6)
-            let iconCenter = CGPoint(x: center.x + cos(burstAngleRad) * metrics.orbit, y: center.y + sin(burstAngleRad) * metrics.orbit)
-            let pulseR = metrics.iconSize * (0.52 + 0.40 * (1 - pow(1 - t, 3)))
-            ctx.stroke(Self.circle(iconCenter, pulseR), with: .color(core.opacity(0.65 * fade)), style: StrokeStyle(lineWidth: 1.4))
-        }
-    }
-
-    private func drawAuroraRibbon(
-        ctx: inout GraphicsContext,
-        center: CGPoint,
-        ringR: CGFloat,
-        sliceRad: Double,
-        halfSweep: Double,
-        hasSelection: Bool,
-        now: TimeInterval
-    ) {
-        let ribbonR = ringR + 5
-        let phaseA = now * 0.95
-        let phaseB = -now * 0.65
-
-        var arcA = Path()
-        arcA.addArc(center: center, radius: ribbonR, startAngle: .radians(phaseA), endAngle: .radians(phaseA + 2.3), clockwise: false)
-        var arcB = Path()
-        arcB.addArc(center: center, radius: ribbonR + 3, startAngle: .radians(phaseB), endAngle: .radians(phaseB + 1.9), clockwise: false)
-
-        ctx.drawLayer { layer in
-            layer.addFilter(.blur(radius: 6))
-            layer.stroke(arcA, with: .color(palette.primary.opacity(isDark ? 0.68 : 0.55)), style: StrokeStyle(lineWidth: 7, lineCap: .round))
-            layer.stroke(arcB, with: .color(palette.secondary.opacity(isDark ? 0.60 : 0.48)), style: StrokeStyle(lineWidth: 6, lineCap: .round))
-
-            if hasSelection {
-                var focusArc = Path()
-                focusArc.addArc(center: center, radius: ringR + 3, startAngle: .radians(sliceRad - halfSweep * 1.15), endAngle: .radians(sliceRad + halfSweep * 1.15), clockwise: false)
-                layer.stroke(focusArc, with: .color((isDark ? Color.white : palette.primary).opacity(0.75)), style: StrokeStyle(lineWidth: 5, lineCap: .round))
-            }
-
-            for orbIdx in 0..<4 {
-                let a = now * (0.55 + Double(orbIdx) * 0.14) + Double(orbIdx) * (.pi / 2.0)
-                let rr = ribbonR + CGFloat(sin(now * 1.7 + Double(orbIdx)) * 5)
-                let pt = CGPoint(x: center.x + CGFloat(cos(a)) * rr, y: center.y + CGFloat(sin(a)) * rr)
-                layer.fill(Self.circle(pt, 5.5), with: .color((orbIdx % 2 == 0 ? palette.primary : palette.secondary).opacity(0.50)))
-            }
-        }
-
-        let elapsed = now - burstTime
-        let waveLife: TimeInterval = 0.55
-        if burstTime > 0, elapsed >= 0, elapsed < waveLife {
-            let t = elapsed / waveLife
-            let fade = pow(1 - t, 1.5)
-            let span = 0.35 + t * 1.45
-            var pulseArc = Path()
-            pulseArc.addArc(center: center, radius: ribbonR + CGFloat(t * 8), startAngle: .radians(burstAngleRad - span * 0.5), endAngle: .radians(burstAngleRad + span * 0.5), clockwise: false)
-            ctx.stroke(pulseArc, with: .color((isDark ? Color.white : palette.primary).opacity(0.75 * fade)), style: StrokeStyle(lineWidth: 2.2 * CGFloat(1 - t * 0.5), lineCap: .round))
-        }
-    }
-
-    private func drawLiquidRipple(
-        ctx: inout GraphicsContext,
-        center: CGPoint,
-        ringR: CGFloat,
-        sliceRad: Double,
-        halfSweep: Double,
-        hasSelection: Bool,
-        now: TimeInterval
-    ) {
-        let rimColor = isDark ? Color.white.opacity(0.68) : palette.primary.opacity(0.65)
-        if hasSelection {
-            var glint = Path()
-            glint.addArc(center: center, radius: ringR + 2.5, startAngle: .radians(sliceRad - halfSweep * 0.85), endAngle: .radians(sliceRad + halfSweep * 0.85), clockwise: false)
-            ctx.stroke(glint, with: .color(rimColor), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-        }
-
-        let life: TimeInterval = 0.62
-        let elapsed = now - burstTime
-        guard burstTime > 0, elapsed >= 0, elapsed < life else { return }
-
-        let iconCenter = CGPoint(x: center.x + cos(burstAngleRad) * metrics.orbit, y: center.y + sin(burstAngleRad) * metrics.orbit)
-        let strokeBase = isDark ? Color.white : palette.primary
-
-        for ringIdx in 0..<3 {
-            let delay = Double(ringIdx) * 0.08
-            let localElapsed = elapsed - delay
-            guard localElapsed >= 0 else { continue }
-            let duration = life - delay
-            let t = min(1, localElapsed / max(0.1, duration))
-            let eased = 1 - pow(1 - t, 3)
-            let fade = pow(1 - t, 1.65)
-            let radius = metrics.iconSize * (0.48 + 0.68 * eased)
-            let width = CGFloat((ringIdx == 0 ? 2.0 : 1.3) * (1 - t * 0.6))
-            ctx.stroke(
-                Self.circle(iconCenter, radius),
-                with: .color(strokeBase.opacity((ringIdx == 0 ? 0.72 : 0.48) * fade)),
-                style: StrokeStyle(lineWidth: width)
             )
         }
     }
@@ -4155,7 +4268,7 @@ private struct LoopArtworkMetrics {
         ringDiameter = min(192, max(122, (overall * 0.505).rounded()))
         let rawThickness = CGFloat(settings.radialThickness)
         thickness = min(ringDiameter * 0.42, max(10, rawThickness))
-        let ratio = min(1.0, max(0.22, settings.radialStyle == .squircle ? min(0.75, settings.radialCornerRatio) : settings.radialCornerRatio))
+        let ratio = min(1.0, max(0.22, settings.radialCornerRatio))
         cornerRadius = (ringDiameter / 2.0) * CGFloat(ratio)
         iconSize = min(76, max(24, CGFloat(settings.radialIconSize)))
         let maxCenter: CGFloat = (settings.radialStyle == .solidDial)
@@ -4209,10 +4322,11 @@ private struct LoopSatelliteAppearModifier: AnimatableModifier {
         } else {
             switch style {
             case .fanUnfold:
-                curAngle = -Double.pi / 2.0 + (2.0 * Double.pi * Double(index) / Double(max(1, count))) * clampedP
-                curRadius = effectiveOrbit * CGFloat(0.92 + 0.08 * clampedP)
-                curScale = baseScale * CGFloat(0.62 + 0.38 * clampedP)
-                curOpacity = baseOpacity * min(1.0, clampedP * 2.4)
+                let frac = Double(index) / Double(max(1, count))
+                curAngle = -Double.pi / 2.0 + (2.0 * Double.pi * frac) * clampedP
+                curRadius = effectiveOrbit * CGFloat(0.84 + 0.16 * clampedP)
+                curScale = baseScale * CGFloat(0.68 + 0.32 * clampedP)
+                curOpacity = baseOpacity * min(1.0, clampedP * 2.8)
             case .irisAperture:
                 curAngle = targetAngle - (1.0 - p) * 0.85
                 curRadius = effectiveOrbit * CGFloat(max(0.08, 0.34 + 0.66 * p))
@@ -4277,7 +4391,7 @@ private struct LoopArtworkSatellite: View {
         }()
         let hoverAnimation: Animation? = animationSpeed.isInstant
             ? nil
-            : .interactiveSpring(response: max(0.12, animationSpeed.ringSpringResponse * 0.85), dampingFraction: 0.80)
+            : .interactiveSpring(response: max(0.06, animationSpeed.ringSpringResponse * 0.38), dampingFraction: 0.88)
 
         Image(nsImage: item.icon)
             .resizable()

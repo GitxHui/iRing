@@ -12,3 +12,7 @@ dist/
 # OS & local worktrees
 .DS_Store
 .claude/
+
+# Local product notes & video production workspace (not part of product release)
+docs/PRODUCT_OVERVIEW.md
+promo/

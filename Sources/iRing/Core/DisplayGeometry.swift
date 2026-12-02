@@ -894,6 +894,26 @@ public enum DisplayGeometry {
         return screenCount <= 1 ? dockScreenID : nil
     }
 
+    /// Computes the set of bundle IDs that must remain visible under Single-Window Focus
+    /// (`hideInactiveStagedApps`): always keeps `activeBundleID`, automatically exempts its
+    /// paired side-by-side split partner when `activeBundleID` belongs to a split pair, and
+    /// preserves any explicit `extraKeepBundleIDs` (e.g. an anchor window during auto-fill).
+    public static func exemptedBundleIDsForSingleWindowFocus(
+        activeBundleID: String,
+        pairedLeftBundleID: String?,
+        pairedRightBundleID: String?,
+        extraKeepBundleIDs: Set<String> = []
+    ) -> Set<String> {
+        var keep: Set<String> = extraKeepBundleIDs
+        keep.insert(activeBundleID)
+        if let left = pairedLeftBundleID, let right = pairedRightBundleID,
+           activeBundleID == left || activeBundleID == right {
+            keep.insert(left)
+            keep.insert(right)
+        }
+        return keep
+    }
+
     /// Returns `true` only when hiding the process cannot vanish any visible window on another display.
     public static func shouldHideAppOnScreenSwitch(
         appWindowFramesQuartz: [CGRect],
@@ -1034,5 +1054,293 @@ public enum DisplayGeometry {
             return pointAppKit.x >= backgroundFrameAppKit.minX + flare
                 && pointAppKit.x <= backgroundFrameAppKit.maxX - flare
         }
+    }
+
+    // MARK: - Keyless Window Drag Snap Geometry
+
+    public enum WindowSnapZone: String, CaseIterable, Equatable, Hashable, Sendable {
+        case leftHalf = "left_half"
+        case rightHalf = "right_half"
+        case topLeftQuarter = "top_left_quarter"
+        case topRightQuarter = "top_right_quarter"
+        case bottomLeftQuarter = "bottom_left_quarter"
+        case bottomRightQuarter = "bottom_right_quarter"
+        case leftTwoThirds = "left_two_thirds"
+        case rightOneThird = "right_one_third"
+
+        public var label: String {
+            switch self {
+            case .leftHalf: return L10n.t("左半屏", "Left Half")
+            case .rightHalf: return L10n.t("右半屏", "Right Half")
+            case .topLeftQuarter: return L10n.t("左上 1/4", "Top-Left")
+            case .topRightQuarter: return L10n.t("右上 1/4", "Top-Right")
+            case .bottomLeftQuarter: return L10n.t("左下 1/4", "Bottom-Left")
+            case .bottomRightQuarter: return L10n.t("右下 1/4", "Bottom-Right")
+            case .leftTwoThirds: return L10n.t("左 2/3", "Left 2/3")
+            case .rightOneThird: return L10n.t("右 1/3", "Right 1/3")
+            }
+        }
+
+        public var complementaryZone: WindowSnapZone {
+            switch self {
+            case .leftHalf: return .rightHalf
+            case .rightHalf: return .leftHalf
+            case .leftTwoThirds: return .rightOneThird
+            case .rightOneThird: return .leftTwoThirds
+            case .topLeftQuarter: return .bottomLeftQuarter
+            case .bottomLeftQuarter: return .topLeftQuarter
+            case .topRightQuarter: return .bottomRightQuarter
+            case .bottomRightQuarter: return .topRightQuarter
+            }
+        }
+
+        public var isLeftSide: Bool {
+            self == .leftHalf || self == .leftTwoThirds
+        }
+
+        public var isRightSide: Bool {
+            self == .rightHalf || self == .rightOneThird
+        }
+
+        public var scrollCycledZone: WindowSnapZone? {
+            switch self {
+            case .leftHalf: return .leftTwoThirds
+            case .leftTwoThirds: return .leftHalf
+            case .rightHalf: return .rightOneThird
+            case .rightOneThird: return .rightHalf
+            default: return nil
+            }
+        }
+    }
+
+    public struct TopSnapBarTile: Equatable, Sendable {
+        public let zone: WindowSnapZone
+        /// Normalized frame inside the card (0...1, top-left origin).
+        public let normalizedRect: CGRect
+
+        public init(zone: WindowSnapZone, normalizedRect: CGRect) {
+            self.zone = zone
+            self.normalizedRect = normalizedRect
+        }
+    }
+
+    public struct TopSnapBarLayoutCard: Equatable, Sendable {
+        public let id: String
+        public let tiles: [TopSnapBarTile]
+
+        public init(id: String, tiles: [TopSnapBarTile]) {
+            self.id = id
+            self.tiles = tiles
+        }
+    }
+
+    public static let topSnapBarCards: [TopSnapBarLayoutCard] = [
+        TopSnapBarLayoutCard(
+            id: "halves",
+            tiles: [
+                TopSnapBarTile(zone: .leftHalf, normalizedRect: CGRect(x: 0, y: 0, width: 0.5, height: 1.0)),
+                TopSnapBarTile(zone: .rightHalf, normalizedRect: CGRect(x: 0.5, y: 0, width: 0.5, height: 1.0))
+            ]
+        ),
+        TopSnapBarLayoutCard(
+            id: "two_one",
+            tiles: [
+                TopSnapBarTile(zone: .leftTwoThirds, normalizedRect: CGRect(x: 0, y: 0, width: 0.64, height: 1.0)),
+                TopSnapBarTile(zone: .rightOneThird, normalizedRect: CGRect(x: 0.64, y: 0, width: 0.36, height: 1.0))
+            ]
+        ),
+        TopSnapBarLayoutCard(
+            id: "left_and_right_stack",
+            tiles: [
+                TopSnapBarTile(zone: .leftHalf, normalizedRect: CGRect(x: 0, y: 0, width: 0.5, height: 1.0)),
+                TopSnapBarTile(zone: .topRightQuarter, normalizedRect: CGRect(x: 0.5, y: 0, width: 0.5, height: 0.5)),
+                TopSnapBarTile(zone: .bottomRightQuarter, normalizedRect: CGRect(x: 0.5, y: 0.5, width: 0.5, height: 0.5))
+            ]
+        ),
+        TopSnapBarLayoutCard(
+            id: "quarters",
+            tiles: [
+                TopSnapBarTile(zone: .topLeftQuarter, normalizedRect: CGRect(x: 0, y: 0, width: 0.5, height: 0.5)),
+                TopSnapBarTile(zone: .topRightQuarter, normalizedRect: CGRect(x: 0.5, y: 0, width: 0.5, height: 0.5)),
+                TopSnapBarTile(zone: .bottomLeftQuarter, normalizedRect: CGRect(x: 0, y: 0.5, width: 0.5, height: 0.5)),
+                TopSnapBarTile(zone: .bottomRightQuarter, normalizedRect: CGRect(x: 0.5, y: 0.5, width: 0.5, height: 0.5))
+            ]
+        )
+    ]
+
+    /// Detects screen-edge/corner snap zones during a keyless window drag.
+    /// Triggers when either the pointer enters the outer 8% edge strip (floored at 48pt) OR
+    /// the dragged window body protrudes off the left/right screen edge by ~9% (28–72pt).
+    /// Top/bottom 33% of each edge map to 1/4 quarters; the middle 34% maps to 1/2 half.
+    /// Deliberately excludes top-center maximize to respect macOS double-click zoom and Spaces gesture.
+    public static func windowDragEdgeSnapZone(
+        atQuartzPoint point: CGPoint,
+        on screen: ScreenInfo,
+        edgeStrip: CGFloat = 48,
+        edgeWidthFraction: CGFloat = 0.08,
+        cornerFraction: CGFloat = 0.33,
+        currentZone: WindowSnapZone? = nil,
+        windowFrameQuartz: CGRect? = nil
+    ) -> WindowSnapZone? {
+        let vis = screen.visibleFrameQuartz
+        guard vis.width > 1, vis.height > 1 else { return nil }
+        let cornerH = vis.height * cornerFraction
+        let hysteresis: CGFloat = 16
+        let effectiveEdgeStrip = max(edgeStrip, vis.width * edgeWidthFraction)
+        let wasLeftEdge = currentZone.map { $0.isLeftSide || $0 == .topLeftQuarter || $0 == .bottomLeftQuarter } ?? false
+        let wasRightEdge = currentZone.map { $0.isRightSide || $0 == .topRightQuarter || $0 == .bottomRightQuarter } ?? false
+
+        let leftThreshold = vis.minX + effectiveEdgeStrip + (wasLeftEdge ? hysteresis : 0)
+        let rightThreshold = vis.maxX - effectiveEdgeStrip - (wasRightEdge ? hysteresis : 0)
+
+        let leftOverflow: CGFloat = windowFrameQuartz.map { max(0, vis.minX - $0.minX) } ?? 0
+        let rightOverflow: CGFloat = windowFrameQuartz.map { max(0, $0.maxX - vis.maxX) } ?? 0
+        let baseOverflow: CGFloat = windowFrameQuartz.map { min(72, max(28, $0.width * 0.09)) } ?? .greatestFiniteMagnitude
+        let leftOverflowThreshold = wasLeftEdge ? (baseOverflow * 0.65) : baseOverflow
+        let rightOverflowThreshold = wasRightEdge ? (baseOverflow * 0.65) : baseOverflow
+
+        if point.x <= leftThreshold || leftOverflow >= leftOverflowThreshold {
+            if point.y <= vis.minY + cornerH {
+                return .topLeftQuarter
+            }
+            if point.y >= vis.maxY - cornerH {
+                return .bottomLeftQuarter
+            }
+            if let currentZone, currentZone.isLeftSide {
+                return currentZone
+            }
+            return .leftHalf
+        }
+        if point.x >= rightThreshold || rightOverflow >= rightOverflowThreshold {
+            if point.y <= vis.minY + cornerH {
+                return .topRightQuarter
+            }
+            if point.y >= vis.maxY - cornerH {
+                return .bottomRightQuarter
+            }
+            if let currentZone, currentZone.isRightSide {
+                return currentZone
+            }
+            return .rightHalf
+        }
+        return nil
+    }
+
+    public static func windowSnapFrameQuartz(
+        for zone: WindowSnapZone,
+        on screen: ScreenInfo,
+        outerMargin: CGFloat,
+        splitGap: CGFloat
+    ) -> CGRect {
+        let stage = fullStageFrameQuartz(on: screen, margin: outerMargin)
+        let gap = max(0, splitGap)
+        let halfW = floor((stage.width - gap) * 0.5)
+        let halfH = floor((stage.height - gap) * 0.5)
+        let rightX = stage.minX + halfW + gap
+        let rightW = stage.maxX - rightX
+        let bottomY = stage.minY + halfH + gap
+        let bottomH = stage.maxY - bottomY
+
+        let leftTwoW = floor((stage.width - gap) * 0.65)
+        let rightOneX = stage.minX + leftTwoW + gap
+        let rightOneW = stage.maxX - rightOneX
+
+        switch zone {
+        case .leftHalf:
+            return CGRect(x: stage.minX, y: stage.minY, width: halfW, height: stage.height).integral
+        case .rightHalf:
+            return CGRect(x: rightX, y: stage.minY, width: rightW, height: stage.height).integral
+        case .topLeftQuarter:
+            return CGRect(x: stage.minX, y: stage.minY, width: halfW, height: halfH).integral
+        case .topRightQuarter:
+            return CGRect(x: rightX, y: stage.minY, width: rightW, height: halfH).integral
+        case .bottomLeftQuarter:
+            return CGRect(x: stage.minX, y: bottomY, width: halfW, height: bottomH).integral
+        case .bottomRightQuarter:
+            return CGRect(x: rightX, y: bottomY, width: rightW, height: bottomH).integral
+        case .leftTwoThirds:
+            return CGRect(x: stage.minX, y: stage.minY, width: leftTwoW, height: stage.height).integral
+        case .rightOneThird:
+            return CGRect(x: rightOneX, y: stage.minY, width: rightOneW, height: stage.height).integral
+        }
+    }
+
+    public static func pairedSplitFramesQuartz(
+        splitRatio: CGFloat,
+        on screen: ScreenInfo,
+        outerMargin: CGFloat,
+        splitGap: CGFloat
+    ) -> (left: CGRect, right: CGRect, dividerX: CGFloat) {
+        let stage = fullStageFrameQuartz(on: screen, margin: outerMargin)
+        let gap = max(0, splitGap)
+        let clampedRatio = min(0.75, max(0.25, splitRatio))
+        let leftW = floor((stage.width - gap) * clampedRatio)
+        let rightX = stage.minX + leftW + gap
+        let rightW = max(120, stage.maxX - rightX)
+        let leftRect = CGRect(x: stage.minX, y: stage.minY, width: leftW, height: stage.height).integral
+        let rightRect = CGRect(x: rightX, y: stage.minY, width: rightW, height: stage.height).integral
+        let dividerX = leftRect.maxX + gap * 0.5
+        return (leftRect, rightRect, dividerX)
+    }
+
+    public static func topSnapBarFrameQuartz(on screen: ScreenInfo) -> CGRect {
+        let vis = screen.visibleFrameQuartz
+        let barSize = CGSize(width: 360, height: 66)
+        let x = round(vis.midX - barSize.width * 0.5)
+        let y = round(vis.minY + 8)
+        return CGRect(origin: CGPoint(x: x, y: y), size: barSize)
+    }
+
+    public static func topSnapBarTriggerContains(quartzPoint point: CGPoint, on screen: ScreenInfo) -> Bool {
+        let vis = screen.visibleFrameQuartz
+        return abs(point.x - vis.midX) <= 280
+            && point.y >= screen.frameQuartz.minY
+            && point.y <= vis.minY + 60
+    }
+
+    /// Computes exact top-left local tile rectangles inside the top snap bar so SwiftUI drawing and hit-testing align 1:1.
+    public static func topSnapBarTileRects(in barSize: CGSize) -> [(cardIndex: Int, tileIndex: Int, zone: WindowSnapZone, rect: CGRect)] {
+        let cards = topSnapBarCards
+        guard !cards.isEmpty else { return [] }
+        let padX: CGFloat = 12
+        let padY: CGFloat = 10
+        let cardGap: CGFloat = 10
+        let tileGap: CGFloat = 3
+
+        let availW = max(1, barSize.width - padX * 2 - cardGap * CGFloat(cards.count - 1))
+        let cardW = availW / CGFloat(cards.count)
+        let cardH = max(1, barSize.height - padY * 2)
+
+        var result: [(cardIndex: Int, tileIndex: Int, zone: WindowSnapZone, rect: CGRect)] = []
+        for (cardIdx, card) in cards.enumerated() {
+            let cardOriginX = padX + CGFloat(cardIdx) * (cardW + cardGap)
+            let cardOriginY = padY
+            for (tileIdx, tile) in card.tiles.enumerated() {
+                let n = tile.normalizedRect
+                let insetLeft: CGFloat = n.minX > 0.001 ? tileGap * 0.5 : 0
+                let insetRight: CGFloat = n.maxX < 0.999 ? tileGap * 0.5 : 0
+                let insetTop: CGFloat = n.minY > 0.001 ? tileGap * 0.5 : 0
+                let insetBottom: CGFloat = n.maxY < 0.999 ? tileGap * 0.5 : 0
+                let rect = CGRect(
+                    x: cardOriginX + n.minX * cardW + insetLeft,
+                    y: cardOriginY + n.minY * cardH + insetTop,
+                    width: max(4, n.width * cardW - insetLeft - insetRight),
+                    height: max(4, n.height * cardH - insetTop - insetBottom)
+                )
+                result.append((cardIdx, tileIdx, tile.zone, rect))
+            }
+        }
+        return result
+    }
+
+    public static func topSnapBarHitTest(quartzPoint point: CGPoint, barFrameQuartz: CGRect) -> WindowSnapZone? {
+        guard barFrameQuartz.contains(point) else { return nil }
+        let local = CGPoint(x: point.x - barFrameQuartz.minX, y: point.y - barFrameQuartz.minY)
+        for item in topSnapBarTileRects(in: barFrameQuartz.size) {
+            if item.rect.insetBy(dx: -2, dy: -2).contains(local) {
+                return item.zone
+            }
+        }
+        return nil
     }
 }
