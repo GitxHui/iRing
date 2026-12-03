@@ -52,7 +52,7 @@
   <text class="fade" x="106" y="300" font-size="150" font-weight="700" fill="#F5F5F7" letter-spacing="-5" style="animation-delay:.15s">iRing</text>
   <text x="112" y="388" font-size="46" font-weight="600" letter-spacing="-1"><tspan class="tok" style="animation-delay:0.35s" fill="url(#accent)">⌥&#160;/&#160;middle&#160;click</tspan><tspan class="tok" style="animation-delay:0.47s" fill="#86868B">&#160;=&#160;</tspan><tspan class="tok" style="animation-delay:0.59s" fill="#F5F5F7">switch</tspan><tspan class="tok" style="animation-delay:0.71s" fill="#86868B">&#160;+&#160;</tspan><tspan class="tok" style="animation-delay:0.83s" fill="#F5F5F7">tile</tspan><tspan class="tok" style="animation-delay:0.95s" fill="#86868B">&#160;+&#160;</tspan><tspan class="tok" style="animation-delay:1.07s" fill="#F5F5F7">resize</tspan><tspan class="tok" style="animation-delay:1.19s" fill="#86868B">&#160;+&#160;</tspan><tspan class="tok" style="animation-delay:1.31s" fill="#F5F5F7">dock</tspan></text>
   <text class="fade" x="112" y="452" font-size="26" font-weight="400" fill="#86868B" style="animation-delay:1.4s">Every window. Right at your cursor.</text>
-  <text class="fade" x="112" y="500" font-size="23" font-weight="500" fill="#86868B" letter-spacing="0.3" style="animation-delay:1.6s">Halves · Quarters · Full screen · Resize · Dynamic dock</text>
+  <text class="fade" x="112" y="500" font-size="23" font-weight="500" fill="#86868B" letter-spacing="0.3" style="animation-delay:1.6s">Radial Ring  /  Dual-Island Dock  /  Keyless Tiling  /  Full Screen</text>
 
   <!-- ring -->
   <g class="ring">

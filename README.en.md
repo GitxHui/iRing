@@ -129,8 +129,8 @@ Tile windows effortlessly with just a drag:
     <td width="50%" valign="top"><b>Curated Effects &amp; Clean Mode</b><br /><sub>Includes 3 ring styles, 18-pleat folding-fan unfold, starlight particles, and one-click Vivid vs distraction-free Clean Mode presets.</sub></td>
   </tr>
   <tr>
-    <td width="50%" valign="top"><b>Custom switch policies</b><br /><sub>Optional Auto-Fit on Switch, Cross-Display Pull, Cursor Follow, and Single-Window Focus Mode that automatically respects formed desktop splits.</sub></td>
-    <td width="50%" valign="top"><b>Bilingual &amp; Private by Design</b><br /><sub>Full English and Simplified Chinese UI, Launch at Login support, and zero network telemetry — only Accessibility permission is required.</sub></td>
+    <td width="50%" valign="top"><b>Live-Practice Onboarding Coach</b><br /><sub>Zero-config setup copies your system Dock and seeds the ring from local Spotlight app frequency, morphing into a bottom floating coach capsule for real hands-on drills.</sub></td>
+    <td width="50%" valign="top"><b>Bilingual &amp; Private by Design</b><br /><sub>Switch policies respect formed splits; full English and Simplified Chinese UI, Launch at Login, Accessibility-only access, and zero network telemetry.</sub></td>
   </tr>
 </table>
 
@@ -139,7 +139,7 @@ Tile windows effortlessly with just a drag:
 ## Quick start
 
 1. [Download iRing Beta 7](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.7/iRing-v0.1.0-beta.7-macOS-arm64.dmg) and drag **iRing.app** into **Applications**.
-2. Open iRing and enable it in **System Settings → Privacy &amp; Security → Accessibility**.
+2. Open iRing, grant Accessibility permission, and run through the 5-layer **floating coach capsule** drills (pre-loaded from your Dock and top Spotlight apps).
 3. Try the three core moves: hold left **⌥** (or **middle mouse button**) for Loop Ring, press **`⌥ + Space`** for Cursor Island, and push a dragged window into the menu bar for the **Liquid Glass Top Snap Bar and double-click full-screen restore**.
 
 | | Keyboard / Trackpad | Mouse / Window Drag |

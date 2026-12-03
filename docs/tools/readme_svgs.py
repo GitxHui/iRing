@@ -52,17 +52,17 @@ COPY = {
         "eyebrow": "iRing for macOS",
         "tokens": ["⌥ / 中键", " = ", "切屏", " + ", "分屏", " + ", "缩放", " + ", "Dock"],
         "sub": "在光标处，掌控每一个窗口。",
-        "sub2": "二分屏 · 四分屏 · 全屏 · 连续缩放 · 灵动岛",
+        "sub2": "快捷圆环  /  双岛 Dock  /  无按键分屏  /  原生全屏增强",
         "dl": "下载 macOS Beta",
-        "dl_sub": "免费 · macOS 15+ · Apple 芯片",
+        "dl_sub": "免费 | macOS 15+ | Apple 芯片",
     },
     "en": {
         "eyebrow": "iRing for macOS",
         "tokens": ["⌥ / middle click", " = ", "switch", " + ", "tile", " + ", "resize", " + ", "dock"],
         "sub": "Every window. Right at your cursor.",
-        "sub2": "Halves · Quarters · Full screen · Resize · Dynamic dock",
+        "sub2": "Radial Ring  /  Dual-Island Dock  /  Keyless Tiling  /  Full Screen",
         "dl": "Download the Mac beta",
-        "dl_sub": "Free · macOS 15+ · Apple silicon",
+        "dl_sub": "Free | macOS 15+ | Apple silicon",
     },
 }
 

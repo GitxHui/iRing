@@ -52,7 +52,7 @@
   <text class="fade" x="106" y="300" font-size="150" font-weight="700" fill="#1D1D1F" letter-spacing="-5" style="animation-delay:.15s">iRing</text>
   <text x="112" y="388" font-size="50" font-weight="600" letter-spacing="0"><tspan class="tok" style="animation-delay:0.35s" fill="url(#accent)">⌥&#160;/&#160;中键</tspan><tspan class="tok" style="animation-delay:0.47s" fill="#6E6E73">&#160;=&#160;</tspan><tspan class="tok" style="animation-delay:0.59s" fill="#1D1D1F">切屏</tspan><tspan class="tok" style="animation-delay:0.71s" fill="#6E6E73">&#160;+&#160;</tspan><tspan class="tok" style="animation-delay:0.83s" fill="#1D1D1F">分屏</tspan><tspan class="tok" style="animation-delay:0.95s" fill="#6E6E73">&#160;+&#160;</tspan><tspan class="tok" style="animation-delay:1.07s" fill="#1D1D1F">缩放</tspan><tspan class="tok" style="animation-delay:1.19s" fill="#6E6E73">&#160;+&#160;</tspan><tspan class="tok" style="animation-delay:1.31s" fill="#1D1D1F">Dock</tspan></text>
   <text class="fade" x="112" y="452" font-size="29" font-weight="400" fill="#6E6E73" style="animation-delay:1.4s">在光标处，掌控每一个窗口。</text>
-  <text class="fade" x="112" y="500" font-size="25" font-weight="500" fill="#6E6E73" letter-spacing="0.3" style="animation-delay:1.6s">二分屏 · 四分屏 · 全屏 · 连续缩放 · 灵动岛</text>
+  <text class="fade" x="112" y="500" font-size="25" font-weight="500" fill="#6E6E73" letter-spacing="0.3" style="animation-delay:1.6s">快捷圆环  /  双岛 Dock  /  无按键分屏  /  原生全屏增强</text>
 
   <!-- ring -->
   <g class="ring">
