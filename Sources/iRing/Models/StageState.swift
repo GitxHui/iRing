@@ -1353,8 +1353,22 @@ public enum LoopParticleStyle: String, Codable, CaseIterable, Identifiable, Send
     }
 }
 
+public enum FloatingIslandLayoutStyle: String, CaseIterable, Codable, Identifiable, Sendable {
+    case dualRow = "dual_row"
+    case singleRow = "single_row"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .dualRow: return L10n.t("双行分层", "2-Row Split")
+        case .singleRow: return L10n.t("单行 Dock", "1-Row Dock")
+        }
+    }
+}
+
 public struct StageSettings: Codable, Equatable, Sendable {
-    public static let currentSettingsVersion: Int = 4
+    public static let currentSettingsVersion: Int = 5
 
     public var settingsVersion: Int = StageSettings.currentSettingsVersion
     public var dockShape: DockShapeMode = .dynamicIsland
@@ -1455,9 +1469,10 @@ public struct StageSettings: Codable, Equatable, Sendable {
 
     public var radialAppOrderMode: RadialAppOrderMode = .addedOrder
     public var islandAppSource: AppListSourceMode = .pinnedAndRunning
-    public var cursorIslandAppSource: AppListSourceMode = .runningOnly
+    public var cursorIslandAppSource: AppListSourceMode = .pinnedAndRunning
     public var edgeIslandZones: [DockAppZone] = [.pinnedStopped, .pinnedRunning, .transientRunning]
-    public var cursorIslandZones: [DockAppZone] = [.pinnedRunning, .transientRunning]
+    public var cursorIslandZones: [DockAppZone] = [.pinnedRunning, .transientRunning, .pinnedStopped]
+    public var floatingIslandLayoutStyle: FloatingIslandLayoutStyle = .dualRow
     public var radialAppContent: RadialAppContentMode = .pinnedAll
 
     public var isSplitIslandsPreset: Bool {
@@ -2185,6 +2200,13 @@ public struct StageSettings: Codable, Equatable, Sendable {
                 cursorIslandShortcut = .optionSpace
             }
         }
+        if settingsVersion < 5 {
+            // v5: Cursor Island enables unlaunched pinned apps out-of-the-box in 2-row layered layout; Edge Island stays untouched.
+            if cursorIslandEnabled && cursorIslandZones == [.pinnedRunning, .transientRunning] {
+                cursorIslandZones = [.pinnedRunning, .transientRunning, .pinnedStopped]
+                syncLegacyIslandSourcesFromZones()
+            }
+        }
         settingsVersion = Self.currentSettingsVersion
         return true
     }
@@ -2310,8 +2332,11 @@ public struct StageSettings: Codable, Equatable, Sendable {
         self.scrollWheelBehavior = try c.decodeIfPresent(ScrollWheelBehavior.self, forKey: .scrollWheelBehavior) ?? .browse
         self.radialAppOrderMode = try c.decodeIfPresent(RadialAppOrderMode.self, forKey: .radialAppOrderMode) ?? .addedOrder
         self.islandAppSource = try c.decodeIfPresent(AppListSourceMode.self, forKey: .islandAppSource) ?? .pinnedAndRunning
+        let legacyCursorDefault: AppListSourceMode = (self.dockShape == .radialOnly)
+            ? self.islandAppSource
+            : (decodedVersion >= 5 ? .pinnedAndRunning : .runningOnly)
         self.cursorIslandAppSource = try c.decodeIfPresent(AppListSourceMode.self, forKey: .cursorIslandAppSource)
-            ?? (self.dockShape == .radialOnly ? self.islandAppSource : .runningOnly)
+            ?? legacyCursorDefault
         if let decodedEdgeZones = try c.decodeIfPresent([DockAppZone].self, forKey: .edgeIslandZones) {
             self.edgeIslandZones = Self.sanitizedZones(decodedEdgeZones)
         } else {
@@ -2322,6 +2347,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
         } else {
             self.cursorIslandZones = DockAppZone.defaultZones(for: self.cursorIslandAppSource)
         }
+        self.floatingIslandLayoutStyle = try c.decodeIfPresent(FloatingIslandLayoutStyle.self, forKey: .floatingIslandLayoutStyle) ?? .dualRow
         if let content = try c.decodeIfPresent(RadialAppContentMode.self, forKey: .radialAppContent) {
             self.radialAppContent = content
         } else {

@@ -1018,6 +1018,7 @@ struct DockAppIconCell: View {
     let bounceTrigger: Int
     let glassNamespace: Namespace.ID
     var hideIndicatorSlot: Bool = false
+    var dormantWhenStopped: Bool = false
 
     let onClick: (Bool, Bool) -> Void
     let onBeginDrag: (CGPoint) -> Void
@@ -1126,11 +1127,16 @@ struct DockAppIconCell: View {
                     .frame(width: pillWidth, height: pillHeight)
             }
 
+            let isDormantIdle = dormantWhenStopped && !runtime.isRunning && !isHovered && !isPressed && !isLaunching
             Image(nsImage: iconImage)
                 .resizable()
                 .interpolation(.high)
                 .scaledToFit()
                 .frame(width: iconSize, height: iconSize)
+                .saturation(isDormantIdle ? 0.24 : 1.0)
+                .brightness(isDormantIdle ? -0.11 : 0.0)
+                .opacity(isDormantIdle ? 0.58 : 1.0)
+                .animation(.spring(response: 0.20, dampingFraction: 0.76), value: isDormantIdle)
                 .overlay(alignment: .topTrailing) {
                     if settings.showNotificationBadges, let badge = runtime.badgeLabel, !badge.isEmpty {
                         MacDockRedBadge(label: badge, iconSize: iconSize)

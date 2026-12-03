@@ -499,7 +499,8 @@ public final class CursorIslandController: NSObject {
     }
 
     fileprivate static func partitionZoneGroups(
-        _ groups: [IslandZoneGroup]
+        _ groups: [IslandZoneGroup],
+        layoutStyle: FloatingIslandLayoutStyle = .dualRow
     ) -> (
         runningGroups: [IslandZoneGroup],
         runningApps: [StageAppItem],
@@ -509,7 +510,8 @@ public final class CursorIslandController: NSObject {
         let runningGroups = groups.filter { $0.zone != .pinnedStopped }
         let runningApps = runningGroups.flatMap(\.apps)
         let stoppedApps = groups.filter { $0.zone == .pinnedStopped }.flatMap(\.apps)
-        return (runningGroups, runningApps, stoppedApps, !runningApps.isEmpty && !stoppedApps.isEmpty)
+        let isDualRow = (layoutStyle == .dualRow) && !runningApps.isEmpty && !stoppedApps.isEmpty
+        return (runningGroups, runningApps, stoppedApps, isDualRow)
     }
 
     private func computeLayout(
@@ -522,7 +524,7 @@ public final class CursorIslandController: NSObject {
         let iconSpacing = max(2, round(iconSz * 0.05))
         let hPad = max(12, round(iconSz * 0.26))
         let groups = coordinator.cursorIslandZoneGroups
-        let partitioned = Self.partitionZoneGroups(groups)
+        let partitioned = Self.partitionZoneGroups(groups, layoutStyle: coordinator.settings.floatingIslandLayoutStyle)
         let magHorizBuffer: CGFloat = (coordinator.settings.magnificationScale > 1.01)
             ? round(iconSz * (CGFloat(coordinator.settings.magnificationScale) - 1.0) * 1.2)
             : 0
@@ -684,7 +686,10 @@ public final class CursorIslandController: NSObject {
         let iconSz = CGFloat(coordinator.settings.iconSize)
         let topPillW = iconSz + 4
         let botPillW = min(38, max(26, round(iconSz * 0.76))) + 4
-        let partitioned = Self.partitionZoneGroups(coordinator.cursorIslandZoneGroups)
+        let partitioned = Self.partitionZoneGroups(
+            coordinator.cursorIslandZoneGroups,
+            layoutStyle: coordinator.settings.floatingIslandLayoutStyle
+        )
         let stoppedIDs = Set(partitioned.stoppedApps.map(\.bundleIdentifier))
         let appIDs = Set(coordinator.cursorIslandDisplayedApps.map(\.bundleIdentifier))
         var bestID: String?
@@ -769,7 +774,10 @@ public final class CursorIslandController: NSObject {
             return true
 
         case 123, 124: // Left / Right arrow selection
-            let partitioned = Self.partitionZoneGroups(coordinator.cursorIslandZoneGroups)
+            let partitioned = Self.partitionZoneGroups(
+                coordinator.cursorIslandZoneGroups,
+                layoutStyle: coordinator.settings.floatingIslandLayoutStyle
+            )
             let apps = partitioned.isDualRow
                 ? (partitioned.runningApps + partitioned.stoppedApps)
                 : coordinator.cursorIslandDisplayedApps
@@ -792,7 +800,10 @@ public final class CursorIslandController: NSObject {
             return true
 
         case 125, 126: // Down / Up arrow jumps between running row and stopped Dock row in dual-row mode
-            let partitioned = Self.partitionZoneGroups(coordinator.cursorIslandZoneGroups)
+            let partitioned = Self.partitionZoneGroups(
+                coordinator.cursorIslandZoneGroups,
+                layoutStyle: coordinator.settings.floatingIslandLayoutStyle
+            )
             guard partitioned.isDualRow else { return false }
             let currentID = state.keyboardSelectedBundleID ?? state.hoveredBundleID
             let inStopped = currentID.map { id in partitioned.stoppedApps.contains(where: { $0.bundleIdentifier == id }) } ?? false
@@ -909,7 +920,10 @@ private struct CursorIslandView: View {
     private var pillHeight: CGFloat { iconSize + 4 }
     private var pillCornerRadius: CGFloat { min(16, max(8, iconSize * 0.28)) }
     private var capsuleCornerRadius: CGFloat {
-        if CursorIslandController.partitionZoneGroups(coordinator.cursorIslandZoneGroups).isDualRow {
+        if CursorIslandController.partitionZoneGroups(
+            coordinator.cursorIslandZoneGroups,
+            layoutStyle: coordinator.settings.floatingIslandLayoutStyle
+        ).isDualRow {
             return 20
         }
         return min(22, max(16, round(state.capsuleSize.height * 0.32)))
@@ -1134,7 +1148,10 @@ private struct CursorIslandView: View {
         bottomInset: CGFloat
     ) -> some View {
         let groups = coordinator.cursorIslandZoneGroups
-        let partitioned = CursorIslandController.partitionZoneGroups(groups)
+        let partitioned = CursorIslandController.partitionZoneGroups(
+            groups,
+            layoutStyle: coordinator.settings.floatingIslandLayoutStyle
+        )
         let slotLookup = Dictionary(
             coordinator.numberShortcutApps.enumerated().map { ($0.element.bundleIdentifier, $0.offset) },
             uniquingKeysWith: { first, _ in first }
@@ -1191,8 +1208,7 @@ private struct CursorIslandView: View {
                         shortcutSlotIndex: slotLookup[item.bundleIdentifier],
                         isTransient: false,
                         customIconSize: botIconSz,
-                        hideIndicatorSlot: true,
-                        idleOpacity: 0.78
+                        hideIndicatorSlot: true
                     )
                 }
             }
@@ -1359,6 +1375,7 @@ private struct CursorIslandView: View {
             bounceTrigger: (coordinator.lastSwitchedBundleID == item.bundleIdentifier) ? coordinator.switchBounceTick : 0,
             glassNamespace: glassSelectionNS,
             hideIndicatorSlot: hideIndicatorSlot,
+            dormantWhenStopped: true,
             onClick: { isCmd, isOpt in
                 let sourceIconRect: CGRect? = {
                     let panelFrame = currentPanelFrameAppKit()

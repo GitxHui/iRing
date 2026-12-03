@@ -360,10 +360,34 @@ public struct SettingsView: View {
                 .frame(width: 260)
             }
 
+            if coordinator.settings.cursorIslandEnabled
+                && (coordinator.settings.cursorIslandZones.contains(.pinnedStopped) || coordinator.settings.isSplitIslandsPreset) {
+                HStack {
+                    Text(L10n.t("浮岛排版", "Floating Layout"))
+                    Spacer()
+                    Picker(
+                        L10n.t("浮岛排版", "Floating Layout"),
+                        selection: Binding(
+                            get: { coordinator.settings.floatingIslandLayoutStyle },
+                            set: { style in
+                                coordinator.updateSettings { $0.floatingIslandLayoutStyle = style }
+                            }
+                        )
+                    ) {
+                        ForEach(FloatingIslandLayoutStyle.allCases) { style in
+                            Text(style.label).tag(style)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 260)
+                }
+            }
+
             Text(
                 L10n.t(
-                    "默认「边缘岛全部 + 光标岛运行中」接近原生 Dock；将光标岛设为「全部」或边缘岛切换「未启动」组成双岛分流时，浮岛自动按运行中与未启动双行显示。",
-                    "Default Full Dock on Edge Island + Running on Cursor Island eases onboarding; setting Cursor Island to All or switching to Split Islands enables the 2-row floating layout (Running / Stopped)."
+                    "边缘岛保持完整原生 Dock 视觉；光标岛与分屏引导条默认使用「双行分层」，未启动应用以暗影待机并在鼠标悬停时恢复全彩，也可随时切回「单行 Dock」。",
+                    "Edge Island keeps full native Dock styling; Cursor Island and Split Snap Assist default to 2-Row Split with dormant dark icons that wake to full color on hover, or switch anytime to 1-Row Dock."
                 )
             )
             .font(.caption)
@@ -645,10 +669,18 @@ public struct SettingsView: View {
             ))
 
             if coordinator.settings.windowDragSnapEnabled {
-                Toggle(L10n.t("顶部布局栏", "Top Snap Layout Bar"), isOn: Binding(
-                    get: { coordinator.settings.windowDragSnapTopBarEnabled },
-                    set: { val in coordinator.updateSettings { $0.windowDragSnapTopBarEnabled = val } }
-                ))
+                VStack(alignment: .leading, spacing: 3) {
+                    Toggle(L10n.t("顶部布局栏", "Top Snap Layout Bar"), isOn: Binding(
+                        get: { coordinator.settings.windowDragSnapTopBarEnabled },
+                        set: { val in coordinator.updateSettings { $0.windowDragSnapTopBarEnabled = val } }
+                    ))
+                    Text(L10n.t(
+                        "拖窗至屏幕顶中滑出多布局与 100% 全屏，全屏后双击顶栏空白处即可还原",
+                        "Drag to top-center for multi-pane & 100% Full Screen; double-click empty top bar to exit"
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
             }
 
             Toggle(

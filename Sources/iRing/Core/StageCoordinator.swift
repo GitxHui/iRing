@@ -711,21 +711,50 @@ public final class StageCoordinator: ObservableObject {
 
         let screens = DisplayGeometry.allScreens()
         let dockScreen = resolvedScreen()
+        let activeScr: DisplayGeometry.ScreenInfo? = {
+            let preferredOrTargetID = preferredScreenID ?? targetScreenID
+            if let id = preferredOrTargetID,
+               let s = screens.first(where: { $0.id == id }) {
+                return s
+            }
+            let mouseAppKit = NSEvent.mouseLocation
+            let mouseQuartz = CGPoint(x: mouseAppKit.x, y: DisplayGeometry.primaryScreenHeight() - mouseAppKit.y)
+            return DisplayGeometry.screen(containingQuartzPoint: mouseQuartz, screens: screens) ?? dockScreen
+        }()
 
         var effectiveOverrideFrame = overrideFrameQuartz
         var effectiveIsSplitLayout = isSplitLayout
         var autoFilledDivider: (screenID: String, dividerXQuartz: CGFloat)? = nil
         var extraKeepBundleIDs: Set<String> = []
 
+        let formedSplitSnapshots: [AXWindowController.OnScreenWindowSnapshot] = {
+            guard effectiveOverrideFrame == nil,
+                  !effectiveIsSplitLayout,
+                  !forceAlignToDockScreen,
+                  isAccessibilityTrusted,
+                  let activeScr else { return [] }
+            return AXWindowController.detectFormedSplit(on: activeScr)
+        }()
+        for snap in formedSplitSnapshots {
+            if let bid = NSRunningApplication(processIdentifier: snap.pid)?.bundleIdentifier {
+                extraKeepBundleIDs.insert(bid)
+            }
+        }
+
+        let targetRunningApp = AXWindowController.runningApp(bundleIdentifier: bundleID)
+        let targetIsInFormedSplit: Bool = {
+            guard !formedSplitSnapshots.isEmpty, let pid = targetRunningApp?.processIdentifier else { return false }
+            return formedSplitSnapshots.contains(where: { $0.pid == pid })
+        }()
+        let shouldOpenNativelyOverFormedSplit = !formedSplitSnapshots.isEmpty
+            && !targetIsInFormedSplit
+            && effectiveOverrideFrame == nil
+            && !forceAlignToDockScreen
+        let effectiveAutoFitOnSwitch = shouldOpenNativelyOverFormedSplit ? false : settings.autoFitWindowOnSwitch
+
         if effectiveOverrideFrame == nil && !effectiveIsSplitLayout && !forceAlignToDockScreen
-            && settings.splitAutoFillEnabled && isAccessibilityTrusted {
-            let mouseAppKit = NSEvent.mouseLocation
-            let mouseQuartz = CGPoint(x: mouseAppKit.x, y: DisplayGeometry.primaryScreenHeight() - mouseAppKit.y)
-            let preferredOrTargetID = preferredScreenID ?? targetScreenID
-            let activeScr = preferredOrTargetID.flatMap { id in screens.first(where: { $0.id == id }) }
-                ?? DisplayGeometry.screen(containingQuartzPoint: mouseQuartz, screens: screens)
-                ?? dockScreen
-            let targetPID = AXWindowController.runningApp(bundleIdentifier: bundleID)?.processIdentifier
+            && settings.splitAutoFillEnabled && isAccessibilityTrusted && formedSplitSnapshots.isEmpty {
+            let targetPID = targetRunningApp?.processIdentifier
             if let activeScr,
                let openSlot = AXWindowController.detectOpenComplementarySlot(on: activeScr, targetAppPID: targetPID) {
                 clearPairedSplitGroup()
@@ -738,7 +767,7 @@ public final class StageCoordinator: ObservableObject {
             }
         }
 
-        let matchedGroup = (autoFilledDivider == nil && !effectiveIsSplitLayout && !forceAlignToDockScreen)
+        let matchedGroup = (autoFilledDivider == nil && !effectiveIsSplitLayout && !forceAlignToDockScreen && !shouldOpenNativelyOverFormedSplit)
             ? validatedPairedSplitGroup(for: bundleID)
             : nil
         if let matchedGroup, let partnerBundle = matchedGroup.partnerBundleID(for: bundleID) {
@@ -749,17 +778,31 @@ public final class StageCoordinator: ObservableObject {
 
         var resolvedMoveFrame: CGRect? = nil
 
-        if let running = AXWindowController.runningApp(bundleIdentifier: bundleID) {
+        if let running = targetRunningApp {
             if running.isHidden && ((effectiveOverrideFrame == nil && !forceAlignToDockScreen
-                && (!settings.autoFitWindowOnSwitch || !settings.pullCrossScreenAppsToIsland)) || matchedGroup != nil) {
+                && (!effectiveAutoFitOnSwitch || !settings.pullCrossScreenAppsToIsland)) || matchedGroup != nil) {
                 running.unhide()
             }
             let win = isAccessibilityTrusted ? AXWindowController.primaryWindow(for: running.processIdentifier) : nil
             let existingFrame = liveWindowFrameQuartz(for: running.processIdentifier, preferredWindow: win)
             let winScreenID = existingFrame.flatMap { DisplayGeometry.screen(containingQuartzRect: $0, screens: screens)?.id }
 
+            // If a formed split already owns the active desktop, keep any background app's window
+            // from rising back into a leftover flush split-half slot and overwriting one side.
+            if shouldOpenNativelyOverFormedSplit,
+               effectiveOverrideFrame == nil,
+               let existingFrame,
+               let activeScr,
+               winScreenID == activeScr.id,
+               let detachedFrame = AXWindowController.detachedFloatingFrameIfStuckInSplit(
+                   existingFrame,
+                   visibleFrameQuartz: activeScr.visibleFrameQuartz
+               ) {
+                effectiveOverrideFrame = detachedFrame
+            }
+
             let switchAction = DisplayGeometry.resolveWindowSwitchAction(
-                autoFitWindowOnSwitch: settings.autoFitWindowOnSwitch,
+                autoFitWindowOnSwitch: effectiveAutoFitOnSwitch,
                 pullCrossScreenAppsToIsland: settings.pullCrossScreenAppsToIsland,
                 existingFrameQuartz: existingFrame,
                 windowScreenID: winScreenID,
@@ -776,7 +819,14 @@ public final class StageCoordinator: ObservableObject {
                 if let matchedGroup {
                     restoreSplitPartnerIfNeeded(for: item.bundleIdentifier, group: matchedGroup)
                 }
-                AXWindowController.activateApplication(running, window: win, appURL: item.appURL)
+                if shouldOpenNativelyOverFormedSplit && isAccessibilityTrusted && win == nil {
+                    let reopenCfg = NSWorkspace.OpenConfiguration()
+                    reopenCfg.activates = true
+                    reopenCfg.hidesOthers = false
+                    NSWorkspace.shared.openApplication(at: item.appURL, configuration: reopenCfg, completionHandler: nil)
+                } else {
+                    AXWindowController.activateApplication(running, window: win, appURL: item.appURL)
+                }
                 if matchedGroup != nil {
                     let targetPID = running.processIdentifier
                     let targetBID = item.bundleIdentifier
@@ -821,7 +871,7 @@ public final class StageCoordinator: ObservableObject {
             case .fitToStage:
                 resolvedMoveFrame = nil
             }
-        } else if !settings.autoFitWindowOnSwitch && effectiveOverrideFrame == nil && !forceAlignToDockScreen {
+        } else if !effectiveAutoFitOnSwitch && effectiveOverrideFrame == nil && !forceAlignToDockScreen {
             // Launch cleanly without forcing window resize
             launchingBundleIDs.insert(item.bundleIdentifier)
             let config = NSWorkspace.OpenConfiguration()

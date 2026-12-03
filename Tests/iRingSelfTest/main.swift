@@ -2125,7 +2125,10 @@ do {
 // 9. Decoupled Cursor Island vs Edge Island content, auto-promotion on radialOnly, unified speed & number switch choices
 do {
     var s = StageSettings()
-    let defaultCursorSource = s.cursorIslandAppSource == .runningOnly && s.islandAppSource == .pinnedAndRunning
+    let defaultCursorSource = s.cursorIslandAppSource == .pinnedAndRunning
+        && s.cursorIslandZones == [.pinnedRunning, .transientRunning, .pinnedStopped]
+        && s.floatingIslandLayoutStyle == .dualRow
+        && s.islandAppSource == .pinnedAndRunning
     s.setUnifiedAnimationSpeed(.smooth)
     let speedSynced = s.animationSpeed == .smooth && s.islandAnimationSpeed == .smooth && s.ringAnimationSpeed == .smooth
 
@@ -2140,7 +2143,7 @@ do {
             && NumberSwitchModifier.selectableCases.count == 4
             && legacyRadial.cursorIslandAppSource == .pinnedOnly
             && legacyEdge.cursorIslandAppSource == .runningOnly,
-        "cursorIslandAppSource defaults to runningOnly, migrates legacy radialOnly configs cleanly, and setUnifiedAnimationSpeed syncs all speeds"
+        "cursorIslandAppSource defaults to pinnedAndRunning with dualRow layout, migrates legacy radialOnly configs cleanly, and setUnifiedAnimationSpeed syncs all speeds"
     )
 
     let tmpDir = FileManager.default.temporaryDirectory
@@ -2150,6 +2153,10 @@ do {
     MainActor.assumeIsolated {
         let store = PersistenceStore(directoryURL: tmpDir)
         let coord = StageCoordinator(persistence: store)
+        coord.updateSettings {
+            $0.cursorIslandZones = [.pinnedRunning, .transientRunning]
+            $0.syncLegacyIslandSourcesFromZones()
+        }
         let pinnedStopped = StageAppItem(bundleIdentifier: "com.fake.unlaunched", displayName: "Stopped", appPath: "/Applications/Notes.app", pinInIsland: true, pinInRing: false)
         coord.addApp(pinnedStopped, pinInIsland: true, pinInRing: false)
 
@@ -2235,7 +2242,13 @@ do {
 
     // Presets & drag-drop moveDockZone helper
     var presetSettings = StageSettings()
-    let defaultFullDockOK = presetSettings.isFullDockPreset
+    let defaultDualCursorOK = presetSettings.edgeIslandZones == [.pinnedStopped, .pinnedRunning, .transientRunning]
+        && presetSettings.cursorIslandZones == [.pinnedRunning, .transientRunning, .pinnedStopped]
+        && presetSettings.floatingIslandLayoutStyle == .dualRow
+
+    presetSettings.applyFullDockPreset()
+    let defaultFullDockOK = defaultDualCursorOK
+        && presetSettings.isFullDockPreset
         && presetSettings.edgeIslandZones == [.pinnedStopped, .pinnedRunning, .transientRunning]
         && presetSettings.cursorIslandZones == [.pinnedRunning, .transientRunning]
 
@@ -2423,8 +2436,10 @@ do {
         windowFrameQuartz: slightLeftWin
     )
 
-    let topLeft31 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 12, y: vis.minY + vis.height * 0.31), on: scr)
-    let bottomRight31 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.maxX - 12, y: vis.maxY - vis.height * 0.31), on: scr)
+    let topLeft16 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 12, y: vis.minY + vis.height * 0.16), on: scr)
+    let bottomRight16 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.maxX - 12, y: vis.maxY - vis.height * 0.16), on: scr)
+    let leftUpper25 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 12, y: vis.minY + vis.height * 0.25), on: scr)
+    let rightLower25 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.maxX - 12, y: vis.maxY - vis.height * 0.25), on: scr)
     let propLeft75 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + vis.width * 0.075, y: vis.midY), on: scr)
     let propRight75 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.maxX - vis.width * 0.075, y: vis.midY), on: scr)
     let secPropLeft75 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: secVis.minX + secVis.width * 0.075, y: secVis.midY), on: scrSecondary)
@@ -2436,17 +2451,21 @@ do {
             && leftHyst == .leftTwoThirds
             && rightMid == .rightHalf
             && topLeft == .topLeftQuarter
-            && topLeft31 == .topLeftQuarter
+            && topLeft16 == .topLeftQuarter
+            && leftUpper25 == .leftHalf
             && bottomRight == .bottomRightQuarter
-            && bottomRight31 == .bottomRightQuarter
+            && bottomRight16 == .bottomRightQuarter
+            && rightLower25 == .rightHalf
     )
+    let fullScreenFrame = DisplayGeometry.windowSnapFrameQuartz(for: .fullScreen, on: scr, outerMargin: 8, splitGap: 8)
     let edgeMiscOK: Bool = (
         topCenter == nil
             && centerPoint == nil
             && secBottomLeft == .bottomLeftQuarter
             && overflowLeftSnap == .leftHalf
             && noOverflowSnap == nil
-            && DisplayGeometry.WindowSnapZone.allCases.count == 8
+            && DisplayGeometry.WindowSnapZone.allCases.count == 9
+            && fullScreenFrame == scr.frameQuartz.integral
     )
     let propEdgeOK: Bool = (
         propLeft75 == .leftHalf
@@ -2840,19 +2859,148 @@ do {
     )
 
     let barRect = DisplayGeometry.topSnapBarFrameQuartz(on: scr)
+    let barCards = DisplayGeometry.topSnapBarCardRects(in: barRect.size)
     let barTiles = DisplayGeometry.topSnapBarTileRects(in: barRect.size)
-    let card3Zones = barTiles.filter { $0.cardIndex == 2 }.map(\.zone)
-    var allTilesHit = (barTiles.count == 11 && card3Zones == [.leftHalf, .topRightQuarter, .bottomRightQuarter])
+    let card2Zones = barTiles.filter { $0.cardIndex == 2 }.map(\.zone)
+    let card3Zones = barTiles.filter { $0.cardIndex == 3 }.map(\.zone)
+    var allTilesHit = (
+        barCards.count == 5
+            && barTiles.count == 12
+            && card2Zones == [.fullScreen]
+            && card3Zones == [.leftHalf, .topRightQuarter, .bottomRightQuarter]
+    )
     for item in barTiles {
         let hitPt = CGPoint(x: barRect.minX + item.rect.midX, y: barRect.minY + item.rect.midY)
         if DisplayGeometry.topSnapBarHitTest(quartzPoint: hitPt, barFrameQuartz: barRect) != item.zone {
             allTilesHit = false
         }
     }
-    let barTriggered = DisplayGeometry.topSnapBarTriggerContains(
+    let dragFromBelow = CGPoint(x: vis.midX, y: vis.minY + 180)
+    let autoHideScr = DisplayGeometry.ScreenInfo(
+        id: "autohide-bar-scr",
+        frameAppKit: CGRect(x: 0, y: 0, width: 1440, height: 900),
+        visibleFrameAppKit: CGRect(x: 0, y: 0, width: 1440, height: 900),
+        primaryHeight: 900
+    )
+    let nudgeBelowBarIgnored = !DisplayGeometry.topSnapBarTriggerContains(
         quartzPoint: CGPoint(x: vis.midX, y: vis.minY + 12),
         on: scr
+    ) && DisplayGeometry.topSnapBarTriggerDelay(
+        quartzPoint: CGPoint(x: vis.midX, y: vis.minY + 12),
+        dragStartQuartz: dragFromBelow,
+        on: scr
+    ) == nil
+    let wideOffsetIgnored = !DisplayGeometry.topSnapBarTriggerContains(
+        quartzPoint: CGPoint(x: vis.midX + 260, y: scr.frameQuartz.minY + 2),
+        on: scr
     )
+    let physicalTopFastDelay = DisplayGeometry.topSnapBarTriggerDelay(
+        quartzPoint: CGPoint(x: vis.midX, y: scr.frameQuartz.minY + 2),
+        dragStartQuartz: dragFromBelow,
+        on: scr
+    ) == 0.04
+    let menuLowerEdgeDwellDelay = DisplayGeometry.topSnapBarTriggerDelay(
+        quartzPoint: CGPoint(x: vis.midX, y: vis.minY),
+        dragStartQuartz: dragFromBelow,
+        on: scr
+    ) == 0.14
+    let horizontalSlideIgnored = DisplayGeometry.topSnapBarTriggerDelay(
+        quartzPoint: CGPoint(x: vis.midX + 20, y: vis.minY + 1),
+        dragStartQuartz: CGPoint(x: vis.midX - 60, y: vis.minY + 2),
+        on: scr
+    ) == nil
+    let autoHideMenuOK = DisplayGeometry.topSnapBarTriggerDelay(
+        quartzPoint: CGPoint(x: 720, y: 2),
+        dragStartQuartz: CGPoint(x: 720, y: 180),
+        on: autoHideScr
+    ) == 0.04
+        && DisplayGeometry.topSnapBarTriggerDelay(
+            quartzPoint: CGPoint(x: 720, y: 6),
+            dragStartQuartz: CGPoint(x: 720, y: 180),
+            on: autoHideScr
+        ) == 0.14
+        && DisplayGeometry.topSnapBarTriggerDelay(
+            quartzPoint: CGPoint(x: 720, y: 14),
+            dragStartQuartz: CGPoint(x: 720, y: 180),
+            on: autoHideScr
+        ) == nil
+    let barTriggered = nudgeBelowBarIgnored
+        && wideOffsetIgnored
+        && physicalTopFastDelay
+        && menuLowerEdgeDwellDelay
+        && horizontalSlideIgnored
+        && autoHideMenuOK
+    let fsScreenRect = scr.frameQuartz
+    let fsAllowToolbar = AXWindowController.shouldAllowFullScreenTitlebarDoubleClick(
+        clickQuartz: CGPoint(x: fsScreenRect.minX + 240, y: fsScreenRect.minY + 18),
+        screenFrameQuartz: fsScreenRect,
+        hitElementPID: 301,
+        frontmostPID: 301,
+        ancestorRoles: ["AXToolbar", "AXWindow"],
+        ancestorSubroles: []
+    )
+    let fsAllowTitleText = AXWindowController.shouldAllowFullScreenTitlebarDoubleClick(
+        clickQuartz: CGPoint(x: fsScreenRect.midX, y: fsScreenRect.minY + 24),
+        screenFrameQuartz: fsScreenRect,
+        hitElementPID: 301,
+        frontmostPID: 301,
+        ancestorRoles: ["AXStaticText", "AXWindow"],
+        ancestorSubroles: []
+    )
+    let fsRejectTrafficLight = !AXWindowController.shouldAllowFullScreenTitlebarDoubleClick(
+        clickQuartz: CGPoint(x: fsScreenRect.minX + 32, y: fsScreenRect.minY + 18),
+        screenFrameQuartz: fsScreenRect,
+        hitElementPID: 301,
+        frontmostPID: 301,
+        ancestorRoles: ["AXButton", "AXWindow"],
+        ancestorSubroles: ["AXFullScreenButton"]
+    )
+    let fsRejectBody = !AXWindowController.shouldAllowFullScreenTitlebarDoubleClick(
+        clickQuartz: CGPoint(x: fsScreenRect.minX + 240, y: fsScreenRect.minY + 160),
+        screenFrameQuartz: fsScreenRect,
+        hitElementPID: 301,
+        frontmostPID: 301,
+        ancestorRoles: ["AXGroup", "AXWindow"],
+        ancestorSubroles: []
+    )
+    let fsRejectOtherPID = !AXWindowController.shouldAllowFullScreenTitlebarDoubleClick(
+        clickQuartz: CGPoint(x: fsScreenRect.minX + 240, y: fsScreenRect.minY + 14),
+        screenFrameQuartz: fsScreenRect,
+        hitElementPID: 99,
+        frontmostPID: 301,
+        ancestorRoles: ["AXMenuBarItem", "AXMenuBar"],
+        ancestorSubroles: []
+    )
+    let fsRejectTab = !AXWindowController.shouldAllowFullScreenTitlebarDoubleClick(
+        clickQuartz: CGPoint(x: fsScreenRect.minX + 260, y: fsScreenRect.minY + 20),
+        screenFrameQuartz: fsScreenRect,
+        hitElementPID: 301,
+        frontmostPID: 301,
+        ancestorRoles: ["AXRadioButton", "AXTabGroup", "AXWindow"],
+        ancestorSubroles: ["AXTabButton"]
+    )
+    let fsRejectButton = !AXWindowController.shouldAllowFullScreenTitlebarDoubleClick(
+        clickQuartz: CGPoint(x: fsScreenRect.minX + 320, y: fsScreenRect.minY + 20),
+        screenFrameQuartz: fsScreenRect,
+        hitElementPID: 301,
+        frontmostPID: 301,
+        ancestorRoles: ["AXButton", "AXToolbar", "AXWindow"],
+        ancestorSubroles: []
+    )
+    let fsRejectTextField = !AXWindowController.shouldAllowFullScreenTitlebarDoubleClick(
+        clickQuartz: CGPoint(x: fsScreenRect.minX + 420, y: fsScreenRect.minY + 20),
+        screenFrameQuartz: fsScreenRect,
+        hitElementPID: 301,
+        frontmostPID: 301,
+        ancestorRoles: ["AXTextField", "AXToolbar", "AXWindow"],
+        ancestorSubroles: []
+    )
+    let fsDoubleClickGateOK = (
+        fsAllowToolbar && fsAllowTitleText
+            && fsRejectTrafficLight && fsRejectBody && fsRejectOtherPID
+            && fsRejectTab && fsRejectButton && fsRejectTextField
+    )
+    allTilesHit = allTilesHit && fsDoubleClickGateOK
 
     var snapSettings = StageSettings()
     let defaultsEnabled = snapSettings.windowDragSnapEnabled
@@ -2939,7 +3087,7 @@ do {
 
     expect(
         edgeZonesPass && framesAlignPass && zOrderPass && autoDetectPass && openSlotPass && doubleClickFillPass && focusGroupPass && compStatusPass && allTilesHit && barTriggered && defaultsEnabled && decodedPreserved,
-        "Win11 window snap uses proportional 8% edge + 33% quarter hotzones, flush 0-gap splits, Z-order divider guard, adaptive pair detection, complementary slot status guard, open-slot & double-click fill, and Snap-Group focus exemption"
+        "Win11 window snap uses proportional 8% edge + 18% quarter hotzones, flush 0-gap splits, Z-order divider guard, adaptive pair detection, complementary slot status guard, open-slot & double-click fill, and Snap-Group focus exemption"
     )
 }
 
@@ -3007,6 +3155,89 @@ do {
             && appliedOK
             && roundTrip.syncWithSystemDock,
         "AppDiscoveryService parses & clamps macOS Dock preferences and StageSettings syncWithSystemDock persists cleanly"
+    )
+}
+
+// 12. FloatingIslandLayoutStyle defaults, v5 migration, formed-split detection & detach protection
+do {
+    var layoutSettings = StageSettings()
+    let defaultsOK = (layoutSettings.floatingIslandLayoutStyle == .dualRow)
+        && (layoutSettings.cursorIslandZones == [.pinnedRunning, .transientRunning, .pinnedStopped])
+        && (layoutSettings.edgeIslandZones == [.pinnedStopped, .pinnedRunning, .transientRunning])
+
+    layoutSettings.floatingIslandLayoutStyle = .singleRow
+    let layoutRoundTrip = try JSONDecoder().decode(
+        StageSettings.self,
+        from: try JSONEncoder().encode(layoutSettings)
+    )
+    let layoutCodableOK = layoutRoundTrip.floatingIslandLayoutStyle == .singleRow
+
+    let v4JSON = """
+    {
+      "settingsVersion": 4,
+      "dockShape": "dynamic_island",
+      "cursorIslandEnabled": true,
+      "edgeIslandZones": ["pinned_stopped", "pinned_running", "transient_running"],
+      "cursorIslandZones": ["pinned_running", "transient_running"]
+    }
+    """.data(using: .utf8)!
+    var v4Migrated = try JSONDecoder().decode(StageSettings.self, from: v4JSON)
+    let didMigV5 = v4Migrated.migrateIfNeeded()
+    let v5MigrationOK = didMigV5
+        && v4Migrated.settingsVersion == StageSettings.currentSettingsVersion
+        && v4Migrated.floatingIslandLayoutStyle == .dualRow
+        && v4Migrated.cursorIslandZones == [.pinnedRunning, .transientRunning, .pinnedStopped]
+        && v4Migrated.edgeIslandZones == [.pinnedStopped, .pinnedRunning, .transientRunning]
+
+    let vis = CGRect(x: 0, y: 25, width: 1440, height: 875)
+    let leftHalf = AXWindowController.OnScreenWindowSnapshot(windowNumber: 501, pid: 51, layer: 0, frameQuartz: CGRect(x: 0, y: 25, width: 720, height: 875))
+    let rightHalfShort = AXWindowController.OnScreenWindowSnapshot(windowNumber: 502, pid: 52, layer: 0, frameQuartz: CGRect(x: 720, y: 25, width: 720, height: 660))
+    let rightHalf = AXWindowController.OnScreenWindowSnapshot(windowNumber: 503, pid: 52, layer: 0, frameQuartz: CGRect(x: 720, y: 25, width: 720, height: 875))
+    let topRightQ = AXWindowController.OnScreenWindowSnapshot(windowNumber: 504, pid: 53, layer: 0, frameQuartz: CGRect(x: 720, y: 25, width: 720, height: 437))
+    let botRightQ = AXWindowController.OnScreenWindowSnapshot(windowNumber: 505, pid: 54, layer: 0, frameQuartz: CGRect(x: 720, y: 462, width: 720, height: 438))
+    let topLeftQ = AXWindowController.OnScreenWindowSnapshot(windowNumber: 506, pid: 55, layer: 0, frameQuartz: CGRect(x: 0, y: 25, width: 720, height: 437))
+    let botLeftQ = AXWindowController.OnScreenWindowSnapshot(windowNumber: 507, pid: 56, layer: 0, frameQuartz: CGRect(x: 0, y: 462, width: 720, height: 438))
+    let twoThirdLeft = AXWindowController.OnScreenWindowSnapshot(windowNumber: 508, pid: 57, layer: 0, frameQuartz: CGRect(x: 0, y: 25, width: 960, height: 875))
+    let oneThirdRight = AXWindowController.OnScreenWindowSnapshot(windowNumber: 509, pid: 58, layer: 0, frameQuartz: CGRect(x: 960, y: 25, width: 480, height: 875))
+    let fullFront = AXWindowController.OnScreenWindowSnapshot(windowNumber: 510, pid: 59, layer: 0, frameQuartz: CGRect(x: 0, y: 25, width: 1440, height: 875))
+
+    let formedHalfPair = AXWindowController.resolveFormedSplitWindowSnapshots(in: [leftHalf, rightHalfShort], visibleFrameQuartz: vis)
+    let slotOnFormedHalf = AXWindowController.resolveOpenComplementarySlot(in: [leftHalf, rightHalfShort], visibleFrameQuartz: vis, targetAppPID: 99)
+
+    let formedTwoOne = AXWindowController.resolveFormedSplitWindowSnapshots(in: [twoThirdLeft, oneThirdRight], visibleFrameQuartz: vis)
+    let slotOnFormedTwoOne = AXWindowController.resolveOpenComplementarySlot(in: [twoThirdLeft, oneThirdRight], visibleFrameQuartz: vis, targetAppPID: 99)
+
+    let formedThreePane = AXWindowController.resolveFormedSplitWindowSnapshots(in: [leftHalf, topRightQ, botRightQ], visibleFrameQuartz: vis)
+    let slotOnThreePane = AXWindowController.resolveOpenComplementarySlot(in: [leftHalf, topRightQ, botRightQ], visibleFrameQuartz: vis, targetAppPID: 99)
+
+    let formedQuarters = AXWindowController.resolveFormedSplitWindowSnapshots(in: [topLeftQ, botLeftQ, topRightQ, botRightQ], visibleFrameQuartz: vis)
+    let slotOnQuarters = AXWindowController.resolveOpenComplementarySlot(in: [topLeftQ, botLeftQ, topRightQ, botRightQ], visibleFrameQuartz: vis, targetAppPID: 99)
+
+    let formedSingleOnly = AXWindowController.resolveFormedSplitWindowSnapshots(in: [leftHalf], visibleFrameQuartz: vis)
+    let openRightSlot = AXWindowController.resolveOpenComplementarySlot(in: [leftHalf], visibleFrameQuartz: vis, targetAppPID: 99)
+
+    let formedCoveredByFull = AXWindowController.resolveFormedSplitWindowSnapshots(in: [fullFront, leftHalf, rightHalf], visibleFrameQuartz: vis)
+
+    let detachedFromLeft = AXWindowController.detachedFloatingFrameIfStuckInSplit(leftHalf.frameQuartz, visibleFrameQuartz: vis)
+    let floatingNotDetached = AXWindowController.detachedFloatingFrameIfStuckInSplit(CGRect(x: 240, y: 120, width: 820, height: 620), visibleFrameQuartz: vis)
+
+    let formedSplitGuardsOK = (formedHalfPair.count == 2)
+        && (slotOnFormedHalf == nil)
+        && (formedTwoOne.count == 2)
+        && (slotOnFormedTwoOne == nil)
+        && (formedThreePane.count == 3)
+        && (slotOnThreePane == nil)
+        && (formedQuarters.count == 4)
+        && (slotOnQuarters == nil)
+        && formedSingleOnly.isEmpty
+        && (openRightSlot != nil)
+        && formedCoveredByFull.isEmpty
+        && (detachedFromLeft != nil && detachedFromLeft!.minX > vis.minX + 40 && detachedFromLeft!.maxX < vis.maxX - 40)
+        && (floatingNotDetached == nil)
+
+    expect(
+        defaultsOK && layoutCodableOK && v5MigrationOK && formedSplitGuardsOK,
+        "FloatingIslandLayoutStyle, v5 migration, formed split protection across 1/2+1/2, 2/3+1/3, 1+2, 2x2, and split-slot detach work cleanly"
     )
 }
 

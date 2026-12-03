@@ -267,6 +267,7 @@ public final class LoopRadialController {
     private var sessionRunningPIDByBundleID: [String: pid_t]? = nil
     private var didResolveSessionOpenSlot = false
     private var sessionOpenSlot: AXWindowController.ComplementaryFillTarget? = nil
+    private var sessionFormedSplitPIDs: Set<pid_t>? = nil
     /// Latest pointer seen this session (AppKit coords); preferred over NSEvent.mouseLocation.
     var lastPointerAppKit: CGPoint?
     private var previewHideWork: DispatchWorkItem?
@@ -1144,6 +1145,7 @@ public final class LoopRadialController {
         sessionRunningPIDByBundleID = nil
         didResolveSessionOpenSlot = false
         sessionOpenSlot = nil
+        sessionFormedSplitPIDs = nil
 
         let screens = DisplayGeometry.allScreens()
         let primaryH = DisplayGeometry.primaryScreenHeight()
@@ -1922,6 +1924,22 @@ public final class LoopRadialController {
         return sessionRunningPIDByBundleID?[bundleID]
     }
 
+    private func formedSplitPIDsOnActiveScreen() -> Set<pid_t> {
+        if let cached = sessionFormedSplitPIDs {
+            return cached
+        }
+        guard AXWindowController.isAccessibilityTrusted(promptIfNeeded: false) else {
+            sessionFormedSplitPIDs = []
+            return []
+        }
+        let screens = DisplayGeometry.allScreens()
+        let activeScr = (state.anchorScreenID.flatMap { id in screens.first(where: { $0.id == id }) })
+            ?? coordinator.resolvedScreen()
+        let pids: Set<pid_t> = activeScr.map { Set(AXWindowController.detectFormedSplit(on: $0).map(\.pid)) } ?? []
+        sessionFormedSplitPIDs = pids
+        return pids
+    }
+
     /// When a screen already has one half/two-thirds split window and an open complementary slot,
     /// switching to another app in Loop Ring treats filling that open slot as top priority,
     /// so the ring preview tracks the complementary split slot instead of the app's old window/layout.
@@ -1971,7 +1989,12 @@ public final class LoopRadialController {
             let apps = state.sessionApps.isEmpty ? coordinator.radialDisplayedApps : state.sessionApps
             if let idx = state.selectedIndex, idx >= 0, idx < apps.count {
                 let targetBID = apps[idx].bundleIdentifier
-                if let pid = pidForBundleID(targetBID) {
+                let formedPIDs = formedSplitPIDsOnActiveScreen()
+                let pid = pidForBundleID(targetBID)
+                let isTargetInFormedSplit = pid.map { formedPIDs.contains($0) } ?? false
+                let openNativelyOverFormedSplit = !formedPIDs.isEmpty && !isTargetInFormedSplit
+
+                if let pid {
                     if sessionOnScreenWindowFrames == nil {
                         sessionOnScreenWindowFrames = AXWindowController.allOnScreenPrimaryWindowFramesQuartz()
                     }
@@ -1980,6 +2003,14 @@ public final class LoopRadialController {
                         let winScreenID = DisplayGeometry.screen(containingQuartzRect: existingFrame, screens: screens)?.id
                         let dockScreen = (state.anchorScreenID.flatMap { id in screens.first(where: { $0.id == id }) })
                             ?? coordinator.resolvedScreen()
+                        if openNativelyOverFormedSplit,
+                           let dockScreen,
+                           winScreenID == dockScreen.id {
+                            return AXWindowController.detachedFloatingFrameIfStuckInSplit(
+                                existingFrame,
+                                visibleFrameQuartz: dockScreen.visibleFrameQuartz
+                            ) ?? existingFrame
+                        }
                         switch DisplayGeometry.resolveWindowSwitchAction(
                             autoFitWindowOnSwitch: coordinator.settings.autoFitWindowOnSwitch,
                             pullCrossScreenAppsToIsland: coordinator.settings.pullCrossScreenAppsToIsland,
@@ -1997,6 +2028,9 @@ public final class LoopRadialController {
                             break
                         }
                     }
+                }
+                if openNativelyOverFormedSplit {
+                    return nil
                 }
             }
         }
@@ -2194,6 +2228,7 @@ public final class LoopRadialController {
         sessionRunningPIDByBundleID = nil
         didResolveSessionOpenSlot = false
         sessionOpenSlot = nil
+        sessionFormedSplitPIDs = nil
         triggerSource = .none
         isHoldingTrigger = false
         isKeyboardLatched = false

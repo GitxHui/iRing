@@ -1067,6 +1067,7 @@ public enum DisplayGeometry {
         case bottomRightQuarter = "bottom_right_quarter"
         case leftTwoThirds = "left_two_thirds"
         case rightOneThird = "right_one_third"
+        case fullScreen = "full_screen"
 
         public var label: String {
             switch self {
@@ -1078,6 +1079,7 @@ public enum DisplayGeometry {
             case .bottomRightQuarter: return L10n.t("右下 1/4", "Bottom-Right")
             case .leftTwoThirds: return L10n.t("左 2/3", "Left 2/3")
             case .rightOneThird: return L10n.t("右 1/3", "Right 1/3")
+            case .fullScreen: return L10n.t("100% 全屏", "Full Screen")
             }
         }
 
@@ -1091,6 +1093,7 @@ public enum DisplayGeometry {
             case .bottomLeftQuarter: return .topLeftQuarter
             case .topRightQuarter: return .bottomRightQuarter
             case .bottomRightQuarter: return .topRightQuarter
+            case .fullScreen: return .fullScreen
             }
         }
 
@@ -1150,6 +1153,12 @@ public enum DisplayGeometry {
             ]
         ),
         TopSnapBarLayoutCard(
+            id: "full_screen",
+            tiles: [
+                TopSnapBarTile(zone: .fullScreen, normalizedRect: CGRect(x: 0, y: 0, width: 1.0, height: 1.0))
+            ]
+        ),
+        TopSnapBarLayoutCard(
             id: "left_and_right_stack",
             tiles: [
                 TopSnapBarTile(zone: .leftHalf, normalizedRect: CGRect(x: 0, y: 0, width: 0.5, height: 1.0)),
@@ -1171,14 +1180,14 @@ public enum DisplayGeometry {
     /// Detects screen-edge/corner snap zones during a keyless window drag.
     /// Triggers when either the pointer enters the outer 8% edge strip (floored at 48pt) OR
     /// the dragged window body protrudes off the left/right screen edge by ~9% (28–72pt).
-    /// Top/bottom 33% of each edge map to 1/4 quarters; the middle 34% maps to 1/2 half.
+    /// Top/bottom 18% of each edge map to 1/4 quarters; the middle 64% maps to 1/2 half.
     /// Deliberately excludes top-center maximize to respect macOS double-click zoom and Spaces gesture.
     public static func windowDragEdgeSnapZone(
         atQuartzPoint point: CGPoint,
         on screen: ScreenInfo,
         edgeStrip: CGFloat = 48,
         edgeWidthFraction: CGFloat = 0.08,
-        cornerFraction: CGFloat = 0.33,
+        cornerFraction: CGFloat = 0.18,
         currentZone: WindowSnapZone? = nil,
         windowFrameQuartz: CGRect? = nil
     ) -> WindowSnapZone? {
@@ -1262,6 +1271,8 @@ public enum DisplayGeometry {
             return CGRect(x: stage.minX, y: stage.minY, width: leftTwoW, height: stage.height).integral
         case .rightOneThird:
             return CGRect(x: rightOneX, y: stage.minY, width: rightOneW, height: stage.height).integral
+        case .fullScreen:
+            return screen.frameQuartz.integral
         }
     }
 
@@ -1283,9 +1294,11 @@ public enum DisplayGeometry {
         return (leftRect, rightRect, dividerX)
     }
 
+    public static let topSnapBarSize = CGSize(width: 446, height: 70)
+
     public static func topSnapBarFrameQuartz(on screen: ScreenInfo) -> CGRect {
         let vis = screen.visibleFrameQuartz
-        let barSize = CGSize(width: 360, height: 66)
+        let barSize = topSnapBarSize
         let x = round(vis.midX - barSize.width * 0.5)
         let y = round(vis.minY + 8)
         return CGRect(origin: CGPoint(x: x, y: y), size: barSize)
@@ -1293,28 +1306,61 @@ public enum DisplayGeometry {
 
     public static func topSnapBarTriggerContains(quartzPoint point: CGPoint, on screen: ScreenInfo) -> Bool {
         let vis = screen.visibleFrameQuartz
-        return abs(point.x - vis.midX) <= 280
+        let triggerBottomY = max(vis.minY + 2, screen.frameQuartz.minY + 8)
+        return abs(point.x - vis.midX) <= 220
             && point.y >= screen.frameQuartz.minY
-            && point.y <= vis.minY + 60
+            && point.y <= triggerBottomY
     }
 
-    /// Computes exact top-left local tile rectangles inside the top snap bar so SwiftUI drawing and hit-testing align 1:1.
-    public static func topSnapBarTileRects(in barSize: CGSize) -> [(cardIndex: Int, tileIndex: Int, zone: WindowSnapZone, rect: CGRect)] {
+    /// Two-tier trigger timing for Top Snap Bar (Plan A):
+    /// - Rejects normal upward window nudges below the menu bar (`point.y > triggerBottomY`) and
+    ///   horizontal slides along the top edge without upward push.
+    /// - Physical top 4pt edge: near-instant `0.04s` trigger.
+    /// - Menu-bar lower band: gentle `0.14s` dwell to prevent accidental brush triggers.
+    public static func topSnapBarTriggerDelay(
+        quartzPoint point: CGPoint,
+        dragStartQuartz: CGPoint,
+        on screen: ScreenInfo
+    ) -> TimeInterval? {
+        guard topSnapBarTriggerContains(quartzPoint: point, on: screen) else { return nil }
+        let vis = screen.visibleFrameQuartz
+        let isAtPhysicalTop = point.y <= screen.frameQuartz.minY + 4
+        let startedBelowBarEdge = dragStartQuartz.y > max(vis.minY + 10, screen.frameQuartz.minY + 16)
+        let movedUpwardIntoEdge = (dragStartQuartz.y - point.y) >= 8
+        guard startedBelowBarEdge || movedUpwardIntoEdge || isAtPhysicalTop else {
+            return nil
+        }
+        return isAtPhysicalTop ? 0.04 : 0.14
+    }
+
+    /// Computes each miniature display card bezel inside `barSize` (`~16:10` Apple notebook display proportion).
+    public static func topSnapBarCardRects(in barSize: CGSize) -> [(cardIndex: Int, id: String, rect: CGRect)] {
         let cards = topSnapBarCards
         guard !cards.isEmpty else { return [] }
         let padX: CGFloat = 12
         let padY: CGFloat = 10
-        let cardGap: CGFloat = 10
-        let tileGap: CGFloat = 3
-
+        let cardGap: CGFloat = 9
         let availW = max(1, barSize.width - padX * 2 - cardGap * CGFloat(cards.count - 1))
         let cardW = availW / CGFloat(cards.count)
         let cardH = max(1, barSize.height - padY * 2)
 
+        return cards.enumerated().map { idx, card in
+            let x = padX + CGFloat(idx) * (cardW + cardGap)
+            return (idx, card.id, CGRect(x: x, y: padY, width: cardW, height: cardH))
+        }
+    }
+
+    /// Computes exact top-left local tile rectangles inside each miniature card bezel so SwiftUI drawing and hit-testing align 1:1.
+    public static func topSnapBarTileRects(in barSize: CGSize) -> [(cardIndex: Int, tileIndex: Int, zone: WindowSnapZone, rect: CGRect)] {
+        let cards = topSnapBarCards
+        let cardRects = topSnapBarCardRects(in: barSize)
+        guard !cards.isEmpty, cards.count == cardRects.count else { return [] }
+        let cardInnerPad: CGFloat = 3.5
+        let tileGap: CGFloat = 2.5
+
         var result: [(cardIndex: Int, tileIndex: Int, zone: WindowSnapZone, rect: CGRect)] = []
         for (cardIdx, card) in cards.enumerated() {
-            let cardOriginX = padX + CGFloat(cardIdx) * (cardW + cardGap)
-            let cardOriginY = padY
+            let inner = cardRects[cardIdx].rect.insetBy(dx: cardInnerPad, dy: cardInnerPad)
             for (tileIdx, tile) in card.tiles.enumerated() {
                 let n = tile.normalizedRect
                 let insetLeft: CGFloat = n.minX > 0.001 ? tileGap * 0.5 : 0
@@ -1322,10 +1368,10 @@ public enum DisplayGeometry {
                 let insetTop: CGFloat = n.minY > 0.001 ? tileGap * 0.5 : 0
                 let insetBottom: CGFloat = n.maxY < 0.999 ? tileGap * 0.5 : 0
                 let rect = CGRect(
-                    x: cardOriginX + n.minX * cardW + insetLeft,
-                    y: cardOriginY + n.minY * cardH + insetTop,
-                    width: max(4, n.width * cardW - insetLeft - insetRight),
-                    height: max(4, n.height * cardH - insetTop - insetBottom)
+                    x: inner.minX + n.minX * inner.width + insetLeft,
+                    y: inner.minY + n.minY * inner.height + insetTop,
+                    width: max(4, n.width * inner.width - insetLeft - insetRight),
+                    height: max(4, n.height * inner.height - insetTop - insetBottom)
                 )
                 result.append((cardIdx, tileIdx, tile.zone, rect))
             }

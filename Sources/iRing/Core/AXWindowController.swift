@@ -434,6 +434,27 @@ public final class AXWindowController {
         return false
     }
 
+    @discardableResult
+    public static func setFullScreen(_ enabled: Bool, of window: AXUIElement) -> Bool {
+        if isFullScreen(window) == enabled {
+            return true
+        }
+        if AXUIElementSetAttributeValue(
+            window,
+            "AXFullScreen" as CFString,
+            enabled ? kCFBooleanTrue : kCFBooleanFalse
+        ) == .success {
+            return true
+        }
+        var btnRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(window, kAXFullScreenButtonAttribute as CFString, &btnRef) == .success,
+           let btn = btnRef,
+           CFGetTypeID(btn) == AXUIElementGetTypeID() {
+            return AXUIElementPerformAction(btn as! AXUIElement, kAXPressAction as CFString) == .success
+        }
+        return false
+    }
+
     public static func unminimizeIfNeeded(_ window: AXUIElement) {
         if isMinimized(window) {
             AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
@@ -1036,6 +1057,169 @@ public final class AXWindowController {
         )
     }
 
+    /// Detects whether a complete multi-pane split (`1/2+1/2`, `2/3+1/3`, `1+2`, or `2x2`)
+    /// is already visibly formed on `vis`. Used to avoid overwriting or auto-filling formed splits.
+    public static func resolveFormedSplitWindowSnapshots(
+        in frontToBackWindows: [OnScreenWindowSnapshot],
+        visibleFrameQuartz vis: CGRect,
+        excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier,
+        ignoreWindowNumber: CGWindowID = 0
+    ) -> [OnScreenWindowSnapshot] {
+        guard vis.width > 200, vis.height > 200 else { return [] }
+
+        func isCoveredByAbove(_ target: CGRect, above: [CGRect]) -> Bool {
+            let area = max(1, target.width * target.height)
+            for rect in above {
+                let inter = rect.intersection(target)
+                if !inter.isNull && (inter.width * inter.height) / area >= 0.78 {
+                    return true
+                }
+            }
+            return false
+        }
+
+        var leftFull: [OnScreenWindowSnapshot] = []
+        var rightFull: [OnScreenWindowSnapshot] = []
+        var topLeft: OnScreenWindowSnapshot? = nil
+        var bottomLeft: OnScreenWindowSnapshot? = nil
+        var topRight: OnScreenWindowSnapshot? = nil
+        var bottomRight: OnScreenWindowSnapshot? = nil
+        var windowsAbove: [CGRect] = []
+        var foundAnyCandidate = false
+
+        for w in frontToBackWindows {
+            if w.pid == excludingPID || w.windowNumber == ignoreWindowNumber { continue }
+            guard w.layer == 0 else { continue }
+            let f = w.frameQuartz
+            guard f.width >= 160, f.height >= 120 else { continue }
+            guard f.midX >= vis.minX - 8, f.midX <= vis.maxX + 8,
+                  f.midY >= vis.minY - 8, f.midY <= vis.maxY + 8
+            else { continue }
+
+            // If an unsnapped full-stage/maximized window sits cleanly on top before any split pane,
+            // do not treat buried background splits as currently formed on the desktop.
+            if f.width >= vis.width * 0.82 && f.height >= vis.height * 0.75 {
+                if !foundAnyCandidate {
+                    return []
+                }
+                break
+            }
+
+            if !isCoveredByAbove(f, above: windowsAbove) {
+                let isSplitW = f.width >= vis.width * 0.22 && f.width <= vis.width * 0.78
+                if isSplitW {
+                    let flushLeft = abs(f.minX - vis.minX) <= 36
+                    let flushRight = abs(f.maxX - vis.maxX) <= 36
+                    let isFullH = f.height >= vis.height * 0.70 && abs(f.minY - vis.minY) <= 36
+                    let isQuarterH = f.height >= vis.height * 0.32 && f.height <= vis.height * 0.66
+
+                    if isFullH {
+                        if flushLeft {
+                            leftFull.append(w)
+                            foundAnyCandidate = true
+                        } else if flushRight {
+                            rightFull.append(w)
+                            foundAnyCandidate = true
+                        }
+                    } else if isQuarterH {
+                        let flushTop = abs(f.minY - vis.minY) <= 36
+                        let flushBottom = abs(f.maxY - vis.maxY) <= 36
+                        if flushRight {
+                            if flushTop && topRight == nil { topRight = w; foundAnyCandidate = true }
+                            else if flushBottom && bottomRight == nil { bottomRight = w; foundAnyCandidate = true }
+                        } else if flushLeft {
+                            if flushTop && topLeft == nil { topLeft = w; foundAnyCandidate = true }
+                            else if flushBottom && bottomLeft == nil { bottomLeft = w; foundAnyCandidate = true }
+                        }
+                    }
+                }
+            }
+
+            windowsAbove.append(f)
+        }
+
+        // 1. Horizontal 2-pane split (1/2+1/2, 2/3+1/3, 1/3+2/3, or custom divider)
+        for l in leftFull {
+            for r in rightFull {
+                guard l.windowNumber != r.windowNumber || l.pid != r.pid else { continue }
+                let lf = l.frameQuartz
+                let rf = r.frameQuartz
+                if rf.minX >= lf.maxX - 28 && (lf.width + rf.width) >= vis.width * 0.78 {
+                    return [l, r]
+                }
+            }
+        }
+
+        // 2. 1+2 three-pane split
+        for l in leftFull {
+            if let tr = topRight, let br = bottomRight,
+               tr.frameQuartz.minX >= l.frameQuartz.maxX - 28,
+               br.frameQuartz.minX >= l.frameQuartz.maxX - 28,
+               br.frameQuartz.minY >= tr.frameQuartz.maxY - 28 {
+                return [l, tr, br]
+            }
+        }
+        for r in rightFull {
+            if let tl = topLeft, let bl = bottomLeft,
+               r.frameQuartz.minX >= tl.frameQuartz.maxX - 28,
+               r.frameQuartz.minX >= bl.frameQuartz.maxX - 28,
+               bl.frameQuartz.minY >= tl.frameQuartz.maxY - 28 {
+                return [r, tl, bl]
+            }
+        }
+
+        // 3. 2x2 four-quarter grid split
+        if let tl = topLeft, let bl = bottomLeft, let tr = topRight, let br = bottomRight,
+           tr.frameQuartz.minX >= tl.frameQuartz.maxX - 28,
+           br.frameQuartz.minX >= bl.frameQuartz.maxX - 28,
+           bl.frameQuartz.minY >= tl.frameQuartz.maxY - 28,
+           br.frameQuartz.minY >= tr.frameQuartz.maxY - 28 {
+            return [tl, bl, tr, br]
+        }
+
+        return []
+    }
+
+    /// If an app's existing window is stuck in a leftover flush split-pane geometry on `vis`,
+    /// returns a comfortable centered floating frame so raising it does not clobber an active split.
+    public static func detachedFloatingFrameIfStuckInSplit(
+        _ existingFrame: CGRect,
+        visibleFrameQuartz vis: CGRect
+    ) -> CGRect? {
+        guard vis.width > 200, vis.height > 200 else { return nil }
+        let isStuckInOldSplitSlot =
+            (abs(existingFrame.minX - vis.minX) <= 28 || abs(existingFrame.maxX - vis.maxX) <= 28)
+            && existingFrame.width >= vis.width * 0.22
+            && existingFrame.width <= vis.width * 0.78
+            && (existingFrame.height >= vis.height * 0.70
+                || abs(existingFrame.minY - vis.minY) <= 28
+                || abs(existingFrame.maxY - vis.maxY) <= 28)
+        guard isStuckInOldSplitSlot else { return nil }
+        let floatW = min(max(round(vis.width * 0.62), 720), max(360, vis.width - 80))
+        let floatH = min(max(round(vis.height * 0.72), 500), max(280, vis.height - 72))
+        return CGRect(
+            x: round(vis.minX + (vis.width - floatW) * 0.5),
+            y: round(vis.minY + (vis.height - floatH) * 0.5),
+            width: floatW,
+            height: floatH
+        )
+    }
+
+    public static func detectFormedSplit(
+        on screen: DisplayGeometry.ScreenInfo,
+        excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier,
+        ignoreWindowNumber: CGWindowID = 0
+    ) -> [OnScreenWindowSnapshot] {
+        let snapshots = onScreenWindowSnapshots()
+        guard !snapshots.isEmpty else { return [] }
+        return resolveFormedSplitWindowSnapshots(
+            in: snapshots,
+            visibleFrameQuartz: screen.visibleFrameQuartz,
+            excludingPID: excludingPID,
+            ignoreWindowNumber: ignoreWindowNumber
+        )
+    }
+
     public static func resolveOpenComplementarySlot(
         in frontToBackWindows: [OnScreenWindowSnapshot],
         visibleFrameQuartz vis: CGRect,
@@ -1045,6 +1229,14 @@ public final class AXWindowController {
         coveringWindowFrame: CGRect? = nil
     ) -> ComplementaryFillTarget? {
         guard vis.width > 1, vis.height > 1 else { return nil }
+        if !resolveFormedSplitWindowSnapshots(
+            in: frontToBackWindows,
+            visibleFrameQuartz: vis,
+            excludingPID: excludingPID,
+            ignoreWindowNumber: ignoreWindowNumber
+        ).isEmpty {
+            return nil
+        }
 
         var firstLeft: OnScreenWindowSnapshot? = nil
         var firstRight: OnScreenWindowSnapshot? = nil
@@ -1249,6 +1441,29 @@ public final class AXWindowController {
         }
 
         guard fill.width >= vis.width * 0.24 else { return nil }
+
+        let fillArea = max(1, fill.width * fill.height)
+        for w in frontToBackWindows {
+            if w.pid == excludingPID || w.windowNumber == ignoreWindowNumber || w.windowNumber == anchor.windowNumber {
+                continue
+            }
+            guard w.layer == 0 else { continue }
+            let wf = w.frameQuartz
+            guard wf.midX >= vis.minX, wf.midX <= vis.maxX,
+                  wf.midY >= vis.minY, wf.midY <= vis.maxY else { continue }
+            if wf.width >= vis.width * 0.82 && wf.height >= vis.height * 0.75 {
+                break
+            }
+            let wArea = max(1, wf.width * wf.height)
+            let anchorOverlap = wf.intersection(anchor.frameQuartz)
+            if !anchorOverlap.isNull && (anchorOverlap.width * anchorOverlap.height) / wArea > 0.15 {
+                continue
+            }
+            let fillOverlap = wf.intersection(fill)
+            if !fillOverlap.isNull && (fillOverlap.width * fillOverlap.height) / fillArea >= 0.60 {
+                return nil
+            }
+        }
 
         return ComplementaryFillTarget(
             anchor: anchor,
@@ -1479,6 +1694,138 @@ public final class AXWindowController {
             return nil
         }
         return res
+    }
+
+    public struct FullScreenDoubleClickTarget {
+        public let window: AXUIElement
+        public let windowNumber: CGWindowID
+        public let pid: pid_t
+        public let screen: DisplayGeometry.ScreenInfo
+    }
+
+    public static func shouldAllowFullScreenTitlebarDoubleClick(
+        clickQuartz: CGPoint,
+        screenFrameQuartz s: CGRect,
+        hitElementPID: pid_t?,
+        frontmostPID: pid_t,
+        ancestorRoles: [String],
+        ancestorSubroles: [String]
+    ) -> Bool {
+        guard s.width > 1, s.height > 1,
+              clickQuartz.y >= s.minY, clickQuartz.y <= s.minY + 84,
+              clickQuartz.x >= s.minX + 78, clickQuartz.x <= s.maxX - 12
+        else { return false }
+
+        if let hitElementPID, hitElementPID != frontmostPID {
+            return false
+        }
+
+        let blockedRoles: Set<String> = [
+            "AXButton", "AXTextField", "AXComboBox", "AXSearchField",
+            "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXTabButton",
+            "AXMenuButton", "AXTabGroup", "AXMenuBar", "AXMenuBarItem",
+            "AXMenu", "AXMenuItem", "AXSegmentedControl", "AXSlider", "AXLink"
+        ]
+        if ancestorRoles.contains(where: { blockedRoles.contains($0) }) {
+            return false
+        }
+
+        let blockedSubroles: Set<String> = [
+            "AXCloseButton", "AXFullScreenButton", "AXMinimizeButton", "AXZoomButton", "AXTabButton"
+        ]
+        if ancestorSubroles.contains(where: { blockedSubroles.contains($0) }) {
+            return false
+        }
+
+        return true
+    }
+
+    public static func detectDoubleClickFullScreenRestoreAtPoint(
+        clickQuartz: CGPoint,
+        on screen: DisplayGeometry.ScreenInfo
+    ) -> FullScreenDoubleClickTarget? {
+        let s = screen.frameQuartz
+        guard s.width > 1, s.height > 1,
+              clickQuartz.y >= s.minY, clickQuartz.y <= s.minY + 84,
+              clickQuartz.x >= s.minX + 78, clickQuartz.x <= s.maxX - 12
+        else { return nil }
+
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              front.activationPolicy == .regular
+        else { return nil }
+        let pid = front.processIdentifier
+        guard pid != ownPID else { return nil }
+
+        let axApp = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(axApp, 0.03)
+        var candidates: [AXUIElement] = []
+        for attr in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+            if let win = copyElementAttribute(axApp, attr as CFString) {
+                candidates.append(win)
+            }
+        }
+        if let wins = copyWindows(axApp) {
+            candidates.append(contentsOf: wins)
+        }
+
+        let expandedScreen = s.insetBy(dx: -40, dy: -40)
+        var fsWindow: AXUIElement? = nil
+        for win in candidates where isFullScreen(win) {
+            if let f = frame(of: win), !expandedScreen.contains(CGPoint(x: f.midX, y: f.midY)) {
+                continue
+            }
+            fsWindow = win
+            break
+        }
+        guard let fsWindow else { return nil }
+
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, 0.025)
+        var hitElement: AXUIElement?
+        var hitPID: pid_t? = nil
+        var roles: [String] = []
+        var subroles: [String] = []
+
+        if AXUIElementCopyElementAtPosition(systemWide, Float(clickQuartz.x), Float(clickQuartz.y), &hitElement) == .success,
+           var current = hitElement {
+            var rawPID: pid_t = 0
+            if AXUIElementGetPid(current, &rawPID) == .success, rawPID != 0 {
+                hitPID = rawPID
+            }
+            AXUIElementSetMessagingTimeout(current, 0.025)
+            for _ in 0..<6 {
+                var roleRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(current, kAXRoleAttribute as CFString, &roleRef) == .success,
+                   let r = roleRef as? String, !r.isEmpty {
+                    roles.append(r)
+                }
+                var subroleRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(current, kAXSubroleAttribute as CFString, &subroleRef) == .success,
+                   let sr = subroleRef as? String, !sr.isEmpty {
+                    subroles.append(sr)
+                }
+                var parentRef: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &parentRef) == .success,
+                      let parent = parentRef,
+                      CFGetTypeID(parent) == AXUIElementGetTypeID()
+                else { break }
+                current = (parent as! AXUIElement)
+                AXUIElementSetMessagingTimeout(current, 0.025)
+            }
+        }
+
+        guard shouldAllowFullScreenTitlebarDoubleClick(
+            clickQuartz: clickQuartz,
+            screenFrameQuartz: s,
+            hitElementPID: hitPID,
+            frontmostPID: pid,
+            ancestorRoles: roles,
+            ancestorSubroles: subroles
+        ) else { return nil }
+
+        let winNum = topmostWindowNumber(for: pid).map { CGWindowID($0) } ?? 0
+        return FullScreenDoubleClickTarget(window: fsWindow, windowNumber: winNum, pid: pid, screen: screen)
     }
 
     public static func detectComplementaryFillForDoubleClick(
