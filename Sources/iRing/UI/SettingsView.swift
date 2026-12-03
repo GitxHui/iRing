@@ -359,6 +359,15 @@ public struct SettingsView: View {
                 .labelsHidden()
                 .frame(width: 260)
             }
+
+            Text(
+                L10n.t(
+                    "默认「边缘岛全部 + 光标岛运行中」接近原生 Dock；将光标岛设为「全部」或边缘岛切换「未启动」组成双岛分流时，浮岛自动按运行中与未启动双行显示。",
+                    "Default Full Dock on Edge Island + Running on Cursor Island eases onboarding; setting Cursor Island to All or switching to Split Islands enables the 2-row floating layout (Running / Stopped)."
+                )
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
 
         if showsAppearanceControls {

@@ -19,6 +19,8 @@ final class WindowDragSnapOverlayState: ObservableObject {
     @Published var snapAssistTargetZone: DisplayGeometry.WindowSnapZone? = nil
     @Published var snapAssistCandidates: [AXWindowController.OpenWindowCandidate] = []
     @Published var snapAssistIcons: [pid_t: NSImage] = [:]
+    @Published var snapAssistStoppedApps: [StageAppItem] = []
+    @Published var snapAssistStoppedIcons: [String: NSImage] = [:]
 
     // Shared Split Divider Guide & Plan A Seam state
     @Published var dividerGuideVisible: Bool = false
@@ -221,6 +223,9 @@ public final class WindowDragSnapController {
                 state: state,
                 onSelectCandidate: { [weak self] candidate in
                     self?.commitSnapAssistCandidate(candidate)
+                },
+                onSelectStoppedApp: { [weak self] item in
+                    self?.commitSnapAssistStoppedApp(item)
                 },
                 onPickFromRing: { [weak self] in
                     self?.openRingForSnapAssist()
@@ -1038,6 +1043,32 @@ public final class WindowDragSnapController {
             }
         }
 
+        let primaryBundleID = NSRunningApplication(processIdentifier: primaryPID)?.bundleIdentifier
+        let showDualRow = !coordinator.settings.isFullDockPreset
+            && (coordinator.settings.isSplitIslandsPreset || coordinator.settings.cursorIslandZones.contains(.pinnedStopped))
+        let stoppedApps: [StageAppItem]
+        var stoppedIconMap: [String: NSImage] = [:]
+        if showDualRow {
+            let candidateBundleIDs = Set(candidates.map(\.bundleID))
+            let runningBundleIDs = Set(coordinator.runningRegularApps.map(\.bundleIdentifier))
+            stoppedApps = Array(
+                coordinator.apps.filter { item in
+                    let isLive = runningBundleIDs.contains(item.bundleIdentifier)
+                        || coordinator.runtimeInfo[item.bundleIdentifier]?.isRunning == true
+                    return coordinator.isPinnedInIsland(item.bundleIdentifier)
+                        && !isLive
+                        && item.bundleIdentifier != primaryBundleID
+                        && !candidateBundleIDs.contains(item.bundleIdentifier)
+                }
+                .prefix(8)
+            )
+            for item in stoppedApps {
+                stoppedIconMap[item.bundleIdentifier] = coordinator.discovery.icon(for: item)
+            }
+        } else {
+            stoppedApps = []
+        }
+
         let primaryH = DisplayGeometry.primaryScreenHeight()
         let compAppKit = DisplayGeometry.quartzToAppKit(compFrame, primaryHeight: primaryH)
         let shadowPad: CGFloat = 24
@@ -1048,8 +1079,14 @@ public final class WindowDragSnapController {
         let iconsWidth = CGFloat(candidates.count) * iconSize
             + CGFloat(max(0, candidates.count - 1)) * iconSpacing
         let dividerWidth: CGFloat = hasCandidates ? (1 + iconSpacing * 2) : 0
-        let pillW = min(max(64, compAppKit.width - 16), iconsWidth + dividerWidth + iconSize + 24)
-        let pillH: CGFloat = 58
+        let topRowW = iconsWidth + dividerWidth + iconSize + 24
+        let botPillSize: CGFloat = 36
+        let botSpacing: CGFloat = 6
+        let botRowW: CGFloat = stoppedApps.isEmpty
+            ? 0
+            : (CGFloat(stoppedApps.count) * botPillSize + CGFloat(max(0, stoppedApps.count - 1)) * botSpacing + 24)
+        let pillW = min(max(64, compAppKit.width - 16), max(topRowW, botRowW))
+        let pillH: CGFloat = stoppedApps.isEmpty ? 58 : 108
         let panelW = max(240, pillW + shadowPad * 2)
         let panelH = pillH + shadowPad * 2 + tooltipHeadroom
 
@@ -1063,7 +1100,7 @@ public final class WindowDragSnapController {
         snapAssistContext = SnapAssistContext(
             primaryWindowNumber: primaryWindowNumber,
             primaryPID: primaryPID,
-            primaryBundleID: NSRunningApplication(processIdentifier: primaryPID)?.bundleIdentifier,
+            primaryBundleID: primaryBundleID,
             primaryZone: primaryZone,
             compZone: compZone,
             compFrameQuartz: compFrame,
@@ -1075,6 +1112,8 @@ public final class WindowDragSnapController {
         state.snapAssistTargetZone = compZone
         state.snapAssistCandidates = candidates
         state.snapAssistIcons = iconMap
+        state.snapAssistStoppedApps = stoppedApps
+        state.snapAssistStoppedIcons = stoppedIconMap
 
         snapAssistPanel.setFrame(panelRect, display: true)
         snapAssistPanel.contentView?.frame = NSRect(origin: .zero, size: panelRect.size)
@@ -1204,6 +1243,22 @@ public final class WindowDragSnapController {
                 self.flashDividerSeamHint(for: latest)
             }
         }
+    }
+
+    private func commitSnapAssistStoppedApp(_ item: StageAppItem) {
+        guard let ctx = snapAssistContext else {
+            hideSnapAssist()
+            return
+        }
+        hideSnapAssist()
+        performHaptic(.generic)
+
+        coordinator.switchToApp(
+            bundleID: item.bundleIdentifier,
+            preferredScreenID: ctx.screen.id,
+            overrideFrameQuartz: ctx.compFrameQuartz,
+            isSplitLayout: true
+        )
     }
 
     private func openRingForSnapAssist() {
@@ -1874,18 +1929,24 @@ private struct SnapAssistOverlayView: View {
     @ObservedObject var coordinator: StageCoordinator
     @ObservedObject var state: WindowDragSnapOverlayState
     let onSelectCandidate: (AXWindowController.OpenWindowCandidate) -> Void
+    let onSelectStoppedApp: (StageAppItem) -> Void
     let onPickFromRing: () -> Void
     let onDismiss: () -> Void
 
-    @State private var hoveredWindowID: CGWindowID? = nil
+    @State private var hoveredCandidateID: String? = nil
+    @State private var hoveredStoppedBundleID: String? = nil
     @State private var isRingButtonHovered: Bool = false
 
     private var activeHoverLabel: String? {
         if isRingButtonHovered {
             return L10n.t("快捷圆环", "Loop Ring")
         }
-        guard let hoveredWindowID,
-              let candidate = state.snapAssistCandidates.first(where: { $0.windowNumber == hoveredWindowID })
+        if let hoveredStoppedBundleID,
+           let stopped = state.snapAssistStoppedApps.first(where: { $0.bundleIdentifier == hoveredStoppedBundleID }) {
+            return stopped.displayName
+        }
+        guard let hoveredCandidateID,
+              let candidate = state.snapAssistCandidates.first(where: { $0.id == hoveredCandidateID })
         else { return nil }
         let sameAppCount = state.snapAssistCandidates.filter { $0.pid == candidate.pid }.count
         let trimmed = candidate.windowTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1902,10 +1963,31 @@ private struct SnapAssistOverlayView: View {
         let isDark = (colorScheme == .dark)
         let isObsidian = (coordinator.settings.dynamicIslandTheme == .obsidian)
         let palette = LoopThemeColors.colors(for: coordinator.settings)
+        let isDualRow = !state.snapAssistStoppedApps.isEmpty
+
+        VStack(spacing: 8) {
+            Spacer(minLength: 0)
+
+            if let label = activeHoverLabel {
+                hoverLabelCapsule(label: label, isDark: isDark, isObsidian: isObsidian)
+            }
+
+            contentCard(isDualRow: isDualRow, isDark: isDark, isObsidian: isObsidian, primary: palette.primary, secondary: palette.secondary)
+                .background(shellBackground(isDualRow: isDualRow, isDark: isDark, isObsidian: isObsidian))
+                .overlay(shellBorder(isDualRow: isDualRow, isDark: isDark, isObsidian: isObsidian))
+                .shadow(color: .black.opacity(isDark || isObsidian ? 0.46 : 0.19), radius: 18, y: 8)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .scaleEffect(state.snapAssistVisible ? 1.0 : 0.94)
+        .opacity(state.snapAssistVisible ? 1.0 : 0.0)
+    }
+
+    private func indexedCandidates() -> [(candidate: AXWindowController.OpenWindowCandidate, dupIndex: Int?)] {
         let candidates = state.snapAssistCandidates
         let pidCounts = Dictionary(grouping: candidates, by: \.pid).mapValues(\.count)
         var pidIndices: [pid_t: Int] = [:]
-        let indexedCandidates: [(candidate: AXWindowController.OpenWindowCandidate, dupIndex: Int?)] = candidates.map { c in
+        return candidates.map { c in
             if (pidCounts[c.pid] ?? 0) > 1 {
                 let next = (pidIndices[c.pid] ?? 0) + 1
                 pidIndices[c.pid] = next
@@ -1913,164 +1995,269 @@ private struct SnapAssistOverlayView: View {
             }
             return (c, nil)
         }
+    }
 
-        VStack(spacing: 8) {
-            Spacer(minLength: 0)
-
-            if let label = activeHoverLabel {
-                Text(label)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(isObsidian ? Color.white.opacity(0.92) : Color.primary)
-                    .lineLimit(1)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(
-                        Capsule()
-                            .fill(isObsidian ? AnyShapeStyle(Color.black.opacity(0.84)) : AnyShapeStyle(.ultraThinMaterial))
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(
-                                Color.white.opacity(isObsidian ? 0.22 : (isDark ? 0.24 : 0.72)),
-                                lineWidth: 0.75
-                            )
-                    )
-                    .shadow(color: .black.opacity(0.20), radius: 8, y: 3)
-                    .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
-            }
-
-            HStack(spacing: 8) {
-                ForEach(indexedCandidates, id: \.candidate.id) { entry in
-                    let candidate = entry.candidate
-                    let isHover = (hoveredWindowID == candidate.windowNumber)
-
-                    Button {
-                        onSelectCandidate(candidate)
-                    } label: {
-                        ZStack(alignment: .bottomTrailing) {
-                            if let icon = state.snapAssistIcons[candidate.pid] {
-                                Image(nsImage: icon)
-                                    .resizable()
-                                    .interpolation(.high)
-                                    .scaledToFit()
-                                    .frame(width: 34, height: 34)
-                                    .shadow(color: .black.opacity(0.18), radius: 3, y: 1.5)
-                            } else {
-                                Image(systemName: "macwindow")
-                                    .font(.system(size: 18, weight: .medium))
-                                    .foregroundStyle(isObsidian ? .white : .primary)
-                            }
-
-                            if let dupIdx = entry.dupIndex {
-                                Text("\(dupIdx)")
-                                    .font(.system(size: 9, weight: .bold, design: .rounded))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 14, height: 14)
-                                    .background(Circle().fill(palette.primary))
-                                    .overlay(Circle().strokeBorder(.white.opacity(0.85), lineWidth: 0.8))
-                                    .offset(x: 2, y: 2)
-                            }
-                        }
-                        .frame(width: 40, height: 40)
-                        .background(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .fill(
-                                    isHover
-                                        ? (isObsidian ? Color.white.opacity(0.16) : palette.primary.opacity(isDark ? 0.24 : 0.14))
-                                        : Color.clear
-                                )
-                        )
-                        .scaleEffect(isHover ? 1.15 : 1.0)
-                    }
-                    .buttonStyle(.plain)
-                    .onHover { hovering in
-                        withAnimation(.spring(response: 0.20, dampingFraction: 0.76)) {
-                            hoveredWindowID = hovering
-                                ? candidate.windowNumber
-                                : (hoveredWindowID == candidate.windowNumber ? nil : hoveredWindowID)
-                        }
-                    }
-                }
-
-                if !candidates.isEmpty {
-                    Rectangle()
-                        .fill(isObsidian ? Color.white.opacity(0.18) : Color.primary.opacity(0.15))
-                        .frame(width: 1, height: 24)
-                }
-
-                Button(action: onPickFromRing) {
-                    ZStack {
-                        Circle()
-                            .fill(
-                                isRingButtonHovered
-                                    ? palette.primary.opacity(isObsidian ? 0.30 : (isDark ? 0.26 : 0.16))
-                                    : (isObsidian ? Color.white.opacity(0.10) : Color.primary.opacity(isDark ? 0.12 : 0.06))
-                            )
-                        Image(systemName: "circle.dashed")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(
-                                LinearGradient(
-                                    colors: [palette.primary, palette.secondary],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                    }
-                    .frame(width: 40, height: 40)
-                    .scaleEffect(isRingButtonHovered ? 1.15 : 1.0)
-                }
-                .buttonStyle(.plain)
-                .onHover { hovering in
-                    withAnimation(.spring(response: 0.20, dampingFraction: 0.76)) {
-                        isRingButtonHovered = hovering
-                    }
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .frame(height: 58)
+    @ViewBuilder
+    private func hoverLabelCapsule(label: String, isDark: Bool, isObsidian: Bool) -> some View {
+        Text(label)
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(isObsidian ? Color.white.opacity(0.92) : Color.primary)
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
             .background(
-                ZStack {
-                    if isObsidian {
-                        Capsule().fill(Color.black.opacity(0.88))
-                    } else {
-                        Capsule().fill(.ultraThinMaterial)
-                        Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        Color.white.opacity(isDark ? 0.10 : 0.42),
-                                        Color.clear
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                    }
-                }
+                Capsule()
+                    .fill(isObsidian ? AnyShapeStyle(Color.black.opacity(0.84)) : AnyShapeStyle(.ultraThinMaterial))
             )
             .overlay(
                 Capsule()
                     .strokeBorder(
-                        LinearGradient(
-                            colors: isObsidian
-                                ? [Color.white.opacity(0.24), Color.white.opacity(0.08)]
-                                : [
-                                    Color.white.opacity(isDark ? 0.32 : 0.80),
-                                    Color.white.opacity(isDark ? 0.08 : 0.18)
-                                ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1.0
+                        Color.white.opacity(isObsidian ? 0.22 : (isDark ? 0.24 : 0.72)),
+                        lineWidth: 0.75
                     )
             )
-            .shadow(color: .black.opacity(isDark || isObsidian ? 0.46 : 0.19), radius: 18, y: 8)
+            .shadow(color: .black.opacity(0.20), radius: 8, y: 3)
+            .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
+    }
+
+    @ViewBuilder
+    private func contentCard(
+        isDualRow: Bool,
+        isDark: Bool,
+        isObsidian: Bool,
+        primary: Color,
+        secondary: Color
+    ) -> some View {
+        if isDualRow {
+            VStack(spacing: 0) {
+                topRowView(isDark: isDark, isObsidian: isObsidian, primary: primary, secondary: secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 9)
+                    .padding(.bottom, 7)
+                    .frame(height: 54)
+
+                Rectangle()
+                    .fill(isObsidian ? Color.white.opacity(0.14) : Color.primary.opacity(0.12))
+                    .frame(height: 0.8)
+                    .padding(.horizontal, 14)
+
+                stoppedRowView(isDark: isDark, isObsidian: isObsidian, primary: primary)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 7)
+                    .padding(.bottom, 9)
+                    .frame(height: 53)
+            }
+        } else {
+            topRowView(isDark: isDark, isObsidian: isObsidian, primary: primary, secondary: secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .frame(height: 58)
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .scaleEffect(state.snapAssistVisible ? 1.0 : 0.94)
-        .opacity(state.snapAssistVisible ? 1.0 : 0.0)
+    }
+
+    @ViewBuilder
+    private func topRowView(isDark: Bool, isObsidian: Bool, primary: Color, secondary: Color) -> some View {
+        let entries = indexedCandidates()
+        HStack(spacing: 8) {
+            ForEach(entries, id: \.candidate.id) { entry in
+                candidateButton(candidate: entry.candidate, dupIndex: entry.dupIndex, isDark: isDark, isObsidian: isObsidian, primary: primary)
+            }
+
+            if !state.snapAssistCandidates.isEmpty {
+                Rectangle()
+                    .fill(isObsidian ? Color.white.opacity(0.18) : Color.primary.opacity(0.15))
+                    .frame(width: 1, height: 24)
+            }
+
+            ringPickerButton(isDark: isDark, isObsidian: isObsidian, primary: primary, secondary: secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func candidateButton(
+        candidate: AXWindowController.OpenWindowCandidate,
+        dupIndex: Int?,
+        isDark: Bool,
+        isObsidian: Bool,
+        primary: Color
+    ) -> some View {
+        let isHover = (hoveredCandidateID == candidate.id)
+        Button {
+            onSelectCandidate(candidate)
+        } label: {
+            ZStack(alignment: .bottomTrailing) {
+                if let icon = state.snapAssistIcons[candidate.pid] {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: 34, height: 34)
+                        .shadow(color: .black.opacity(0.18), radius: 3, y: 1.5)
+                } else {
+                    Image(systemName: "macwindow")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(isObsidian ? .white : .primary)
+                }
+
+                if let dupIdx = dupIndex {
+                    Text("\(dupIdx)")
+                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .frame(width: 14, height: 14)
+                        .background(Circle().fill(primary))
+                        .overlay(Circle().strokeBorder(.white.opacity(0.85), lineWidth: 0.8))
+                        .offset(x: 2, y: 2)
+                }
+            }
+            .frame(width: 40, height: 40)
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(
+                        isHover
+                            ? (isObsidian ? Color.white.opacity(0.16) : primary.opacity(isDark ? 0.24 : 0.14))
+                            : Color.clear
+                    )
+            )
+            .scaleEffect(isHover ? 1.15 : 1.0)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.spring(response: 0.20, dampingFraction: 0.76)) {
+                hoveredCandidateID = hovering
+                    ? candidate.id
+                    : (hoveredCandidateID == candidate.id ? nil : hoveredCandidateID)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func ringPickerButton(isDark: Bool, isObsidian: Bool, primary: Color, secondary: Color) -> some View {
+        Button(action: onPickFromRing) {
+            ZStack {
+                Circle()
+                    .fill(
+                        isRingButtonHovered
+                            ? primary.opacity(isObsidian ? 0.30 : (isDark ? 0.26 : 0.16))
+                            : (isObsidian ? Color.white.opacity(0.10) : Color.primary.opacity(isDark ? 0.12 : 0.06))
+                    )
+                Image(systemName: "circle.dashed")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [primary, secondary],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+            }
+            .frame(width: 40, height: 40)
+            .scaleEffect(isRingButtonHovered ? 1.15 : 1.0)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.spring(response: 0.20, dampingFraction: 0.76)) {
+                isRingButtonHovered = hovering
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func stoppedRowView(isDark: Bool, isObsidian: Bool, primary: Color) -> some View {
+        HStack(spacing: 6) {
+            ForEach(state.snapAssistStoppedApps, id: \.bundleIdentifier) { item in
+                let isHover = (hoveredStoppedBundleID == item.bundleIdentifier)
+                Button {
+                    onSelectStoppedApp(item)
+                } label: {
+                    Group {
+                        if let icon = state.snapAssistStoppedIcons[item.bundleIdentifier] {
+                            Image(nsImage: icon)
+                                .resizable()
+                                .interpolation(.high)
+                                .scaledToFit()
+                                .frame(width: 28, height: 28)
+                                .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
+                        } else {
+                            Image(systemName: "app")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(isObsidian ? .white : .primary)
+                        }
+                    }
+                    .frame(width: 36, height: 36)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(
+                                isHover
+                                    ? (isObsidian ? Color.white.opacity(0.15) : primary.opacity(isDark ? 0.22 : 0.12))
+                                    : Color.clear
+                            )
+                    )
+                    .opacity(isHover ? 1.0 : 0.78)
+                    .scaleEffect(isHover ? 1.14 : 1.0)
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    withAnimation(.spring(response: 0.20, dampingFraction: 0.76)) {
+                        hoveredStoppedBundleID = hovering
+                            ? item.bundleIdentifier
+                            : (hoveredStoppedBundleID == item.bundleIdentifier ? nil : hoveredStoppedBundleID)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func shellBackground(isDualRow: Bool, isDark: Bool, isObsidian: Bool) -> some View {
+        if isDualRow {
+            let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+            if isObsidian {
+                shape.fill(Color.black.opacity(0.88))
+            } else {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(isDark ? 0.10 : 0.42), Color.clear],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                }
+            }
+        } else {
+            let shape = Capsule()
+            if isObsidian {
+                shape.fill(Color.black.opacity(0.88))
+            } else {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(isDark ? 0.10 : 0.42), Color.clear],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func shellBorder(isDualRow: Bool, isDark: Bool, isObsidian: Bool) -> some View {
+        let grad = LinearGradient(
+            colors: isObsidian
+                ? [Color.white.opacity(0.24), Color.white.opacity(0.08)]
+                : [Color.white.opacity(isDark ? 0.32 : 0.80), Color.white.opacity(isDark ? 0.08 : 0.18)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+        if isDualRow {
+            RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(grad, lineWidth: 1.0)
+        } else {
+            Capsule().strokeBorder(grad, lineWidth: 1.0)
+        }
     }
 }
 

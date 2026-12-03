@@ -1723,7 +1723,25 @@ public final class AXWindowController {
         public let windowTitle: String
         public let frameQuartz: CGRect
 
-        public var id: CGWindowID { windowNumber }
+        public init(
+            windowNumber: CGWindowID,
+            pid: pid_t,
+            bundleID: String,
+            appName: String,
+            windowTitle: String,
+            frameQuartz: CGRect
+        ) {
+            self.windowNumber = windowNumber
+            self.pid = pid
+            self.bundleID = bundleID
+            self.appName = appName
+            self.windowTitle = windowTitle
+            self.frameQuartz = frameQuartz
+        }
+
+        public var id: String {
+            windowNumber != 0 ? "win-\(windowNumber)" : "app-\(pid)-\(bundleID)"
+        }
     }
 
     /// Returns on-screen visible application windows in MRU front-to-back order for Snap Assist pairing,
@@ -1796,7 +1814,7 @@ public final class AXWindowController {
             }
 
             let usedCount = perPIDCount[pidVal, default: 0]
-            guard usedCount < 2 else { continue }
+            guard usedCount == 0, !seenBundleIDs.contains(bid) else { continue }
             perPIDCount[pidVal] = usedCount + 1
             seenBundleIDs.insert(bid)
             seenPIDs.insert(pidVal)

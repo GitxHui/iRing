@@ -2235,13 +2235,13 @@ do {
 
     // Presets & drag-drop moveDockZone helper
     var presetSettings = StageSettings()
-    let defaultSplitOK = presetSettings.isSplitIslandsPreset
-        && presetSettings.edgeIslandZones == [.pinnedStopped]
+    let defaultFullDockOK = presetSettings.isFullDockPreset
+        && presetSettings.edgeIslandZones == [.pinnedStopped, .pinnedRunning, .transientRunning]
         && presetSettings.cursorIslandZones == [.pinnedRunning, .transientRunning]
 
-    presetSettings.applyFullDockPreset()
-    let fullDockOK = presetSettings.isFullDockPreset
-        && presetSettings.edgeIslandZones == [.pinnedStopped, .pinnedRunning, .transientRunning]
+    presetSettings.applySplitIslandsPreset()
+    let splitIslandsOK = presetSettings.isSplitIslandsPreset
+        && presetSettings.edgeIslandZones == [.pinnedStopped]
         && presetSettings.cursorIslandZones == [.pinnedRunning, .transientRunning]
 
     presetSettings.applyCursorOnlyPreset()
@@ -2273,11 +2273,12 @@ do {
     MainActor.assumeIsolated {
         let store = PersistenceStore(directoryURL: tmpDir)
         let coord = StageCoordinator(persistence: store)
+        coord.updateSettings { $0.applySplitIslandsPreset() }
         coord.addApp(appA, pinInIsland: true, pinInRing: false)
         coord.runningRegularApps = [appC]
         coord.activeBundleID = appC.bundleIdentifier
 
-        // Default edgeIslandZones is [.pinnedStopped]: expanded edge excludes transient/active apps,
+        // When Edge Island uses Split Islands ([.pinnedStopped]), expanded edge excludes transient/active apps,
         // while collapsedDisplayedApps still keeps running/active apps for passive notification badges.
         let expandedExcludesActive = !coord.displayedApps.contains(where: { $0.bundleIdentifier == appC.bundleIdentifier })
             && coord.displayedApps.contains(where: { $0.bundleIdentifier == appA.bundleIdentifier })
@@ -2288,8 +2289,8 @@ do {
 
     expect(
         customOrderOK
-            && defaultSplitOK
-            && fullDockOK
+            && defaultFullDockOK
+            && splitIslandsOK
             && cursorOnlyOK
             && reorderedCursorOK
             && draggedToEdgeOK
@@ -2756,6 +2757,16 @@ do {
         excludingPID: 999
     ) == nil
     let noMiddleDotsInRoles = OptionKeyboardRole.allCases.allSatisfy { !$0.label.contains("·") }
+    let candZeroA = AXWindowController.OpenWindowCandidate(
+        windowNumber: 0, pid: 1001, bundleID: "com.test.a", appName: "AppA", windowTitle: "AppA", frameQuartz: .zero
+    )
+    let candZeroB = AXWindowController.OpenWindowCandidate(
+        windowNumber: 0, pid: 1002, bundleID: "com.test.b", appName: "AppB", windowTitle: "AppB", frameQuartz: .zero
+    )
+    let candWin = AXWindowController.OpenWindowCandidate(
+        windowNumber: 555, pid: 1003, bundleID: "com.test.c", appName: "AppC", windowTitle: "AppC", frameQuartz: flushRight
+    )
+    let uniqueCandidateIDs = Set([candZeroA.id, candZeroB.id, candWin.id]).count == 3
     let doubleClickFillPass: Bool = (
         dcFillRight?.anchorIsLeft == true
             && dcFillRight?.fillFrameQuartz.minX == flushPaired.left.maxX
@@ -2768,7 +2779,7 @@ do {
             && dcOccludedBuriedRight?.fillFrameQuartz.minX == snapL.frameQuartz.maxX
             && singlePassHit?.windowNumber == snapFloat.windowNumber
             && singlePassHit?.target.anchor.windowNumber == snapL.windowNumber
-            && singlePassOwnStop && singlePassBlank && noMiddleDotsInRoles
+            && singlePassOwnStop && singlePassBlank && noMiddleDotsInRoles && uniqueCandidateIDs
             && dcNoAnchor && dcTwoAnchors && dcBodyNil && dcTrafficNil && dcDockedNil
     )
 

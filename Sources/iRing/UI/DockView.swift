@@ -1017,6 +1017,7 @@ struct DockAppIconCell: View {
     let isInAppsList: Bool
     let bounceTrigger: Int
     let glassNamespace: Namespace.ID
+    var hideIndicatorSlot: Bool = false
 
     let onClick: (Bool, Bool) -> Void
     let onBeginDrag: (CGPoint) -> Void
@@ -1077,7 +1078,7 @@ struct DockAppIconCell: View {
         let lift = max(0, waveScale - 1.0) * iconSize * (isAlongEdge ? 0.08 : 0.04)
         let spacingToIndicator: CGFloat = DisplayGeometry.horizontalIndicatorGap
         let isEdgeVertical = isVerticalLayout && islandEdge.isVertical
-        let showIndicator = settings.indicatorStyle != .hidden
+        let showIndicator = !hideIndicatorSlot && settings.indicatorStyle != .hidden
         let scaleAnchor: UnitPoint = if isAlongEdge {
             switch islandEdge {
             case .top: .top

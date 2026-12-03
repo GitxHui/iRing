@@ -16,10 +16,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.5/iRing-v0.1.0-beta.5-macOS-arm64.dmg"><img src="docs/media/btn-download-en.svg" alt="Download the Mac beta (.dmg)" /></a>
+  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.6/iRing-v0.1.0-beta.6-macOS-arm64.dmg"><img src="docs/media/btn-download-en.svg" alt="Download the Mac beta (.dmg)" /></a>
   <br />
-  <a href="https://gitxhui.github.io/iRing/?lang=en">Website</a> | <a href="#install">Homebrew</a> | <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.5/iRing-v0.1.0-beta.5-macOS-arm64.zip">ZIP</a><br />
-  <sub>Free public beta | macOS 15+ | Apple silicon | <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.5">Beta 5 release notes</a></sub>
+  <a href="https://gitxhui.github.io/iRing/?lang=en">Website</a> | <a href="#install">Homebrew</a> | <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.6/iRing-v0.1.0-beta.6-macOS-arm64.zip">ZIP</a><br />
+  <sub>Free public beta | macOS 15+ | Apple silicon | <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.6">Beta 6 release notes</a></sub>
 </p>
 
 <p align="center">
@@ -239,7 +239,7 @@ Click any of the 4 trigger cards in Controls settings to 3D-flip straight into i
 
 ## Install
 
-- **Manual install.** Download from the [website](https://gitxhui.github.io/iRing/?lang=en) or get the [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.5/iRing-v0.1.0-beta.5-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.5/iRing-v0.1.0-beta.5-macOS-arm64.zip) directly. Drag **iRing.app** to **Applications**.
+- **Manual install.** Download from the [website](https://gitxhui.github.io/iRing/?lang=en) or get the [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.6/iRing-v0.1.0-beta.6-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.6/iRing-v0.1.0-beta.6-macOS-arm64.zip) directly. Drag **iRing.app** to **Applications**.
 - **Homebrew.** Install the same beta from the project's [tap](https://github.com/GitxHui/homebrew-tap).
 
 ```sh
@@ -249,7 +249,7 @@ brew install --cask gitxhui/tap/iring
 Open iRing and enable it in **System Settings → Privacy & Security → Accessibility**.
 
 > [!NOTE]
-> The beta is ad hoc signed and has yet to be notarized by Apple. If macOS blocks the first launch, first check the download against the SHA-256 checksum on the [release page](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.5). For a verified copy, run the following command and reopen the app.
+> The beta is ad hoc signed and has yet to be notarized by Apple. If macOS blocks the first launch, first check the download against the SHA-256 checksum on the [release page](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.6). For a verified copy, run the following command and reopen the app.
 >
 > ```bash
 > xattr -cr /Applications/iRing.app

@@ -141,6 +141,7 @@ public final class CursorIslandController: NSObject {
     private var openUptime: TimeInterval = 0
     private var lastToggleUptime: TimeInterval = 0
     private var openMouseAppKit: CGPoint = .zero
+    private var summonAnchorAppKit: CGPoint = .zero
     private var activeHoldModifier: NSEvent.ModifierFlags? = nil
     private var hasUserAimed: Bool = false
     private var isMenuTracking: Bool = false
@@ -339,6 +340,7 @@ public final class CursorIslandController: NSObject {
         else { return }
 
         currentScreenVisibleAppKit = scr.visibleFrameAppKit
+        summonAnchorAppKit = mouseAppKit
         let layout = computeLayout(anchorAppKit: mouseAppKit, on: scr)
         capsuleFrameAppKit = layout.capsule
         panelFrameAppKit = layout.panel
@@ -465,7 +467,8 @@ public final class CursorIslandController: NSObject {
             state.keyboardSelectedBundleID = nil
         }
         let screens = DisplayGeometry.allScreens()
-        let anchor = CGPoint(x: capsuleFrameAppKit.midX, y: capsuleFrameAppKit.midY)
+        let fallbackAnchor = CGPoint(x: capsuleFrameAppKit.midX, y: capsuleFrameAppKit.midY)
+        let anchor = (summonAnchorAppKit == .zero) ? fallbackAnchor : summonAnchorAppKit
         let primaryH = DisplayGeometry.primaryScreenHeight()
         let anchorQuartz = CGPoint(x: anchor.x, y: primaryH - anchor.y)
         guard let scr = DisplayGeometry.screen(containingQuartzPoint: anchorQuartz, screens: screens)
@@ -495,6 +498,20 @@ public final class CursorIslandController: NSObject {
         }
     }
 
+    fileprivate static func partitionZoneGroups(
+        _ groups: [IslandZoneGroup]
+    ) -> (
+        runningGroups: [IslandZoneGroup],
+        runningApps: [StageAppItem],
+        stoppedApps: [StageAppItem],
+        isDualRow: Bool
+    ) {
+        let runningGroups = groups.filter { $0.zone != .pinnedStopped }
+        let runningApps = runningGroups.flatMap(\.apps)
+        let stoppedApps = groups.filter { $0.zone == .pinnedStopped }.flatMap(\.apps)
+        return (runningGroups, runningApps, stoppedApps, !runningApps.isEmpty && !stoppedApps.isEmpty)
+    }
+
     private func computeLayout(
         anchorAppKit: CGPoint,
         on screen: DisplayGeometry.ScreenInfo
@@ -505,28 +522,54 @@ public final class CursorIslandController: NSObject {
         let iconSpacing = max(2, round(iconSz * 0.05))
         let hPad = max(12, round(iconSz * 0.26))
         let groups = coordinator.cursorIslandZoneGroups
-        let separatorCount = max(0, groups.count - 1)
-        let isEmptyApps = coordinator.cursorIslandDisplayedApps.isEmpty
-        let totalItems = max(1, coordinator.cursorIslandDisplayedApps.count)
-        let sepWidth: CGFloat = CGFloat(separatorCount) * 9
+        let partitioned = Self.partitionZoneGroups(groups)
         let magHorizBuffer: CGFloat = (coordinator.settings.magnificationScale > 1.01)
             ? round(iconSz * (CGFloat(coordinator.settings.magnificationScale) - 1.0) * 1.2)
             : 0
-        let baseTrayW: CGFloat = isEmptyApps
-            ? (max(pillW, 112) + 1 * (pillW + iconSpacing))
-            : (CGFloat(totalItems + 1) * (pillW + iconSpacing) - iconSpacing + sepWidth)
-        let contentW = hPad * 2 + baseTrayW + magHorizBuffer
-
         let showDot = coordinator.settings.indicatorStyle != .hidden
         let dotFootprint: CGFloat = showDot ? max(4, CGFloat(coordinator.settings.effectiveIndicatorSize)) : 0
         let dotSpacing: CGFloat = showDot ? DisplayGeometry.horizontalIndicatorGap : 0
         let topInset = DisplayGeometry.horizontalIslandEdgeInset(for: coordinator.settings)
         let bottomInset = showDot ? DisplayGeometry.islandIndicatorOuterPadding : topInset
-        let capsuleH = topInset + pillH + dotFootprint + dotSpacing + bottomInset
         let topHeadroom = DisplayGeometry.magnificationOverflow(settings: coordinator.settings) + 4
 
+        let contentW: CGFloat
+        let capsuleH: CGFloat
+        let effectiveAnchor: CGPoint
+
+        if partitioned.isDualRow {
+            let topSepCount = max(0, partitioned.runningGroups.count - 1)
+            let topSepWidth: CGFloat = CGFloat(topSepCount) * 9
+            let topRowW = CGFloat(partitioned.runningApps.count + 1) * (pillW + iconSpacing) - iconSpacing + topSepWidth
+
+            let stoppedIconSz = min(38, max(26, round(iconSz * 0.76)))
+            let botPillW = stoppedIconSz + 4
+            let botPillH = stoppedIconSz + 4
+            let botSpacing = max(2, round(stoppedIconSz * 0.05))
+            let botRowW = CGFloat(partitioned.stoppedApps.count) * (botPillW + botSpacing) - botSpacing
+
+            contentW = hPad * 2 + max(topRowW, botRowW) + magHorizBuffer
+            let topRowH = pillH + dotFootprint + dotSpacing
+            let dividerBlockH: CGFloat = 11
+            let botRowH = botPillH + 4
+            capsuleH = topInset + topRowH + dividerBlockH + botRowH + bottomInset
+            // Keep the primary running-apps row aligned to the summon cursor while the secondary Dock row expands underneath.
+            effectiveAnchor = CGPoint(x: anchorAppKit.x, y: anchorAppKit.y - (dividerBlockH + botRowH) * 0.5)
+        } else {
+            let separatorCount = max(0, groups.count - 1)
+            let isEmptyApps = coordinator.cursorIslandDisplayedApps.isEmpty
+            let totalItems = max(1, coordinator.cursorIslandDisplayedApps.count)
+            let sepWidth: CGFloat = CGFloat(separatorCount) * 9
+            let baseTrayW: CGFloat = isEmptyApps
+                ? (max(pillW, 112) + 1 * (pillW + iconSpacing))
+                : (CGFloat(totalItems + 1) * (pillW + iconSpacing) - iconSpacing + sepWidth)
+            contentW = hPad * 2 + baseTrayW + magHorizBuffer
+            capsuleH = topInset + pillH + dotFootprint + dotSpacing + bottomInset
+            effectiveAnchor = anchorAppKit
+        }
+
         let geom = DisplayGeometry.cursorIslandFrameAppKit(
-            anchorAppKit: anchorAppKit,
+            anchorAppKit: effectiveAnchor,
             islandSize: CGSize(width: contentW, height: capsuleH),
             topHeadroom: topHeadroom,
             screen: screen
@@ -637,16 +680,26 @@ public final class CursorIslandController: NSObject {
         }
 
         let localX = mouseAppKit.x - pFrame.minX
-        let pillW = CGFloat(coordinator.settings.iconSize) + 4
+        let localY = pFrame.maxY - mouseAppKit.y
+        let iconSz = CGFloat(coordinator.settings.iconSize)
+        let topPillW = iconSz + 4
+        let botPillW = min(38, max(26, round(iconSz * 0.76))) + 4
+        let partitioned = Self.partitionZoneGroups(coordinator.cursorIslandZoneGroups)
+        let stoppedIDs = Set(partitioned.stoppedApps.map(\.bundleIdentifier))
         let appIDs = Set(coordinator.cursorIslandDisplayedApps.map(\.bundleIdentifier))
         var bestID: String?
         var bestDist = CGFloat.greatestFiniteMagnitude
 
         for (bid, center) in interactionState.cellCentersInPanel where appIDs.contains(bid) {
+            let cellPill = (partitioned.isDualRow && stoppedIDs.contains(bid)) ? botPillW : topPillW
             let dx = abs(localX - center.x)
-            if dx <= pillW * 0.68 && dx < bestDist {
-                bestDist = dx
-                bestID = bid
+            let dy = abs(localY - center.y)
+            if dx <= cellPill * 0.68 && dy <= cellPill * 0.68 {
+                let d = hypot(dx, dy)
+                if d < bestDist {
+                    bestDist = d
+                    bestID = bid
+                }
             }
         }
 
@@ -716,7 +769,10 @@ public final class CursorIslandController: NSObject {
             return true
 
         case 123, 124: // Left / Right arrow selection
-            let apps = coordinator.cursorIslandDisplayedApps
+            let partitioned = Self.partitionZoneGroups(coordinator.cursorIslandZoneGroups)
+            let apps = partitioned.isDualRow
+                ? (partitioned.runningApps + partitioned.stoppedApps)
+                : coordinator.cursorIslandDisplayedApps
             guard !apps.isEmpty else { return true }
             let delta = (keyCode == 124) ? 1 : -1
             let currentID = state.keyboardSelectedBundleID ?? state.hoveredBundleID
@@ -727,6 +783,23 @@ public final class CursorIslandController: NSObject {
                 nextIdx = (delta > 0) ? 0 : (apps.count - 1)
             }
             let picked = apps[nextIdx].bundleIdentifier
+            state.keyboardSelectedBundleID = picked
+            state.hoveredBundleID = nil
+            CursorIslandAudioFeedback.shared.playHoverTick(
+                soundEnabled: coordinator.settings.cursorIslandSoundEffects,
+                hapticsEnabled: coordinator.settings.radialHapticsEnabled
+            )
+            return true
+
+        case 125, 126: // Down / Up arrow jumps between running row and stopped Dock row in dual-row mode
+            let partitioned = Self.partitionZoneGroups(coordinator.cursorIslandZoneGroups)
+            guard partitioned.isDualRow else { return false }
+            let currentID = state.keyboardSelectedBundleID ?? state.hoveredBundleID
+            let inStopped = currentID.map { id in partitioned.stoppedApps.contains(where: { $0.bundleIdentifier == id }) } ?? false
+            let targetRow = (keyCode == 125)
+                ? (inStopped ? partitioned.runningApps : partitioned.stoppedApps)
+                : (inStopped ? partitioned.runningApps : partitioned.stoppedApps)
+            guard let picked = targetRow.first?.bundleIdentifier else { return true }
             state.keyboardSelectedBundleID = picked
             state.hoveredBundleID = nil
             CursorIslandAudioFeedback.shared.playHoverTick(
@@ -835,7 +908,12 @@ private struct CursorIslandView: View {
     private var pillWidth: CGFloat { iconSize + 4 }
     private var pillHeight: CGFloat { iconSize + 4 }
     private var pillCornerRadius: CGFloat { min(16, max(8, iconSize * 0.28)) }
-    private var capsuleCornerRadius: CGFloat { min(22, max(16, round(state.capsuleSize.height * 0.32))) }
+    private var capsuleCornerRadius: CGFloat {
+        if CursorIslandController.partitionZoneGroups(coordinator.cursorIslandZoneGroups).isDualRow {
+            return 20
+        }
+        return min(22, max(16, round(state.capsuleSize.height * 0.32)))
+    }
     private var actionButtonSize: CGFloat { max(20, min(44, round(iconSize * 0.78))) }
     private var isAppleGlass: Bool { coordinator.settings.dynamicIslandTheme == .appleGlass }
 
@@ -1056,37 +1134,29 @@ private struct CursorIslandView: View {
         bottomInset: CGFloat
     ) -> some View {
         let groups = coordinator.cursorIslandZoneGroups
+        let partitioned = CursorIslandController.partitionZoneGroups(groups)
         let slotLookup = Dictionary(
             coordinator.numberShortcutApps.enumerated().map { ($0.element.bundleIdentifier, $0.offset) },
             uniquingKeysWith: { first, _ in first }
         )
 
-        let isEmptyApps = coordinator.cursorIslandDisplayedApps.isEmpty
-        let totalCount = CGFloat(max(1, coordinator.cursorIslandDisplayedApps.count))
-        let sepW: CGFloat = CGFloat(max(0, groups.count - 1)) * 9
-        let estimatedTrayW: CGFloat = isEmptyApps
-            ? (max(pillWidth, 112) + 1 * (pillWidth + iconSpacing))
-            : ((totalCount + 1) * (pillWidth + iconSpacing) - iconSpacing + sepW)
-        let estimatedW = hPad * 2 + estimatedTrayW
-        let needsHScroll = estimatedW > capsuleW + 1
+        if partitioned.isDualRow {
+            let innerMaxW = max(40, capsuleW - hPad * 2)
+            let topGroups = partitioned.runningGroups
+            let topCount = CGFloat(max(1, partitioned.runningApps.count))
+            let topSepW: CGFloat = CGFloat(max(0, topGroups.count - 1)) * 9
+            let topEstW = (topCount + 1) * (pillWidth + iconSpacing) - iconSpacing + topSepW
+            let topNeedsScroll = topEstW > innerMaxW + 1
 
-        let hStack = HStack(alignment: .bottom, spacing: iconSpacing) {
-            if isEmptyApps {
-                Button {
-                    onOpenAddApp()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "plus.circle.fill")
-                        Text(L10n.t("添加应用", "Add Apps"))
-                            .font(.system(size: 12, weight: .medium))
-                    }
-                    .foregroundStyle(isAppleGlass ? Color.primary : Color.white)
-                    .padding(.horizontal, 10)
-                    .frame(height: pillHeight)
-                }
-                .buttonStyle(.plain)
-            } else {
-                ForEach(Array(groups.enumerated()), id: \.element.zone) { groupIndex, group in
+            let botIconSz = min(38, max(26, round(iconSize * 0.76)))
+            let botPillW = botIconSz + 4
+            let botPillH = botIconSz + 4
+            let botSpacing = max(2, round(botIconSz * 0.05))
+            let botEstW = CGFloat(partitioned.stoppedApps.count) * (botPillW + botSpacing) - botSpacing
+            let botNeedsScroll = botEstW > innerMaxW + 1
+
+            let topRow = HStack(alignment: .bottom, spacing: iconSpacing) {
+                ForEach(Array(topGroups.enumerated()), id: \.element.zone) { groupIndex, group in
                     if groupIndex > 0 {
                         Capsule()
                             .fill(Color.primary.opacity(0.24))
@@ -1103,56 +1173,163 @@ private struct CursorIslandView: View {
                         )
                     }
                 }
+
+                IslandSettingsButton(
+                    tint: isAppleGlass ? .primary : .white,
+                    size: actionButtonSize,
+                    animationSpeed: coordinator.settings.islandAnimationSpeed,
+                    action: onOpenSettings
+                )
+                .frame(width: pillWidth, height: pillHeight)
+                .padding(.bottom, actionBotPad)
             }
 
-            IslandSettingsButton(
-                tint: isAppleGlass ? .primary : .white,
-                size: actionButtonSize,
-                animationSpeed: coordinator.settings.islandAnimationSpeed,
-                action: onOpenSettings
-            )
-            .frame(width: pillWidth, height: pillHeight)
-            .padding(.bottom, actionBotPad)
-        }
-        .padding(.horizontal, hPad)
-        .padding(.top, topInset)
-        .padding(.bottom, bottomInset)
-
-        if needsHScroll {
-            ScrollView(.horizontal, showsIndicators: false) {
-                hStack
-                    .frame(minHeight: capsuleH + state.topHeadroom, alignment: .bottom)
+            let bottomRow = HStack(alignment: .center, spacing: botSpacing) {
+                ForEach(partitioned.stoppedApps, id: \.bundleIdentifier) { item in
+                    makeCell(
+                        item: item,
+                        shortcutSlotIndex: slotLookup[item.bundleIdentifier],
+                        isTransient: false,
+                        customIconSize: botIconSz,
+                        hideIndicatorSlot: true,
+                        idleOpacity: 0.78
+                    )
+                }
             }
-            .frame(width: capsuleW, height: capsuleH + state.topHeadroom, alignment: .bottom)
+            .frame(height: botPillH + 4)
+
+            VStack(alignment: .center, spacing: 0) {
+                if topNeedsScroll {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        topRow
+                            .frame(minWidth: innerMaxW, alignment: .center)
+                    }
+                    .frame(width: innerMaxW, alignment: .center)
+                } else {
+                    topRow
+                }
+
+                Rectangle()
+                    .fill(isAppleGlass ? Color.primary.opacity(0.14) : Color.white.opacity(0.16))
+                    .frame(height: 0.8)
+                    .padding(.vertical, 5)
+
+                if botNeedsScroll {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        bottomRow
+                            .frame(minWidth: innerMaxW, alignment: .center)
+                    }
+                    .frame(width: innerMaxW, alignment: .center)
+                } else {
+                    bottomRow
+                }
+            }
+            .padding(.horizontal, hPad)
+            .padding(.top, topInset)
+            .padding(.bottom, bottomInset)
         } else {
-            hStack
+            let isEmptyApps = coordinator.cursorIslandDisplayedApps.isEmpty
+            let totalCount = CGFloat(max(1, coordinator.cursorIslandDisplayedApps.count))
+            let sepW: CGFloat = CGFloat(max(0, groups.count - 1)) * 9
+            let estimatedTrayW: CGFloat = isEmptyApps
+                ? (max(pillWidth, 112) + 1 * (pillWidth + iconSpacing))
+                : ((totalCount + 1) * (pillWidth + iconSpacing) - iconSpacing + sepW)
+            let estimatedW = hPad * 2 + estimatedTrayW
+            let needsHScroll = estimatedW > capsuleW + 1
+
+            let hStack = HStack(alignment: .bottom, spacing: iconSpacing) {
+                if isEmptyApps {
+                    Button {
+                        onOpenAddApp()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "plus.circle.fill")
+                            Text(L10n.t("添加应用", "Add Apps"))
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .foregroundStyle(isAppleGlass ? Color.primary : Color.white)
+                        .padding(.horizontal, 10)
+                        .frame(height: pillHeight)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    ForEach(Array(groups.enumerated()), id: \.element.zone) { groupIndex, group in
+                        if groupIndex > 0 {
+                            Capsule()
+                                .fill(Color.primary.opacity(0.24))
+                                .frame(width: 1.2, height: max(20, iconSize * 0.68))
+                                .padding(.horizontal, 2)
+                                .padding(.bottom, actionBotPad)
+                                .frame(height: pillHeight + actionBotPad)
+                        }
+                        ForEach(group.apps, id: \.bundleIdentifier) { item in
+                            makeCell(
+                                item: item,
+                                shortcutSlotIndex: slotLookup[item.bundleIdentifier],
+                                isTransient: group.zone == .transientRunning
+                            )
+                        }
+                    }
+                }
+
+                IslandSettingsButton(
+                    tint: isAppleGlass ? .primary : .white,
+                    size: actionButtonSize,
+                    animationSpeed: coordinator.settings.islandAnimationSpeed,
+                    action: onOpenSettings
+                )
+                .frame(width: pillWidth, height: pillHeight)
+                .padding(.bottom, actionBotPad)
+            }
+            .padding(.horizontal, hPad)
+            .padding(.top, topInset)
+            .padding(.bottom, bottomInset)
+
+            if needsHScroll {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    hStack
+                        .frame(minHeight: capsuleH + state.topHeadroom, alignment: .bottom)
+                }
+                .frame(width: capsuleW, height: capsuleH + state.topHeadroom, alignment: .bottom)
+            } else {
+                hStack
+            }
         }
     }
 
-    private func makeCell(item: StageAppItem, shortcutSlotIndex: Int?, isTransient: Bool) -> some View {
+    private func makeCell(
+        item: StageAppItem,
+        shortcutSlotIndex: Int?,
+        isTransient: Bool,
+        customIconSize: CGFloat? = nil,
+        hideIndicatorSlot: Bool = false,
+        idleOpacity: Double = 1.0
+    ) -> some View {
+        let cellIconSz = customIconSize ?? iconSize
+        let cellPillW = cellIconSz + 4
+        let cellPillH = cellIconSz + 4
+        let cellCornerR = min(16, max(8, cellIconSz * 0.28))
         let magScale: CGFloat = {
             guard coordinator.settings.magnificationScale > 1.01,
                   !interactionState.isDraggingAppIcon,
                   let pointer = interactionState.pointerInPanel,
-                  let center = cellCenters[item.bundleIdentifier]
+                  let center = cellCenters[item.bundleIdentifier],
+                  abs(pointer.y - center.y) <= cellPillH * 0.68
             else { return 1.0 }
             return StageSettings.magnificationFactor(
                 distance: abs(pointer.x - center.x),
-                iconSize: iconSize,
+                iconSize: cellIconSz,
                 maxScale: CGFloat(coordinator.settings.magnificationScale)
             )
         }()
         let isFocused = (focusedID == item.bundleIdentifier)
         let effectiveScale = isFocused ? max(magScale, 1.10) : magScale
         let isHovered = (focusedID == item.bundleIdentifier)
-        let dotFootprint: CGFloat = (coordinator.settings.indicatorStyle != .hidden)
-            ? max(4, adaptiveIndicatorSize)
-            : 0
-        let dotSpacing: CGFloat = (coordinator.settings.indicatorStyle != .hidden)
-            ? DisplayGeometry.horizontalIndicatorGap
-            : 0
-        let slotW = pillWidth + (effectiveScale - 1.0) * iconSize * 0.48
-        let slotH = pillHeight + dotFootprint + dotSpacing
+        let showDot = !hideIndicatorSlot && (coordinator.settings.indicatorStyle != .hidden)
+        let dotFootprint: CGFloat = showDot ? max(4, adaptiveIndicatorSize) : 0
+        let dotSpacing: CGFloat = showDot ? DisplayGeometry.horizontalIndicatorGap : 0
+        let slotW = cellPillW + (effectiveScale - 1.0) * cellIconSz * 0.48
+        let slotH = cellPillH + dotFootprint + dotSpacing
         let isFlashingQuit = (state.quickQuitFlashBundleID == item.bundleIdentifier)
 
         return DockAppIconCell(
@@ -1161,11 +1338,11 @@ private struct CursorIslandView: View {
             iconImage: coordinator.discovery.icon(for: item),
             runtime: coordinator.runtimeInfo[item.bundleIdentifier] ?? AppRuntimeInfo(),
             settings: coordinator.settings,
-            iconSize: iconSize,
+            iconSize: cellIconSz,
             adaptiveIndicatorSize: adaptiveIndicatorSize,
-            pillWidth: pillWidth,
-            pillHeight: pillHeight,
-            pillCornerRadius: pillCornerRadius,
+            pillWidth: cellPillW,
+            pillHeight: cellPillH,
+            pillCornerRadius: cellCornerR,
             waveScale: effectiveScale,
             islandEdge: .bottom,
             isVerticalLayout: false,
@@ -1181,6 +1358,7 @@ private struct CursorIslandView: View {
             isInAppsList: coordinator.apps.contains(where: { $0.bundleIdentifier == item.bundleIdentifier }),
             bounceTrigger: (coordinator.lastSwitchedBundleID == item.bundleIdentifier) ? coordinator.switchBounceTick : 0,
             glassNamespace: glassSelectionNS,
+            hideIndicatorSlot: hideIndicatorSlot,
             onClick: { isCmd, isOpt in
                 let sourceIconRect: CGRect? = {
                     let panelFrame = currentPanelFrameAppKit()
@@ -1189,7 +1367,7 @@ private struct CursorIslandView: View {
                     else { return nil }
                     let appKitCenterX = panelFrame.minX + localCenter.x
                     let appKitCenterY = panelFrame.maxY - localCenter.y
-                    let side = iconSize * effectiveScale
+                    let side = cellIconSz * effectiveScale
                     return CGRect(
                         x: appKitCenterX - side * 0.5,
                         y: appKitCenterY - side * 0.5,
@@ -1248,7 +1426,9 @@ private struct CursorIslandView: View {
                 coordinator.removeApp(bundleID: item.bundleIdentifier)
             }
         )
-        .frame(width: slotW, height: slotH, alignment: .bottom)
+        .frame(width: slotW, height: slotH, alignment: hideIndicatorSlot ? .center : .bottom)
+        .opacity(isFocused ? 1.0 : idleOpacity)
+        .animation(.easeOut(duration: 0.14), value: isFocused)
         .zIndex(Double(effectiveScale))
         .background {
             GeometryReader { geo in

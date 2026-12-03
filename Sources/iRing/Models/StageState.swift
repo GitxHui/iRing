@@ -1456,7 +1456,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
     public var radialAppOrderMode: RadialAppOrderMode = .addedOrder
     public var islandAppSource: AppListSourceMode = .pinnedAndRunning
     public var cursorIslandAppSource: AppListSourceMode = .runningOnly
-    public var edgeIslandZones: [DockAppZone] = [.pinnedStopped]
+    public var edgeIslandZones: [DockAppZone] = [.pinnedStopped, .pinnedRunning, .transientRunning]
     public var cursorIslandZones: [DockAppZone] = [.pinnedRunning, .transientRunning]
     public var radialAppContent: RadialAppContentMode = .pinnedAll
 

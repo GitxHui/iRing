@@ -16,10 +16,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.5/iRing-v0.1.0-beta.5-macOS-arm64.dmg"><img src="docs/media/btn-download-zh.svg" alt="下载 macOS Beta（.dmg）" /></a>
+  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.6/iRing-v0.1.0-beta.6-macOS-arm64.dmg"><img src="docs/media/btn-download-zh.svg" alt="下载 macOS Beta（.dmg）" /></a>
   <br />
-  <a href="https://gitxhui.github.io/iRing/?lang=zh">官网</a> | <a href="#下载与安装">Homebrew</a> | <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.5/iRing-v0.1.0-beta.5-macOS-arm64.zip">ZIP</a><br />
-  <sub>免费公测 | macOS 15+ | Apple 芯片 | <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.5">Beta 5 版本说明</a></sub>
+  <a href="https://gitxhui.github.io/iRing/?lang=zh">官网</a> | <a href="#下载与安装">Homebrew</a> | <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.6/iRing-v0.1.0-beta.6-macOS-arm64.zip">ZIP</a><br />
+  <sub>免费公测 | macOS 15+ | Apple 芯片 | <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.6">Beta 6 版本说明</a></sub>
 </p>
 
 <p align="center">
@@ -127,7 +127,7 @@
 
 ## 快速上手
 
-1. [下载 iRing](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.5/iRing-v0.1.0-beta.5-macOS-arm64.dmg)，将 **iRing.app** 拖入「应用程序」。
+1. [下载 iRing](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.6/iRing-v0.1.0-beta.6-macOS-arm64.dmg)，将 **iRing.app** 拖入「应用程序」。
 2. 打开 iRing，按 **5 层入门引导** 开启「系统设置 → 隐私与安全性 → 辅助功能」权限，并在桌面光标处体验三大入口。
 3. 按住左 **⌥** 或鼠标**中键**呼出快捷圆环，或用 **`⌥ + Space`** / **`按住中键 + 轻点右键`** 原地召唤光标岛。
 
@@ -240,7 +240,7 @@
 
 ## 下载与安装
 
-- **手动安装**：从[官网](https://gitxhui.github.io/iRing/?lang=zh)下载，或直接下载 [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.5/iRing-v0.1.0-beta.5-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.5/iRing-v0.1.0-beta.5-macOS-arm64.zip)，将 **iRing.app** 拖入「应用程序」。
+- **手动安装**：从[官网](https://gitxhui.github.io/iRing/?lang=zh)下载，或直接下载 [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.6/iRing-v0.1.0-beta.6-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.6/iRing-v0.1.0-beta.6-macOS-arm64.zip)，将 **iRing.app** 拖入「应用程序」。
 - **Homebrew**：从项目的 [Tap](https://github.com/GitxHui/homebrew-tap) 安装同一个公测版。
 
 ```sh
@@ -250,7 +250,7 @@ brew install --cask gitxhui/tap/iring
 打开 iRing 后，在「系统设置 → 隐私与安全性 → 辅助功能」中启用 iRing。
 
 > [!NOTE]
-> Beta 采用临时签名，暂未经过 Apple 公证。如果 macOS 阻止首次打开，先对照[发布页](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.5)的 SHA-256 校验值。确认下载无误后，在终端执行以下命令，再重新打开 iRing。
+> Beta 采用临时签名，暂未经过 Apple 公证。如果 macOS 阻止首次打开，先对照[发布页](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.6)的 SHA-256 校验值。确认下载无误后，在终端执行以下命令，再重新打开 iRing。
 >
 > ```bash
 > xattr -cr /Applications/iRing.app
