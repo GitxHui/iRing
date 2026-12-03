@@ -3241,6 +3241,66 @@ do {
     )
 }
 
+// 13. Usage frequency ranking & non-destructive onboarding app seeding
+do {
+    let safari = StageAppItem(bundleIdentifier: "com.apple.Safari", displayName: "Safari", appPath: "/Applications/Safari.app")
+    let xcode = StageAppItem(bundleIdentifier: "com.apple.dt.Xcode", displayName: "Xcode", appPath: "/Applications/Xcode.app")
+    let slack = StageAppItem(bundleIdentifier: "com.tinyspeck.slackmacgap", displayName: "Slack", appPath: "/Applications/Slack.app")
+    let iringSelf = StageAppItem(bundleIdentifier: "com.iring.mac", displayName: "iRing", appPath: "/Applications/iRing.app")
+    let now = Date().timeIntervalSince1970
+
+    let signals: [String: AppDiscoveryService.AppUsageSignal] = [
+        safari.bundleIdentifier: .init(bundleIdentifier: safari.bundleIdentifier, useCount: 40, lastUsedTimestamp: now - 3600, isCurrentlyRunning: true, dockOrderIndex: 1),
+        slack.bundleIdentifier: .init(bundleIdentifier: slack.bundleIdentifier, useCount: 15, lastUsedTimestamp: now - 10_000, isCurrentlyRunning: true, dockOrderIndex: 0),
+        xcode.bundleIdentifier: .init(bundleIdentifier: xcode.bundleIdentifier, useCount: 2, lastUsedTimestamp: now - 200_000, isCurrentlyRunning: false, dockOrderIndex: 2)
+    ]
+
+    let ranked = AppDiscoveryService.rankInitialRingAppIDs(
+        candidates: [iringSelf, xcode, slack, safari, slack],
+        signals: signals,
+        maxCount: 8
+    )
+    let rankingOK = ranked == [safari.bundleIdentifier, slack.bundleIdentifier, xcode.bundleIdentifier]
+        && !ranked.contains(iringSelf.bundleIdentifier)
+
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("iring-onboarding-seed-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    var seedingOK = false
+    MainActor.assumeIsolated {
+        let store = PersistenceStore(directoryURL: tmpDir)
+        let coord = StageCoordinator(persistence: store)
+        let firstSeed = coord.bootstrapOnboardingAppsIfNeeded(
+            dockAppsOverride: [slack, xcode, safari],
+            usageSignalsOverride: signals
+        )
+        let seededMatches = firstSeed.didSeedIsland
+            && firstSeed.didSeedRing
+            && coord.islandPinnedApps.map(\.bundleIdentifier) == [slack.bundleIdentifier, xcode.bundleIdentifier, safari.bundleIdentifier]
+            && coord.ringPinnedApps.map(\.bundleIdentifier) == [safari.bundleIdentifier, slack.bundleIdentifier, xcode.bundleIdentifier]
+
+        // Replay onboarding after user customizes Ring order should NEVER overwrite user list
+        coord.updateSettings { $0.radialAppOrderMode = .addedOrder }
+        coord.setPinState(for: xcode, inRing: false)
+        let replaySeed = coord.bootstrapOnboardingAppsIfNeeded(
+            dockAppsOverride: [safari],
+            usageSignalsOverride: signals
+        )
+        let preservedUserList = !replaySeed.didSeedIsland
+            && !replaySeed.didSeedRing
+            && !coord.ringPinnedApps.contains(where: { $0.bundleIdentifier == xcode.bundleIdentifier })
+            && coord.islandPinnedApps.count == 3
+
+        seedingOK = seededMatches && preservedUserList
+    }
+
+    expect(
+        rankingOK && seedingOK,
+        "Onboarding seeds Island from Dock and Loop Ring from usage frequency without overwriting existing user customizations"
+    )
+}
+
 print("\nResults: \(passed) passed, \(failed) failed.")
 if failed > 0 {
     exit(1)

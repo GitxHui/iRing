@@ -2338,6 +2338,10 @@ public final class LoopRadialController {
         }
 
         if didCommitApp, let idx = picked {
+            coordinator.onboardingAppRingSwitchCount &+= 1
+            if savedPendingFill != nil {
+                coordinator.onboardingSlotFillCount &+= 1
+            }
             let metrics = LoopArtworkMetrics(settings: coordinator.settings, count: ordered.count)
             let angle = -Double.pi / 2.0 + 2.0 * Double.pi * Double(idx) / Double(max(1, ordered.count))
             let iconSide = metrics.iconSize * 1.26
@@ -2352,6 +2356,7 @@ public final class LoopRadialController {
                 isSplitLayout: passOverrideFrameForApp
             )
         } else if isCommitSplit, let targetFrame = frame {
+            coordinator.onboardingSplitRingCompleteCount &+= 1
             let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
             if let lockedApp, lockedApp.bundleIdentifier != frontBundle && targetPID == nil {
                 let metrics = LoopArtworkMetrics(settings: coordinator.settings, count: max(1, ordered.count))

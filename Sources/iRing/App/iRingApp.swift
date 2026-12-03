@@ -83,7 +83,11 @@ final class iRingAppDelegate: NSObject, NSApplicationDelegate {
         }
         menuBarController = MenuBarController(coordinator: coordinator, dockController: dockController)
         coordinator.start()
-        dockController.showOnboardingWindowIfNeeded()
+        if CommandLine.arguments.contains("--show-onboarding") {
+            dockController.showOnboardingWindow(force: true)
+        } else {
+            dockController.showOnboardingWindowIfNeeded()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

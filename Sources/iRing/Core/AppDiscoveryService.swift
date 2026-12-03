@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import Darwin
 import Foundation
 
@@ -260,5 +261,88 @@ public final class AppDiscoveryService {
         }
 
         return result
+    }
+
+    // MARK: - Usage Frequency Metadata & Initial Loop Ring Seeding
+
+    public struct AppUsageSignal: Equatable, Sendable {
+        public let bundleIdentifier: String
+        public let useCount: Int
+        public let lastUsedTimestamp: TimeInterval
+        public let isCurrentlyRunning: Bool
+        public let dockOrderIndex: Int?
+
+        public init(
+            bundleIdentifier: String,
+            useCount: Int,
+            lastUsedTimestamp: TimeInterval,
+            isCurrentlyRunning: Bool,
+            dockOrderIndex: Int?
+        ) {
+            self.bundleIdentifier = bundleIdentifier
+            self.useCount = useCount
+            self.lastUsedTimestamp = lastUsedTimestamp
+            self.isCurrentlyRunning = isCurrentlyRunning
+            self.dockOrderIndex = dockOrderIndex
+        }
+
+        public var compositeScore: Double {
+            let countScore = Double(max(0, useCount)) * 12.0
+            let now = Date().timeIntervalSince1970
+            let ageDays = lastUsedTimestamp > 0 ? max(0, (now - lastUsedTimestamp) / 86_400.0) : 365.0
+            let recencyScore = lastUsedTimestamp > 0 ? max(0, 120.0 - min(120.0, ageDays * 4.0)) : 0
+            let runningBonus = isCurrentlyRunning ? 95.0 : 0.0
+            let dockBonus: Double = {
+                guard let idx = dockOrderIndex else { return 0 }
+                return max(8.0, 48.0 - Double(idx) * 2.5)
+            }()
+            return countScore + recencyScore + runningBonus + dockBonus
+        }
+    }
+
+    public func readSpotlightUsageMetadata(forAppPath path: String) -> (useCount: Int, lastUsedTimestamp: TimeInterval) {
+        guard !path.isEmpty,
+              let mdItem = MDItemCreateWithURL(kCFAllocatorDefault, URL(fileURLWithPath: path) as CFURL)
+        else { return (0, 0) }
+        let useCount = (MDItemCopyAttribute(mdItem, "kMDItemUseCount" as CFString) as? NSNumber)?.intValue ?? 0
+        let lastUsed = (MDItemCopyAttribute(mdItem, kMDItemLastUsedDate) as? Date)?.timeIntervalSince1970 ?? 0
+        return (max(0, useCount), max(0, lastUsed))
+    }
+
+    public static func rankInitialRingAppIDs(
+        candidates: [StageAppItem],
+        signals: [String: AppUsageSignal],
+        maxCount: Int = 8
+    ) -> [String] {
+        var excluded: Set<String> = ["com.iring.mac"]
+        if let selfID = Bundle.main.bundleIdentifier, !selfID.isEmpty {
+            excluded.insert(selfID)
+        }
+
+        var deduped: [(offset: Int, item: StageAppItem)] = []
+        var seen: Set<String> = []
+        for (idx, item) in candidates.enumerated() {
+            let bid = item.bundleIdentifier
+            guard !excluded.contains(bid), seen.insert(bid).inserted else { continue }
+            deduped.append((idx, item))
+        }
+
+        let sorted = deduped.sorted { lhs, rhs in
+            let sL = signals[lhs.item.bundleIdentifier]
+            let sR = signals[rhs.item.bundleIdentifier]
+            let scoreL = sL?.compositeScore ?? 0
+            let scoreR = sR?.compositeScore ?? 0
+            if abs(scoreL - scoreR) > 0.001 {
+                return scoreL > scoreR
+            }
+            let dockL = sL?.dockOrderIndex ?? Int.max
+            let dockR = sR?.dockOrderIndex ?? Int.max
+            if dockL != dockR {
+                return dockL < dockR
+            }
+            return lhs.offset < rhs.offset
+        }
+
+        return Array(sorted.prefix(max(1, maxCount)).map(\.item.bundleIdentifier))
     }
 }

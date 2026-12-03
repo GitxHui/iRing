@@ -712,6 +712,7 @@ public final class CursorIslandController: NSObject {
             state.hoveredBundleID = bestID
             if bestID != nil {
                 state.keyboardSelectedBundleID = nil
+                coordinator.onboardingCursorIslandHoverCount &+= 1
                 if hasUserAimed || state.holdModeActive {
                     CursorIslandAudioFeedback.shared.playHoverTick(
                         soundEnabled: coordinator.settings.cursorIslandSoundEffects,
@@ -793,6 +794,7 @@ public final class CursorIslandController: NSObject {
             let picked = apps[nextIdx].bundleIdentifier
             state.keyboardSelectedBundleID = picked
             state.hoveredBundleID = nil
+            coordinator.onboardingCursorIslandHoverCount &+= 1
             CursorIslandAudioFeedback.shared.playHoverTick(
                 soundEnabled: coordinator.settings.cursorIslandSoundEffects,
                 hapticsEnabled: coordinator.settings.radialHapticsEnabled
@@ -813,6 +815,7 @@ public final class CursorIslandController: NSObject {
             guard let picked = targetRow.first?.bundleIdentifier else { return true }
             state.keyboardSelectedBundleID = picked
             state.hoveredBundleID = nil
+            coordinator.onboardingCursorIslandHoverCount &+= 1
             CursorIslandAudioFeedback.shared.playHoverTick(
                 soundEnabled: coordinator.settings.cursorIslandSoundEffects,
                 hapticsEnabled: coordinator.settings.radialHapticsEnabled

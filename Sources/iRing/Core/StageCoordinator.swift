@@ -39,6 +39,13 @@ public final class StageCoordinator: ObservableObject {
     @Published public var onboardingAppRingSummonCount: Int = 0
     @Published public var onboardingSplitRingSummonCount: Int = 0
     @Published public var onboardingCursorIslandSummonCount: Int = 0
+    @Published public var onboardingAppRingSwitchCount: Int = 0
+    @Published public var onboardingSplitRingCompleteCount: Int = 0
+    @Published public var onboardingCursorIslandHoverCount: Int = 0
+    @Published public var onboardingEdgeDragSnapCount: Int = 0
+    @Published public var onboardingSlotFillCount: Int = 0
+    @Published public var onboardingTopBarSeenCount: Int = 0
+    @Published public var onboardingEdgeIslandHighlightActive: Bool = false
 
     // MARK: - Computed Display Lists (Decoupled Island & Ring Layers)
 
@@ -761,6 +768,7 @@ public final class StageCoordinator: ObservableObject {
                 effectiveOverrideFrame = openSlot.fillFrameQuartz
                 effectiveIsSplitLayout = true
                 autoFilledDivider = (activeScr.id, openSlot.dividerXQuartz)
+                onboardingSlotFillCount &+= 1
                 if let anchorBundle = NSRunningApplication(processIdentifier: openSlot.anchor.pid)?.bundleIdentifier {
                     extraKeepBundleIDs.insert(anchorBundle)
                 }
@@ -1609,6 +1617,113 @@ public final class StageCoordinator: ObservableObject {
     public func importSystemDockApps(replaceIslandList: Bool = false) -> DockImportResult {
         let dockItems = discovery.scanSystemDockApps()
         return applyImportedDockApps(dockItems, replaceIslandList: replaceIslandList)
+    }
+
+    @discardableResult
+    public func bootstrapOnboardingAppsIfNeeded(
+        dockAppsOverride: [StageAppItem]? = nil,
+        usageSignalsOverride: [String: AppDiscoveryService.AppUsageSignal]? = nil
+    ) -> (islandCount: Int, ringCount: Int, didSeedIsland: Bool, didSeedRing: Bool) {
+        let hadIslandApps = apps.contains(where: \.pinInIsland)
+        let hadRingApps = apps.contains(where: \.pinInRing)
+
+        if !hadIslandApps {
+            let dockItems = dockAppsOverride ?? discovery.scanSystemDockApps()
+            _ = applyImportedDockApps(dockItems, replaceIslandList: false)
+        }
+
+        if !hadRingApps {
+            var pool: [StageAppItem] = []
+            var seen: Set<String> = []
+            var excluded: Set<String> = Self.excludedBundleIDs
+            excluded.insert("com.iring.mac")
+            if let selfID = Bundle.main.bundleIdentifier, !selfID.isEmpty {
+                excluded.insert(selfID)
+            }
+
+            let appendCandidate: (StageAppItem) -> Void = { candidate in
+                let bid = candidate.bundleIdentifier
+                guard !excluded.contains(bid), seen.insert(bid).inserted else { return }
+                pool.append(candidate)
+            }
+
+            for item in apps {
+                appendCandidate(item)
+            }
+            if usageSignalsOverride == nil {
+                for item in runningRegularApps {
+                    appendCandidate(item)
+                }
+                if pool.count < 8 {
+                    for item in discovery.scanAllInstalledApps() {
+                        appendCandidate(item)
+                    }
+                }
+            }
+
+            let dockOrderLookup = Dictionary(
+                apps.enumerated().map { ($0.element.bundleIdentifier, $0.offset) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            var signals: [String: AppDiscoveryService.AppUsageSignal] = usageSignalsOverride ?? [:]
+            if usageSignalsOverride == nil {
+                for item in pool {
+                    let meta = discovery.readSpotlightUsageMetadata(forAppPath: item.appPath)
+                    signals[item.bundleIdentifier] = AppDiscoveryService.AppUsageSignal(
+                        bundleIdentifier: item.bundleIdentifier,
+                        useCount: meta.useCount,
+                        lastUsedTimestamp: meta.lastUsedTimestamp,
+                        isCurrentlyRunning: isAppConsideredRunning(item.bundleIdentifier),
+                        dockOrderIndex: dockOrderLookup[item.bundleIdentifier]
+                    )
+                }
+            }
+
+            let targetCount = min(8, settings.radialMaxAppCount)
+            let topRingIDs = AppDiscoveryService.rankInitialRingAppIDs(
+                candidates: pool,
+                signals: signals,
+                maxCount: targetCount
+            )
+
+            for bid in topRingIDs {
+                if let idx = apps.firstIndex(where: { $0.bundleIdentifier == bid }) {
+                    apps[idx].pinInRing = true
+                } else if var poolItem = pool.first(where: { $0.bundleIdentifier == bid }) {
+                    poolItem.pinInIsland = false
+                    poolItem.pinInRing = true
+                    apps.append(poolItem)
+                }
+            }
+            ringAppOrder = topRingIDs
+            syncRingAppOrder()
+            refreshRuntimeInfo()
+            syncDockFrame(animated: true)
+            saveImmediately()
+        }
+
+        return (
+            islandCount: islandPinnedApps.count,
+            ringCount: ringPinnedApps.count,
+            didSeedIsland: !hadIslandApps,
+            didSeedRing: !hadRingApps
+        )
+    }
+
+    public func pulseEdgeIslandForOnboarding() {
+        onboardingEdgeIslandHighlightActive = true
+        if settings.dockShape == .dynamicIsland {
+            isDynamicIslandExpanded = true
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) { [weak self] in
+            guard let self else { return }
+            self.onboardingEdgeIslandHighlightActive = false
+            if self.settings.dockShape == .dynamicIsland
+                && !self.isDockPointerHovering
+                && !self.settings.dynamicIslandPinned {
+                self.isDynamicIslandExpanded = false
+            }
+        }
     }
 
     public func syncAppearanceFromSystemDockIfEnabled(force: Bool = false) {

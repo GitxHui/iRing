@@ -832,6 +832,7 @@ public final class WindowDragSnapController {
     }
 
     private func executeDoubleClickComplementaryFill(_ dcFill: PendingDoubleClickFill) {
+        coordinator.onboardingSlotFillCount &+= 1
         let fillFrame = dcFill.target.fillFrameQuartz
         let vis = dcFill.screen.visibleFrameQuartz
         let assignedZone: DisplayGeometry.WindowSnapZone = dcFill.target.anchorIsLeft ? .rightHalf : .leftHalf
@@ -997,6 +998,7 @@ public final class WindowDragSnapController {
                 zone: targetZone,
                 screenID: targetScreen.id
             )
+            coordinator.onboardingEdgeDragSnapCount &+= 1
             performHaptic(.generic)
 
             if targetZone.isLeftSide || targetZone.isRightSide {
@@ -1069,9 +1071,14 @@ public final class WindowDragSnapController {
                         else { return }
                         self.flashDividerSeamHint(for: latest)
                     }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak coordinator] in
+                        coordinator?.onboardingSlotFillCount &+= 1
+                    }
 
                 case .alreadyOccupied:
-                    break
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak coordinator] in
+                        coordinator?.onboardingSlotFillCount &+= 1
+                    }
 
                 case .empty:
                     if coordinator.settings.splitAutoFillEnabled {
@@ -1302,6 +1309,7 @@ public final class WindowDragSnapController {
         }
         hideSnapAssist()
         performHaptic(.generic)
+        coordinator.onboardingSlotFillCount &+= 1
 
         if candidate.windowNumber == 0 {
             if coordinator.knownApp(forBundleID: candidate.bundleID) != nil {
@@ -1393,6 +1401,7 @@ public final class WindowDragSnapController {
         }
         hideSnapAssist()
         performHaptic(.generic)
+        coordinator.onboardingSlotFillCount &+= 1
 
         coordinator.switchToApp(
             bundleID: item.bundleIdentifier,
@@ -1802,6 +1811,7 @@ public final class WindowDragSnapController {
         cancelPendingTopBarShow()
         topBarHideWork?.cancel()
         topBarHideWork = nil
+        coordinator.onboardingTopBarSeenCount &+= 1
 
         let barQ = DisplayGeometry.topSnapBarFrameQuartz(on: screen)
         barScreen = screen

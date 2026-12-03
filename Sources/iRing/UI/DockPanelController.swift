@@ -1052,35 +1052,107 @@ public final class DockPanelController: NSObject {
                 else { return }
             }
 
-            let rootView = OnboardingPermissionView(coordinator: self.coordinator) { [weak self] in
-                guard let self else { return }
-                let win = self.onboardingWindow
-                self.onboardingWindow = nil
-                win?.delegate = nil
-                self.onboardingCloseDelegate = nil
-                win?.contentViewController = nil
-                win?.close()
+            let targetFrameForMode: (OnboardingWindowPresentationMode, NSScreen?) -> NSRect = { [weak self] mode, screen in
+                let activeScreen = screen ?? NSScreen.main ?? NSScreen.screens.first
+                let size = mode.preferredSize
+                guard let activeScreen else {
+                    return NSRect(origin: .zero, size: size)
+                }
+                let vis = activeScreen.visibleFrame
+                let origin: CGPoint
+                switch mode {
+                case .centeredStartCard, .centeredFinaleCard:
+                    origin = CGPoint(
+                        x: round(vis.midX - size.width * 0.5),
+                        y: round(vis.midY - size.height * 0.5)
+                    )
+                case .floatingCoachCapsule:
+                    let hasBottomEdgeIsland = self.map {
+                        $0.coordinator.settings.dockShape == .dynamicIsland
+                            && $0.coordinator.settings.islandPosition == .bottom
+                    } ?? false
+                    let bottomLift: CGFloat = hasBottomEdgeIsland ? 92 : 24
+                    origin = CGPoint(
+                        x: round(vis.midX - size.width * 0.5),
+                        y: round(vis.minY + bottomLift)
+                    )
+                }
+                return NSRect(origin: origin, size: size).integral
             }
+
+            let applyPresentationMode: (OnboardingWindowPresentationMode, Bool) -> Void = { [weak self] mode, animated in
+                guard let self, let win = self.onboardingWindow else { return }
+                let hostScreen = win.screen ?? NSScreen.main ?? NSScreen.screens.first
+                let targetRect = targetFrameForMode(mode, hostScreen)
+                switch mode {
+                case .centeredStartCard, .centeredFinaleCard:
+                    win.level = .floating
+                    win.hidesOnDeactivate = false
+                case .floatingCoachCapsule:
+                    win.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
+                    win.hidesOnDeactivate = false
+                }
+                let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                if animated && !reduceMotion {
+                    NSAnimationContext.runAnimationGroup { ctx in
+                        ctx.duration = 0.36
+                        ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                        ctx.allowsImplicitAnimation = true
+                        win.animator().setFrame(targetRect, display: true)
+                    }
+                } else {
+                    win.setFrame(targetRect, display: true)
+                }
+                win.contentView?.frame = NSRect(origin: .zero, size: targetRect.size)
+            }
+
+            let rootView = OnboardingPermissionView(
+                coordinator: self.coordinator,
+                onPresentationModeChange: { mode in
+                    applyPresentationMode(mode, true)
+                },
+                onOpenSettings: { [weak self] in
+                    self?.showSettingsWindow()
+                },
+                onDismiss: { [weak self] in
+                    guard let self else { return }
+                    let win = self.onboardingWindow
+                    self.onboardingWindow = nil
+                    win?.delegate = nil
+                    self.onboardingCloseDelegate = nil
+                    win?.contentViewController = nil
+                    win?.close()
+                }
+            )
 
             if let existing = self.onboardingWindow {
                 existing.contentViewController = NSHostingController(rootView: rootView)
-                existing.center()
+                applyPresentationMode(.centeredStartCard, false)
                 NSApp.activate(ignoringOtherApps: true)
                 existing.makeKeyAndOrderFront(nil)
                 return
             }
 
             let hosting = NSHostingController(rootView: rootView)
-            let win = NSWindow(contentViewController: hosting)
+            let initialRect = targetFrameForMode(.centeredStartCard, NSScreen.main ?? NSScreen.screens.first)
+            let win = OnboardingCoachPanel(
+                contentRect: initialRect,
+                styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
             win.title = L10n.t("欢迎使用 iRing", "Welcome to iRing")
-            win.styleMask = [.titled, .closable, .fullSizeContentView]
-            win.titlebarAppearsTransparent = true
-            win.titleVisibility = .hidden
+            win.isFloatingPanel = true
+            win.becomesKeyOnlyIfNeeded = false
             win.isMovableByWindowBackground = true
             win.isOpaque = false
             win.backgroundColor = .clear
-            win.setContentSize(NSSize(width: 560, height: 460))
-            win.center()
+            win.hasShadow = true
+            win.hidesOnDeactivate = false
+            win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            win.level = .floating
+            win.contentViewController = hosting
+            win.setFrame(initialRect, display: true)
             win.isReleasedWhenClosed = false
             let closeDelegate = OnboardingWindowCloseDelegate { [weak self] closedWin in
                 guard let self else { return }
@@ -1098,6 +1170,11 @@ public final class DockPanelController: NSObject {
             win.makeKeyAndOrderFront(nil)
         }
     }
+}
+
+private final class OnboardingCoachPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
 }
 
 private final class OnboardingWindowCloseDelegate: NSObject, NSWindowDelegate {
