@@ -415,15 +415,20 @@ public struct OnboardingPermissionView: View {
     @State private var summonedAppRingHint: Bool = false
     @State private var summonedSplitRingHint: Bool = false
     @State private var doneCursorIslandWake: Bool = false
+    @State private var triggeredCursorDemoInStep: Bool = false
     @State private var doneDragEdgeSnap: Bool = false
     @State private var doneSlotFill: Bool = false
     @State private var bonusTopBarTriggered: Bool = false
 
-    // Completion wave pulse, finale celebration & advance guards
+    // Completion wave pulse, finale celebration & advance/demo guards
+    @State private var isViewAlive: Bool = false
     @State private var stepCompletionWave: Bool = false
     @State private var finaleAppeared: Bool = false
     @State private var finaleHaloExpanded: Bool = false
     @State private var pendingAdvanceWork: DispatchWorkItem? = nil
+    @State private var scheduledDemoWork: DispatchWorkItem? = nil
+    @State private var ringSummonFallbackWork: DispatchWorkItem? = nil
+    @State private var splitSummonFallbackWork: DispatchWorkItem? = nil
 
     public init(
         coordinator: StageCoordinator,
@@ -521,6 +526,7 @@ public struct OnboardingPermissionView: View {
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: currentStep)
         .preferredColorScheme(isDark ? .dark : .light)
         .onAppear {
+            isViewAlive = true
             permissionUnlocked = coordinator.isAccessibilityTrusted
             selectedDevice = (coordinator.settings.inputControlMode == .mouse || coordinator.settings.radialTrigger == .middleClickDrag)
                 ? .mouse
@@ -532,11 +538,10 @@ public struct OnboardingPermissionView: View {
             onPresentationModeChange(currentStep.presentationMode)
         }
         .onDisappear {
-            pendingAdvanceWork?.cancel()
-            pendingAdvanceWork = nil
+            isViewAlive = false
+            cancelAllScheduledOnboardingTasks()
             inputMonitor.stop()
-            coordinator.stopEdgeIslandOnboardingShowcase()
-            coordinator.stopTopSnapBarOnboardingShowcase()
+            coordinator.stopAllOnboardingShowcases()
         }
         .task(id: currentStep) {
             stepEnteredAt = Date()
@@ -558,6 +563,8 @@ public struct OnboardingPermissionView: View {
         }
         .onChange(of: coordinator.onboardingAppRingSwitchCount) { _, newVal in
             guard currentStep == .ringPractice, !doneAppRingSwitch, newVal > baseAppRingSwitch else { return }
+            ringSummonFallbackWork?.cancel()
+            ringSummonFallbackWork = nil
             summonedAppRingHint = false
             markCheck { doneAppRingSwitch = true }
             checkRingPracticeComplete()
@@ -567,16 +574,20 @@ public struct OnboardingPermissionView: View {
             withAnimation(.easeOut(duration: 0.18)) {
                 summonedAppRingHint = true
             }
-            // Wait for user to actually pick an icon and release; generous 2.8s safety fallback if opened/closed repeatedly.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) {
-                guard currentStep == .ringPractice, !doneAppRingSwitch else { return }
+            ringSummonFallbackWork?.cancel()
+            let fallback = DispatchWorkItem {
+                guard isViewAlive, currentStep == .ringPractice, !doneAppRingSwitch else { return }
                 summonedAppRingHint = false
                 markCheck { doneAppRingSwitch = true }
                 checkRingPracticeComplete()
             }
+            ringSummonFallbackWork = fallback
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.8, execute: fallback)
         }
         .onChange(of: coordinator.onboardingSplitRingCompleteCount) { _, newVal in
             guard currentStep == .ringPractice, !doneSplitRingSnap, newVal > baseSplitRingComplete else { return }
+            splitSummonFallbackWork?.cancel()
+            splitSummonFallbackWork = nil
             summonedSplitRingHint = false
             markCheck { doneSplitRingSnap = true }
             checkRingPracticeComplete()
@@ -586,12 +597,15 @@ public struct OnboardingPermissionView: View {
                 withAnimation(.easeOut(duration: 0.18)) {
                     summonedSplitRingHint = true
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
-                    guard currentStep == .ringPractice, !doneSplitRingSnap else { return }
+                splitSummonFallbackWork?.cancel()
+                let fallback = DispatchWorkItem {
+                    guard isViewAlive, currentStep == .ringPractice, !doneSplitRingSnap else { return }
                     summonedSplitRingHint = false
                     markCheck { doneSplitRingSnap = true }
                     checkRingPracticeComplete()
                 }
+                splitSummonFallbackWork = fallback
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: fallback)
             }
         }
         .onChange(of: coordinator.onboardingCursorIslandHoverCount) { _, newVal in
@@ -601,13 +615,18 @@ public struct OnboardingPermissionView: View {
                   newVal > baseCursorIslandHover
             else { return }
             markCheck { doneCursorIslandWake = true }
-            scheduleAutoAdvance(delay: 0.60, from: .cursorIslandPractice)
+            let finishDelay: TimeInterval = (triggeredCursorDemoInStep || coordinator.onboardingCursorIslandShowcaseActive) ? 4.8 : 0.75
+            scheduleAutoAdvance(delay: finishDelay, from: .cursorIslandPractice)
         }
         .onChange(of: coordinator.onboardingCursorIslandSummonCount) { _, newVal in
-            guard currentStep == .cursorIslandPractice, !doneCursorIslandWake, newVal > baseCursorIslandSummon else { return }
-            if coordinator.onboardingCursorIslandHoverCount > baseCursorIslandHover {
+            guard currentStep == .cursorIslandPractice, newVal > baseCursorIslandSummon else { return }
+            if !triggeredCursorDemoInStep {
+                triggeredCursorDemoInStep = true
+                coordinator.previewCursorIslandDemoForOnboarding(duration: 4.9)
+            }
+            if !doneCursorIslandWake && coordinator.onboardingCursorIslandHoverCount > baseCursorIslandHover {
                 markCheck { doneCursorIslandWake = true }
-                scheduleAutoAdvance(delay: 0.60, from: .cursorIslandPractice)
+                scheduleAutoAdvance(delay: 4.8, from: .cursorIslandPractice)
             }
         }
         .onChange(of: coordinator.onboardingEdgeDragSnapCount) { _, newVal in
@@ -947,8 +966,8 @@ public struct OnboardingPermissionView: View {
         let splitKeyLabel: String = {
             if selectedDevice == .mouse {
                 return s.mouseChordAction == .splitRing
-                    ? L10n.t("中键 + 轻点右键", "Mid + Right")
-                    : L10n.t("侧键 / ⌥ + Tab", "Side / ⌥ + Tab")
+                    ? L10n.t("Tab / 轻点右键", "Tab / Tap Right")
+                    : L10n.t("按 Tab 切分屏", "Press Tab")
             }
             return L10n.t("Tab / 轻点触控板", "Tab / Tap")
         }()
@@ -964,7 +983,9 @@ public struct OnboardingPermissionView: View {
                     .foregroundStyle(.secondary)
                 liveKeycapBadge(
                     label: splitKeyLabel,
-                    isPressed: selectedDevice == .mouse ? inputMonitor.rightMousePressed : inputMonitor.tabPressed
+                    isPressed: selectedDevice == .mouse
+                        ? (s.mouseChordAction == .splitRing ? (inputMonitor.rightMousePressed || inputMonitor.tabPressed) : inputMonitor.tabPressed)
+                        : inputMonitor.tabPressed
                 )
                 Spacer(minLength: 0)
                 if secondsInStep >= 8 && !(doneAppRingSwitch && doneSplitRingSnap) {
@@ -1024,14 +1045,55 @@ public struct OnboardingPermissionView: View {
 
             practiceCheckRow(
                 index: "1",
-                text: L10n.t("原地召唤双行光标岛，鼠标滑过下排暗影图标唤醒全彩", "Summon Cursor Island & hover dormant icons to light up full color"),
+                text: (triggeredCursorDemoInStep && !doneCursorIslandWake)
+                    ? L10n.t("光标岛已弹出！请划过下排暗影图标并看桌面拖拽/Q退实机演示", "Cursor Island open! Hover dormant icons & watch live Drag/Q demo")
+                    : L10n.t("原地召唤双行光标岛，鼠标滑过下排暗影图标唤醒全彩", "Summon Cursor Island & hover dormant icons to light up full color"),
                 completed: doneCursorIslandWake
             )
 
-            Text(L10n.t("小技巧：滑选时按 Q 可瞬退运行中的应用；设置可随时切回单行 Dock。", "Tip: Press Q while hovering a live app to quit; switch 2-Row / 1-Row anytime in Settings."))
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            HStack(spacing: 6) {
+                Text(L10n.t("小技巧：滑选时按 Q 瞬退应用；设置可切换双行 / 单行。", "Tip: Press Q on live icons to quit; toggle 2-Row/1-Row in Settings."))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                Button {
+                    OnboardingAudioFeedback.shared.playOptionSelect(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
+                    triggeredCursorDemoInStep = true
+                    coordinator.previewCursorIslandDemoForOnboarding(duration: 4.9)
+                } label: {
+                    let running = coordinator.onboardingCursorIslandShowcaseActive
+                    Label(
+                        running ? L10n.t("正在实机演示...", "Demo Running...") : L10n.t("演示拖拽与 Q 退", "Demo Drag & Q"),
+                        systemImage: running ? "dot.radiowaves.left.and.right" : "sparkles"
+                    )
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(accentBlue)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(accentBlue.opacity(running ? 0.18 : 0.11), in: Capsule())
+                }
+                .buttonStyle(OnboardingPressButtonStyle())
+
+                if doneCursorIslandWake {
+                    Button {
+                        advanceStep(fromAffirmedPractice: true)
+                    } label: {
+                        Text(L10n.t("下一步", "Next"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 3.5)
+                            .background(accentBlue, in: Capsule())
+                    }
+                    .buttonStyle(OnboardingPressButtonStyle())
+                }
+            }
+        }
+        .onDisappear {
+            coordinator.stopCursorIslandOnboardingShowcase()
         }
     }
 
@@ -1101,12 +1163,14 @@ public struct OnboardingPermissionView: View {
         }
         .onAppear {
             guard coordinator.settings.dockShape == .dynamicIsland else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+            scheduleStepDemo(delay: 0.16) {
                 guard currentStep == .edgeIslandTour else { return }
                 coordinator.pulseEdgeIslandForOnboarding()
             }
         }
         .onDisappear {
+            scheduledDemoWork?.cancel()
+            scheduledDemoWork = nil
             coordinator.stopEdgeIslandOnboardingShowcase()
         }
     }
@@ -1176,12 +1240,14 @@ public struct OnboardingPermissionView: View {
             }
         }
         .onAppear {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+            scheduleStepDemo(delay: 0.24) {
                 guard currentStep == .dragSplitPractice, !doneDragEdgeSnap else { return }
                 coordinator.previewTopSnapBarForOnboarding(duration: 4.8)
             }
         }
         .onDisappear {
+            scheduledDemoWork?.cancel()
+            scheduledDemoWork = nil
             coordinator.stopTopSnapBarOnboardingShowcase()
         }
     }
@@ -1443,10 +1509,31 @@ public struct OnboardingPermissionView: View {
         scheduleAutoAdvance(delay: 0.55, from: .dragSplitPractice)
     }
 
+    private func cancelAllScheduledOnboardingTasks() {
+        pendingAdvanceWork?.cancel()
+        pendingAdvanceWork = nil
+        scheduledDemoWork?.cancel()
+        scheduledDemoWork = nil
+        ringSummonFallbackWork?.cancel()
+        ringSummonFallbackWork = nil
+        splitSummonFallbackWork?.cancel()
+        splitSummonFallbackWork = nil
+    }
+
+    private func scheduleStepDemo(delay: TimeInterval, action: @escaping () -> Void) {
+        scheduledDemoWork?.cancel()
+        let work = DispatchWorkItem {
+            guard isViewAlive else { return }
+            action()
+        }
+        scheduledDemoWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
     private func scheduleAutoAdvance(delay: TimeInterval, from step: OnboardingStep) {
         pendingAdvanceWork?.cancel()
         let work = DispatchWorkItem {
-            guard currentStep == step else { return }
+            guard isViewAlive, currentStep == step else { return }
             advanceStep(fromAffirmedPractice: true)
         }
         pendingAdvanceWork = work
@@ -1454,16 +1541,11 @@ public struct OnboardingPermissionView: View {
     }
 
     private func advanceStep(fromAffirmedPractice: Bool) {
-        pendingAdvanceWork?.cancel()
-        pendingAdvanceWork = nil
-        if currentStep == .edgeIslandTour {
-            coordinator.stopEdgeIslandOnboardingShowcase()
-        }
-        if currentStep == .dragSplitPractice {
-            coordinator.stopTopSnapBarOnboardingShowcase()
-        }
+        cancelAllScheduledOnboardingTasks()
+        coordinator.stopAllOnboardingShowcases()
         summonedAppRingHint = false
         summonedSplitRingHint = false
+        triggeredCursorDemoInStep = false
 
         guard let next = OnboardingStep(rawValue: currentStep.rawValue + 1) else {
             finishOnboardingAndClose(openSettingsAfter: false)
@@ -1520,10 +1602,9 @@ public struct OnboardingPermissionView: View {
     }
 
     private func finishOnboardingAndClose(openSettingsAfter: Bool) {
-        pendingAdvanceWork?.cancel()
-        pendingAdvanceWork = nil
-        coordinator.stopEdgeIslandOnboardingShowcase()
-        coordinator.stopTopSnapBarOnboardingShowcase()
+        isViewAlive = false
+        cancelAllScheduledOnboardingTasks()
+        coordinator.stopAllOnboardingShowcases()
         coordinator.updateSettings {
             $0.hasCompletedOnboarding = true
         }

@@ -1130,8 +1130,7 @@ public final class DockPanelController: NSObject {
                 },
                 onDismiss: { [weak self] in
                     guard let self else { return }
-                    self.coordinator.stopEdgeIslandOnboardingShowcase()
-                    self.coordinator.stopTopSnapBarOnboardingShowcase()
+                    self.coordinator.stopAllOnboardingShowcases()
                     let win = self.onboardingWindow
                     self.onboardingWindow = nil
                     win?.delegate = nil
@@ -1174,8 +1173,7 @@ public final class DockPanelController: NSObject {
             win.isReleasedWhenClosed = false
             let closeDelegate = OnboardingWindowCloseDelegate { [weak self] closedWin in
                 guard let self else { return }
-                self.coordinator.stopEdgeIslandOnboardingShowcase()
-                self.coordinator.stopTopSnapBarOnboardingShowcase()
+                self.coordinator.stopAllOnboardingShowcases()
                 closedWin.contentViewController = nil
                 if self.onboardingWindow === closedWin {
                     self.onboardingWindow = nil
@@ -1196,8 +1194,12 @@ public final class DockPanelController: NSObject {
     private func dismissOnboardingEdgeIslandShowcaseOverlay() {
         onboardingEdgeShowcaseDelayWork?.cancel()
         onboardingEdgeShowcaseDelayWork = nil
-        onboardingEdgeShowcasePanel?.orderOut(nil)
-        onboardingEdgeShowcasePanel?.contentView = nil
+        if let showcase = onboardingEdgeShowcasePanel {
+            showcase.alphaValue = 0
+            showcase.orderOut(nil)
+            showcase.contentView = nil
+            showcase.close()
+        }
         onboardingEdgeShowcasePanel = nil
     }
 

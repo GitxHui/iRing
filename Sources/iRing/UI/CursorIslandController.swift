@@ -147,6 +147,9 @@ public final class CursorIslandController: NSObject {
     private var isMenuTracking: Bool = false
     private var dismissGeneration: UInt64 = 0
     private var sweepEndWork: DispatchWorkItem?
+    private var onboardingCursorShowcasePanel: NSPanel?
+    private var onboardingCursorShowcaseDelayWork: DispatchWorkItem?
+    private var onboardingCursorShowcaseEndWork: DispatchWorkItem?
     private var lastWheelSwitchUptime: TimeInterval = 0
     private var wheelSwitchAccumulator: CGFloat = 0
 
@@ -267,6 +270,9 @@ public final class CursorIslandController: NSObject {
             },
             onBeginIconDrag: { [weak self] item, mouseAppKit in
                 guard let self else { return }
+                if self.coordinator.onboardingCursorIslandShowcaseActive {
+                    self.coordinator.stopCursorIslandOnboardingShowcase()
+                }
                 let edge: DockEdgePosition = (self.capsuleFrameAppKit.midY > self.currentScreenVisibleAppKit.midY) ? .bottom : .top
                 self.activeHoldModifier = nil
                 self.state.holdModeActive = false
@@ -416,6 +422,10 @@ public final class CursorIslandController: NSObject {
     }
 
     public func dismiss(animated: Bool, committed: Bool = false) {
+        dismissOnboardingCursorIslandShowcaseOverlay()
+        if coordinator.onboardingCursorIslandShowcaseActive {
+            coordinator.stopCursorIslandOnboardingShowcase()
+        }
         guard coordinator.isCursorIslandVisible || state.isVisible else { return }
         let wasActive = coordinator.isCursorIslandVisible
         dismissGeneration &+= 1
@@ -758,6 +768,9 @@ public final class CursorIslandController: NSObject {
 
         case 12: // Q -> instant quit hovered/selected running app
             guard stdMods.isEmpty else { return false }
+            if coordinator.onboardingCursorIslandShowcaseActive {
+                coordinator.stopCursorIslandOnboardingShowcase()
+            }
             guard let targetID = state.hoveredBundleID ?? state.keyboardSelectedBundleID,
                   coordinator.runtimeInfo[targetID]?.isRunning == true
             else { return true }
@@ -891,6 +904,385 @@ public final class CursorIslandController: NSObject {
             if let found = firstScrollView(in: sub) { return found }
         }
         return nil
+    }
+
+    // MARK: - Onboarding Live Cursor Island Drag + Q-Quit Showcase
+
+    private func dismissOnboardingCursorIslandShowcaseOverlay() {
+        onboardingCursorShowcaseDelayWork?.cancel()
+        onboardingCursorShowcaseDelayWork = nil
+        onboardingCursorShowcaseEndWork?.cancel()
+        onboardingCursorShowcaseEndWork = nil
+        if let showcase = onboardingCursorShowcasePanel {
+            showcase.alphaValue = 0
+            showcase.orderOut(nil)
+            showcase.contentView = nil
+            showcase.close()
+        }
+        onboardingCursorShowcasePanel = nil
+    }
+
+    public func setOnboardingCursorIslandShowcase(active: Bool) {
+        dismissOnboardingCursorIslandShowcaseOverlay()
+        guard active else { return }
+
+        if !coordinator.isCursorIslandVisible || !state.isVisible || capsuleFrameAppKit.isEmpty {
+            toggleOrSummon(holdModifier: nil)
+        }
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self,
+                  self.coordinator.onboardingCursorIslandShowcaseActive,
+                  self.coordinator.isCursorIslandVisible,
+                  !self.capsuleFrameAppKit.isEmpty
+            else { return }
+            self.renderOnboardingCursorIslandShowcaseNow()
+        }
+        onboardingCursorShowcaseDelayWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.20, execute: work)
+
+        let hardStop = DispatchWorkItem { [weak self] in
+            self?.coordinator.stopCursorIslandOnboardingShowcase()
+        }
+        onboardingCursorShowcaseEndWork = hardStop
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.95, execute: hardStop)
+    }
+
+    private func renderOnboardingCursorIslandShowcaseNow() {
+        onboardingCursorShowcaseDelayWork = nil
+        guard coordinator.onboardingCursorIslandShowcaseActive,
+              !capsuleFrameAppKit.isEmpty
+        else { return }
+
+        let primaryH = DisplayGeometry.primaryScreenHeight()
+        let capsuleCenterQuartz = CGPoint(x: capsuleFrameAppKit.midX, y: primaryH - capsuleFrameAppKit.midY)
+        let matchedScreen: NSScreen? = {
+            let screens = DisplayGeometry.allScreens()
+            if let info = DisplayGeometry.screen(containingQuartzPoint: capsuleCenterQuartz, screens: screens),
+               let ns = NSScreen.screens.enumerated().first(where: { idx, s in
+                   let id = (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.stringValue ?? "screen-\(idx)"
+                   return id == info.id
+               })?.element {
+                return ns
+            }
+            return panel.screen ?? NSScreen.main ?? NSScreen.screens.first
+        }()
+        guard let screen = matchedScreen else { return }
+
+        let screenFrame = screen.frame
+        func toOverlay(_ appKitRect: CGRect) -> CGRect {
+            CGRect(
+                x: appKitRect.minX - screenFrame.minX,
+                y: screenFrame.maxY - appKitRect.maxY,
+                width: appKitRect.width,
+                height: appKitRect.height
+            )
+        }
+
+        let capsuleRect = toOverlay(capsuleFrameAppKit)
+        let visibleRect = toOverlay(screen.visibleFrame)
+
+        // Choose whichever desktop half lies opposite the Cursor Island so the split preview never overlaps it.
+        let tileRight = (capsuleRect.midX <= visibleRect.midX)
+        let halfW = max(220, visibleRect.width * 0.46)
+        let splitRect = CGRect(
+            x: tileRight ? (visibleRect.maxX - halfW - 14) : (visibleRect.minX + 14),
+            y: visibleRect.minY + 14,
+            width: halfW,
+            height: max(220, visibleRect.height - 28)
+        )
+
+        let partitioned = Self.partitionZoneGroups(
+            coordinator.cursorIslandZoneGroups,
+            layoutStyle: coordinator.settings.floatingIslandLayoutStyle
+        )
+        let allApps = coordinator.cursorIslandDisplayedApps
+        let dragApp = partitioned.runningApps.first ?? allApps.first
+        let quitApp = partitioned.runningApps.dropFirst().first ?? partitioned.runningApps.first ?? dragApp
+
+        let fallbackIcon = NSApp.applicationIconImage ?? NSImage(systemSymbolName: "app.fill", accessibilityDescription: nil) ?? NSImage()
+        let dragIcon = dragApp.map { coordinator.discovery.icon(for: $0) } ?? fallbackIcon
+        let dragName = dragApp?.displayName ?? "Finder"
+        let quitName = quitApp?.displayName ?? dragName
+
+        let isDark: Bool = switch coordinator.settings.appearanceMode {
+        case .dark: true
+        case .light: false
+        case .system: NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
+
+        let spec = OnboardingCursorIslandShowcaseSpec(
+            screenSize: screenFrame.size,
+            capsuleRect: capsuleRect,
+            visibleRect: visibleRect,
+            splitPreviewRect: splitRect,
+            tileRight: tileRight,
+            isDualRow: partitioned.isDualRow,
+            isDark: isDark,
+            dragAppIcon: dragIcon,
+            dragAppName: dragName,
+            quitAppName: quitName,
+            startDate: Date()
+        )
+
+        let showcasePanel = NSPanel(
+            contentRect: screenFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        showcasePanel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 2)
+        showcasePanel.isOpaque = false
+        showcasePanel.backgroundColor = .clear
+        showcasePanel.hasShadow = false
+        showcasePanel.ignoresMouseEvents = true
+        showcasePanel.hidesOnDeactivate = false
+        showcasePanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        showcasePanel.contentView = NSHostingView(
+            rootView: OnboardingCursorIslandLiveOverlayView(spec: spec)
+                .frame(width: screenFrame.width, height: screenFrame.height)
+        )
+        onboardingCursorShowcasePanel = showcasePanel
+        showcasePanel.orderFrontRegardless()
+    }
+}
+
+private struct OnboardingCursorIslandShowcaseSpec {
+    let screenSize: CGSize
+    let capsuleRect: CGRect
+    let visibleRect: CGRect
+    let splitPreviewRect: CGRect
+    let tileRight: Bool
+    let isDualRow: Bool
+    let isDark: Bool
+    let dragAppIcon: NSImage
+    let dragAppName: String
+    let quitAppName: String
+    let startDate: Date
+}
+
+private struct OnboardingCursorIslandLiveOverlayView: View {
+    let spec: OnboardingCursorIslandShowcaseSpec
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var accentBlue: Color {
+        spec.isDark
+            ? Color(red: 0.16, green: 0.59, blue: 1.0)
+            : Color(red: 0.0, green: 0.40, blue: 0.80)
+    }
+
+    private var warnOrange: Color {
+        spec.isDark
+            ? Color(red: 1.0, green: 0.52, blue: 0.24)
+            : Color(red: 0.90, green: 0.36, blue: 0.10)
+    }
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { context in
+            let elapsed = reduceMotion ? 1.6 : max(0, context.date.timeIntervalSince(spec.startDate))
+
+            let enterP = easeOutCubic(min(1.0, elapsed / 0.25))
+            let exitFade = elapsed > 4.30 ? max(0.0, 1.0 - (elapsed - 4.30) / 0.42) : 1.0
+            let overallAlpha = enterP * exitFade
+
+            // Phase 1: Drag icon out of Cursor Island into half-screen preview (0.30s .. 2.15s)
+            let dragRaw = min(1.0, max(0.0, (elapsed - 0.35) / 1.25))
+            let dragP = easeInOutCubic(dragRaw)
+            let dragPreviewIn = easeOutCubic(min(1.0, max(0.0, (elapsed - 0.78) / 0.36)))
+            let dragPreviewOut = elapsed > 2.05 ? max(0.0, 1.0 - (elapsed - 2.05) / 0.32) : 1.0
+            let dragAlpha = dragPreviewIn * dragPreviewOut
+
+            // Phase 2: Highlight running icon + tactile Q press + poof ring (2.30s .. 4.30s)
+            let qPhaseActive = elapsed >= 2.28 && elapsed <= 4.35
+            let qEnter = easeOutCubic(min(1.0, max(0.0, (elapsed - 2.28) / 0.28)))
+            let qPress = (elapsed >= 2.95 && elapsed <= 3.35)
+            let qPoofP = min(1.0, max(0.0, (elapsed - 3.12) / 0.75))
+
+            let dragOrigin = CGPoint(
+                x: spec.capsuleRect.minX + min(42, spec.capsuleRect.width * 0.22),
+                y: spec.capsuleRect.minY + (spec.isDualRow ? spec.capsuleRect.height * 0.28 : spec.capsuleRect.height * 0.50)
+            )
+            let dropEnd = CGPoint(x: spec.splitPreviewRect.midX, y: spec.splitPreviewRect.midY)
+            let dragPos = quadBezier(p0: dragOrigin, control: arcControl(from: dragOrigin, to: dropEnd), p1: dropEnd, t: dragP)
+            let quitTarget = CGPoint(
+                x: spec.capsuleRect.minX + min(92, max(42, spec.capsuleRect.width * 0.42)),
+                y: spec.capsuleRect.minY + (spec.isDualRow ? spec.capsuleRect.height * 0.28 : spec.capsuleRect.height * 0.50)
+            )
+
+            ZStack(alignment: .topLeading) {
+                // Phase 1: Half-screen split preview
+                if dragAlpha > 0.01 {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(accentBlue.opacity(0.14))
+                            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.ultraThinMaterial).opacity(0.72))
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(accentBlue.opacity(0.88), lineWidth: 2.2)
+
+                        Text(
+                            spec.tileRight
+                                ? L10n.t("拖到右半屏放置 \(spec.dragAppName)", "Drop to tile \(spec.dragAppName) right")
+                                : L10n.t("拖到左半屏放置 \(spec.dragAppName)", "Drop to tile \(spec.dragAppName) left")
+                        )
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(accentBlue.opacity(0.92), in: Capsule())
+                        .shadow(color: .black.opacity(0.24), radius: 10, y: 3)
+                    }
+                    .frame(width: spec.splitPreviewRect.width, height: spec.splitPreviewRect.height)
+                    .scaleEffect(0.96 + 0.04 * dragPreviewIn)
+                    .opacity(dragAlpha * overallAlpha)
+                    .position(x: spec.splitPreviewRect.midX, y: spec.splitPreviewRect.midY)
+                }
+
+                // Curved trajectory trail
+                if dragP > 0.03 && elapsed < 2.25 {
+                    let ghostFade = elapsed > 1.95 ? max(0.0, 1.0 - (elapsed - 1.95) / 0.30) : 1.0
+                    Path { p in
+                        p.move(to: dragOrigin)
+                        p.addQuadCurve(to: dropEnd, control: arcControl(from: dragOrigin, to: dropEnd))
+                    }
+                    .trim(from: 0, to: CGFloat(dragP))
+                    .stroke(
+                        accentBlue.opacity(0.55 * ghostFade * overallAlpha),
+                        style: StrokeStyle(lineWidth: 2.4, lineCap: .round, dash: [6, 6])
+                    )
+
+                    Image(nsImage: spec.dragAppIcon)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 48, height: 48)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .shadow(color: .black.opacity(0.32), radius: 12, y: 5)
+                        .opacity(ghostFade * overallAlpha)
+                        .position(dragPos)
+
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 13, height: 13)
+                        .overlay(Circle().stroke(Color.black.opacity(0.45), lineWidth: 1.5))
+                        .opacity(ghostFade * overallAlpha)
+                        .position(dragPos)
+                }
+
+                // Phase 2: Floating Q keycap & poof ring over running icon in Cursor Island
+                if qPhaseActive {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(warnOrange.opacity(0.9 * qEnter), lineWidth: 2.2)
+                            .frame(width: 46, height: 46)
+
+                        if qPoofP > 0 && qPoofP < 1 {
+                            Circle()
+                                .stroke(warnOrange.opacity((1.0 - qPoofP) * 0.88), lineWidth: 2.6 * (1.0 - qPoofP * 0.5))
+                                .frame(width: 24 + CGFloat(qPoofP) * 56, height: 24 + CGFloat(qPoofP) * 56)
+                        }
+                    }
+                    .opacity(overallAlpha)
+                    .position(quitTarget)
+
+                    HStack(spacing: 8) {
+                        Text("Q")
+                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                            .foregroundStyle(qPress ? .white : .primary)
+                            .frame(width: 28, height: 28)
+                            .background(
+                                qPress ? warnOrange : (spec.isDark ? Color(red: 0.14, green: 0.16, blue: 0.21) : Color.white),
+                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(qPress ? warnOrange : Color.primary.opacity(0.22), lineWidth: 1)
+                            )
+                            .scaleEffect(qPress ? 0.88 : 1.0)
+                            .animation(.easeOut(duration: 0.12), value: qPress)
+
+                        Text(L10n.t("悬停按 Q 噗声瞬退 \(spec.quitAppName)", "Press Q to poof-quit \(spec.quitAppName)"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(spec.isDark ? Color.white : Color.primary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .fill(.ultraThinMaterial)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                    .fill((spec.isDark ? Color(red: 0.055, green: 0.067, blue: 0.090) : Color.white).opacity(0.86))
+                            )
+                            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(warnOrange.opacity(0.45), lineWidth: 1))
+                    )
+                    .shadow(color: .black.opacity(0.28), radius: 14, y: 5)
+                    .opacity(qEnter * overallAlpha)
+                    .position(x: quitTarget.x, y: max(spec.visibleRect.minY + 34, spec.capsuleRect.minY - 34))
+                }
+
+                // Callout Anchor Pill below or above the Cursor Island
+                calloutBanner(isQPhase: qPhaseActive)
+                    .position(calloutPosition())
+                    .opacity(overallAlpha)
+            }
+            .frame(width: spec.screenSize.width, height: spec.screenSize.height, alignment: .topLeading)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func calloutBanner(isQPhase: Bool) -> some View {
+        let bg = spec.isDark ? Color(red: 0.055, green: 0.067, blue: 0.090) : Color.white
+        let border = spec.isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.12)
+        return HStack(spacing: 8) {
+            Image(systemName: isQPhase ? "bolt.circle.fill" : "hand.draw.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(isQPhase ? warnOrange : accentBlue)
+            Text(
+                isQPhase
+                    ? L10n.t("第二步：悬停运行中应用，按 Q 瞬退不切焦点", "Step 2: Hover a live app and press Q to quick-quit")
+                    : L10n.t("第一步：从光标岛拖出图标即可 9 区分屏", "Step 1: Drag any icon off Cursor Island to 9-zone split")
+            )
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(spec.isDark ? Color.white : Color.primary)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 8)
+        .background(
+            Capsule()
+                .fill(.ultraThinMaterial)
+                .overlay(Capsule().fill(bg.opacity(0.86)))
+                .overlay(Capsule().strokeBorder(border, lineWidth: 1))
+        )
+        .shadow(color: .black.opacity(0.26), radius: 14, y: 5)
+    }
+
+    private func calloutPosition() -> CGPoint {
+        let clampedX = min(max(spec.capsuleRect.midX, spec.visibleRect.minX + 180), spec.visibleRect.maxX - 180)
+        let belowY = spec.capsuleRect.maxY + 30
+        if belowY + 26 <= spec.visibleRect.maxY - 190 {
+            return CGPoint(x: clampedX, y: belowY)
+        }
+        return CGPoint(x: clampedX, y: max(spec.visibleRect.minY + 30, spec.capsuleRect.minY - 34))
+    }
+
+    private func arcControl(from start: CGPoint, to end: CGPoint) -> CGPoint {
+        CGPoint(x: (start.x + end.x) * 0.5, y: min(start.y, end.y) - 42)
+    }
+
+    private func quadBezier(p0: CGPoint, control: CGPoint, p1: CGPoint, t: Double) -> CGPoint {
+        let u = CGFloat(1.0 - t)
+        let tt = CGFloat(t)
+        return CGPoint(
+            x: u * u * p0.x + 2 * u * tt * control.x + tt * tt * p1.x,
+            y: u * u * p0.y + 2 * u * tt * control.y + tt * tt * p1.y
+        )
+    }
+
+    private func easeOutCubic(_ t: Double) -> Double {
+        1.0 - pow(1.0 - t, 3.0)
+    }
+
+    private func easeInOutCubic(_ t: Double) -> Double {
+        t < 0.5 ? 4.0 * t * t * t : 1.0 - pow(-2.0 * t + 2.0, 3.0) / 2.0
     }
 }
 

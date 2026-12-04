@@ -46,6 +46,7 @@ public final class StageCoordinator: ObservableObject {
     @Published public var onboardingSlotFillCount: Int = 0
     @Published public var onboardingTopBarSeenCount: Int = 0
     @Published public var onboardingEdgeIslandHighlightActive: Bool = false
+    @Published public var onboardingCursorIslandShowcaseActive: Bool = false
     @Published public var onboardingTopBarShowcaseActive: Bool = false
 
     // MARK: - Computed Display Lists (Decoupled Island & Ring Layers)
@@ -353,6 +354,7 @@ public final class StageCoordinator: ObservableObject {
     public var onOpenAddAppRequested: ((AppManagerTab) -> Void)?
     public var onReplayOnboardingRequested: (() -> Void)?
     public var onOnboardingEdgeIslandShowcaseChanged: ((Bool) -> Void)?
+    public var onOnboardingCursorIslandShowcaseChanged: ((Bool) -> Void)?
     public var onOnboardingTopBarShowcaseChanged: ((Bool) -> Void)?
     public var onAccessibilityTrustChanged: ((Bool) -> Void)?
 
@@ -371,6 +373,7 @@ public final class StageCoordinator: ObservableObject {
     private var saveWorkItem: DispatchWorkItem?
     private var pendingHideWork: DispatchWorkItem?
     private var onboardingEdgeShowcaseWorkItem: DispatchWorkItem?
+    private var onboardingCursorShowcaseWorkItem: DispatchWorkItem?
     private var onboardingTopBarShowcaseWorkItem: DispatchWorkItem?
     private var onboardingDidTemporarilyUnhideStage: Bool = false
     private var switchInFlightUntil: TimeInterval = 0
@@ -1751,15 +1754,11 @@ public final class StageCoordinator: ObservableObject {
         onboardingEdgeShowcaseWorkItem?.cancel()
         onboardingEdgeShowcaseWorkItem = nil
 
-        let wasActive = onboardingEdgeIslandHighlightActive
         onboardingEdgeIslandHighlightActive = false
-        if wasActive {
-            onOnboardingEdgeIslandShowcaseChanged?(false)
-        }
+        onOnboardingEdgeIslandShowcaseChanged?(false)
 
         if collapseIfUnpinned
             && settings.dockShape == .dynamicIsland
-            && !isDockPointerHovering
             && !settings.dynamicIslandPinned {
             setDynamicIslandExpanded(false)
         }
@@ -1769,6 +1768,28 @@ public final class StageCoordinator: ObservableObject {
             isStageHidden = true
             onDockVisibilityShouldChange?(false)
         }
+    }
+
+    public func previewCursorIslandDemoForOnboarding(duration: TimeInterval = 4.9) {
+        onboardingCursorShowcaseWorkItem?.cancel()
+        onboardingCursorShowcaseWorkItem = nil
+
+        onboardingCursorIslandShowcaseActive = true
+        onOnboardingCursorIslandShowcaseChanged?(true)
+
+        let work = DispatchWorkItem { [weak self] in
+            self?.stopCursorIslandOnboardingShowcase()
+        }
+        onboardingCursorShowcaseWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+    }
+
+    public func stopCursorIslandOnboardingShowcase() {
+        onboardingCursorShowcaseWorkItem?.cancel()
+        onboardingCursorShowcaseWorkItem = nil
+
+        onboardingCursorIslandShowcaseActive = false
+        onOnboardingCursorIslandShowcaseChanged?(false)
     }
 
     public func previewTopSnapBarForOnboarding(duration: TimeInterval = 5.0) {
@@ -1789,11 +1810,14 @@ public final class StageCoordinator: ObservableObject {
         onboardingTopBarShowcaseWorkItem?.cancel()
         onboardingTopBarShowcaseWorkItem = nil
 
-        let wasActive = onboardingTopBarShowcaseActive
         onboardingTopBarShowcaseActive = false
-        if wasActive {
-            onOnboardingTopBarShowcaseChanged?(false)
-        }
+        onOnboardingTopBarShowcaseChanged?(false)
+    }
+
+    public func stopAllOnboardingShowcases() {
+        stopEdgeIslandOnboardingShowcase(collapseIfUnpinned: true)
+        stopCursorIslandOnboardingShowcase()
+        stopTopSnapBarOnboardingShowcase()
     }
 
     public func syncAppearanceFromSystemDockIfEnabled(force: Bool = false) {

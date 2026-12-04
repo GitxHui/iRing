@@ -1884,15 +1884,33 @@ public final class WindowDragSnapController {
             item.cancel()
         }
         onboardingTopBarDemoWorkItems.removeAll()
-        onboardingTopBarCalloutPanel?.orderOut(nil)
-        onboardingTopBarCalloutPanel?.contentView = nil
+        if let callout = onboardingTopBarCalloutPanel {
+            callout.alphaValue = 0
+            callout.orderOut(nil)
+            callout.contentView = nil
+            callout.close()
+        }
         onboardingTopBarCalloutPanel = nil
 
         guard active else {
-            if isOnboardingTopBarDemoActive {
-                isOnboardingTopBarDemoActive = false
-                hideTopSnapBar()
-                hidePreview()
+            isOnboardingTopBarDemoActive = false
+            if !isDraggingWindow {
+                cancelPendingTopBarShow()
+                topBarHideWork?.cancel()
+                topBarHideWork = nil
+                previewHideWork?.cancel()
+                previewHideWork = nil
+                barScreen = nil
+                barFrameQuartz = .zero
+                topBarShownUptime = 0
+                state.hoveredBarZone = nil
+                state.barVisible = false
+                topBarPanel.alphaValue = 0
+                topBarPanel.orderOut(nil)
+                state.activeZone = nil
+                state.previewVisible = false
+                previewPanel.alphaValue = 0
+                previewPanel.orderOut(nil)
             }
             return
         }
@@ -1956,6 +1974,7 @@ public final class WindowDragSnapController {
                 withAnimation(.spring(response: 0.24, dampingFraction: 0.80)) {
                     self.state.hoveredBarZone = step.zone
                 }
+                self.state.activeZone = step.zone
                 let targetQ = DisplayGeometry.windowSnapFrameQuartz(
                     for: step.zone,
                     on: screen,

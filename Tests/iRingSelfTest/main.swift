@@ -3357,6 +3357,48 @@ do {
         topBarShowcasePass,
         "Onboarding Top Snap Bar showcase triggers active state, overlay callbacks, and clean dismissal"
     )
+
+    // 16. Cursor Island onboarding demo & stopAllOnboardingShowcases unconditional cleanup
+    var cursorAndCleanupPass = false
+    MainActor.assumeIsolated {
+        let store = PersistenceStore(directoryURL: tmpDir)
+        let coord = StageCoordinator(persistence: store)
+        coord.updateSettings {
+            $0.dockShape = .dynamicIsland
+            $0.dynamicIslandPinned = false
+        }
+        var edgeStates: [Bool] = []
+        var cursorStates: [Bool] = []
+        var topBarStates: [Bool] = []
+        coord.onOnboardingEdgeIslandShowcaseChanged = { edgeStates.append($0) }
+        coord.onOnboardingCursorIslandShowcaseChanged = { cursorStates.append($0) }
+        coord.onOnboardingTopBarShowcaseChanged = { topBarStates.append($0) }
+
+        coord.pulseEdgeIslandForOnboarding(duration: 10.0)
+        coord.previewCursorIslandDemoForOnboarding(duration: 10.0)
+        coord.previewTopSnapBarForOnboarding(duration: 10.0)
+
+        let startedAll = coord.onboardingEdgeIslandHighlightActive
+            && coord.onboardingCursorIslandShowcaseActive
+            && coord.onboardingTopBarShowcaseActive
+
+        coord.stopAllOnboardingShowcases()
+        coord.stopAllOnboardingShowcases() // verify idempotent unconditional false dispatch
+
+        let clearedAll = !coord.onboardingEdgeIslandHighlightActive
+            && !coord.onboardingCursorIslandShowcaseActive
+            && !coord.onboardingTopBarShowcaseActive
+            && !coord.isDynamicIslandExpanded
+            && edgeStates == [true, false, false]
+            && cursorStates == [true, false, false]
+            && topBarStates == [true, false, false]
+
+        cursorAndCleanupPass = startedAll && clearedAll
+    }
+    expect(
+        cursorAndCleanupPass,
+        "Cursor Island onboarding demo & stopAllOnboardingShowcases clear all overlays unconditionally"
+    )
 }
 
 print("\nResults: \(passed) passed, \(failed) failed.")

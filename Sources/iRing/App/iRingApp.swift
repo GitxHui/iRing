@@ -62,6 +62,9 @@ final class iRingAppDelegate: NSObject, NSApplicationDelegate {
         coordinator.onCursorIslandKeyEvent = { [weak self] keyCode, flags in
             self?.cursorIslandController.handleKeyEvent(keyCode: keyCode, flags: flags) ?? false
         }
+        coordinator.onOnboardingCursorIslandShowcaseChanged = { [weak self] active in
+            self?.cursorIslandController.setOnboardingCursorIslandShowcase(active: active)
+        }
         loopRadialController = LoopRadialController(coordinator: coordinator)
         windowDragSnapController = WindowDragSnapController(coordinator: coordinator)
         coordinator.onOnboardingTopBarShowcaseChanged = { [weak self] active in
