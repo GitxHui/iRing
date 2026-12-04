@@ -1199,22 +1199,20 @@ private struct OnboardingCursorIslandLiveOverlayView: View {
                             .scaleEffect(qPress ? 0.88 : 1.0)
                             .animation(.easeOut(duration: 0.12), value: qPress)
 
-                        Text(L10n.t("悬停按 Q 噗声瞬退 \(spec.quitAppName)", "Press Q to poof-quit \(spec.quitAppName)"))
+                        Text(L10n.t("按 Q 退出 \(spec.quitAppName)", "Press Q to quit \(spec.quitAppName)"))
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(spec.isDark ? Color.white : Color.primary)
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                     .background(
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .fill(.ultraThinMaterial)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                    .fill((spec.isDark ? Color(red: 0.055, green: 0.067, blue: 0.090) : Color.white).opacity(0.86))
-                            )
-                            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(warnOrange.opacity(0.45), lineWidth: 1))
+                        (spec.isDark ? Color(red: 0.055, green: 0.067, blue: 0.090) : Color.white).opacity(0.84),
+                        in: RoundedRectangle(cornerRadius: 13, style: .continuous)
                     )
-                    .shadow(color: .black.opacity(0.28), radius: 14, y: 5)
+                    .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(warnOrange.opacity(0.45), lineWidth: 0.9))
+                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .shadow(color: .black.opacity(spec.isDark ? 0.34 : 0.14), radius: 14, y: 5)
                     .opacity(qEnter * overallAlpha)
                     .position(x: quitTarget.x, y: max(spec.visibleRect.minY + 34, spec.capsuleRect.minY - 34))
                 }
@@ -1231,28 +1229,26 @@ private struct OnboardingCursorIslandLiveOverlayView: View {
 
     private func calloutBanner(isQPhase: Bool) -> some View {
         let bg = spec.isDark ? Color(red: 0.055, green: 0.067, blue: 0.090) : Color.white
-        let border = spec.isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.12)
+        let border = spec.isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.10)
         return HStack(spacing: 8) {
             Image(systemName: isQPhase ? "bolt.circle.fill" : "hand.draw.fill")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(isQPhase ? warnOrange : accentBlue)
             Text(
                 isQPhase
-                    ? L10n.t("第二步：悬停运行中应用，按 Q 瞬退不切焦点", "Step 2: Hover a live app and press Q to quick-quit")
-                    : L10n.t("第一步：从光标岛拖出图标即可 9 区分屏", "Step 1: Drag any icon off Cursor Island to 9-zone split")
+                    ? L10n.t("悬停按 Q 退出应用", "Hover & press Q to quit")
+                    : L10n.t("拖出图标即可分屏", "Drag icon to split")
             )
             .font(.system(size: 12.5, weight: .semibold))
             .foregroundStyle(spec.isDark ? Color.white : Color.primary)
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 8)
-        .background(
-            Capsule()
-                .fill(.ultraThinMaterial)
-                .overlay(Capsule().fill(bg.opacity(0.86)))
-                .overlay(Capsule().strokeBorder(border, lineWidth: 1))
-        )
-        .shadow(color: .black.opacity(0.26), radius: 14, y: 5)
+        .background(.ultraThinMaterial, in: Capsule())
+        .background(bg.opacity(0.84), in: Capsule())
+        .overlay(Capsule().strokeBorder(border, lineWidth: 0.85))
+        .clipShape(Capsule())
+        .shadow(color: .black.opacity(spec.isDark ? 0.34 : 0.14), radius: 14, y: 5)
     }
 
     private func calloutPosition() -> CGPoint {

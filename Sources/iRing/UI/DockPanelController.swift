@@ -152,6 +152,7 @@ public final class DockPanelController: NSObject {
     private var onboardingCloseDelegate: OnboardingWindowCloseDelegate?
     nonisolated(unsafe) private var menuTrackingObservers: [NSObjectProtocol] = []
     nonisolated(unsafe) private var screenParamsObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var onboardingAppActivationObserver: NSObjectProtocol?
 
     public init(coordinator: StageCoordinator) {
         self.coordinator = coordinator
@@ -219,6 +220,9 @@ public final class DockPanelController: NSObject {
         }
         if let screenParamsObserver {
             NotificationCenter.default.removeObserver(screenParamsObserver)
+        }
+        if let onboardingAppActivationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(onboardingAppActivationObserver)
         }
         if let monitor = scrollEventMonitor {
             NSEvent.removeMonitor(monitor)
@@ -1098,14 +1102,9 @@ public final class DockPanelController: NSObject {
                 guard let self, let win = self.onboardingWindow else { return }
                 let hostScreen = win.screen ?? NSScreen.main ?? NSScreen.screens.first
                 let targetRect = targetFrameForMode(mode, hostScreen)
-                switch mode {
-                case .centeredStartCard, .centeredFinaleCard:
-                    win.level = .floating
-                    win.hidesOnDeactivate = false
-                case .floatingCoachCapsule:
-                    win.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
-                    win.hidesOnDeactivate = false
-                }
+                win.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)))
+                win.hidesOnDeactivate = false
+                win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
                 let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
                 if animated && !reduceMotion {
                     NSAnimationContext.runAnimationGroup { ctx in
@@ -1118,6 +1117,32 @@ public final class DockPanelController: NSObject {
                     win.setFrame(targetRect, display: true)
                     win.contentView?.frame = NSRect(origin: .zero, size: targetRect.size)
                 }
+                win.orderFrontRegardless()
+            }
+
+            let installOnboardingActivationObserver: () -> Void = { [weak self] in
+                guard let self else { return }
+                if let existingObserver = self.onboardingAppActivationObserver {
+                    NSWorkspace.shared.notificationCenter.removeObserver(existingObserver)
+                    self.onboardingAppActivationObserver = nil
+                }
+                self.onboardingAppActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                    forName: NSWorkspace.didActivateApplicationNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let win = self?.onboardingWindow, win.isVisible else { return }
+                        win.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)))
+                        win.orderFrontRegardless()
+                    }
+                }
+            }
+
+            let removeOnboardingActivationObserver: () -> Void = { [weak self] in
+                guard let self, let observer = self.onboardingAppActivationObserver else { return }
+                NSWorkspace.shared.notificationCenter.removeObserver(observer)
+                self.onboardingAppActivationObserver = nil
             }
 
             let rootView = OnboardingPermissionView(
@@ -1130,6 +1155,7 @@ public final class DockPanelController: NSObject {
                 },
                 onDismiss: { [weak self] in
                     guard let self else { return }
+                    removeOnboardingActivationObserver()
                     self.coordinator.stopAllOnboardingShowcases()
                     let win = self.onboardingWindow
                     self.onboardingWindow = nil
@@ -1144,8 +1170,10 @@ public final class DockPanelController: NSObject {
                 existing.contentViewController = NSHostingController(rootView: rootView)
                 existing.contentView?.autoresizingMask = [.width, .height]
                 applyPresentationMode(.centeredStartCard, false)
+                installOnboardingActivationObserver()
                 NSApp.activate(ignoringOtherApps: true)
                 existing.makeKeyAndOrderFront(nil)
+                existing.orderFrontRegardless()
                 return
             }
 
@@ -1159,20 +1187,22 @@ public final class DockPanelController: NSObject {
             )
             win.title = L10n.t("欢迎使用 iRing", "Welcome to iRing")
             win.isFloatingPanel = true
+            win.worksWhenModal = true
             win.becomesKeyOnlyIfNeeded = false
             win.isMovableByWindowBackground = true
             win.isOpaque = false
             win.backgroundColor = .clear
             win.hasShadow = true
             win.hidesOnDeactivate = false
-            win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-            win.level = .floating
+            win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+            win.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)))
             win.contentViewController = hosting
             win.contentView?.autoresizingMask = [.width, .height]
             win.setFrame(initialRect, display: true)
             win.isReleasedWhenClosed = false
             let closeDelegate = OnboardingWindowCloseDelegate { [weak self] closedWin in
                 guard let self else { return }
+                removeOnboardingActivationObserver()
                 self.coordinator.stopAllOnboardingShowcases()
                 closedWin.contentViewController = nil
                 if self.onboardingWindow === closedWin {
@@ -1183,9 +1213,11 @@ public final class DockPanelController: NSObject {
             win.delegate = closeDelegate
             self.onboardingCloseDelegate = closeDelegate
             self.onboardingWindow = win
+            installOnboardingActivationObserver()
 
             NSApp.activate(ignoringOtherApps: true)
             win.makeKeyAndOrderFront(nil)
+            win.orderFrontRegardless()
         }
     }
 
@@ -1495,30 +1527,29 @@ private struct OnboardingEdgeIslandLiveOverlayView: View {
         case .right: "arrow.right.circle.fill"
         }
 
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         return HStack(spacing: 10) {
             Image(systemName: arrowIcon)
-                .font(.system(size: 20, weight: .semibold))
+                .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(accentBlue)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(L10n.t("这就是你的全彩边缘灵动岛", "Your Full-Color Edge Island"))
-                    .font(.system(size: 13.5, weight: .semibold))
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(L10n.t("边缘灵动岛", "Edge Island"))
+                    .font(.system(size: 13, weight: .semibold))
                     .tracking(-0.3)
                     .foregroundStyle(spec.isDark ? Color.white : Color.primary)
-                Text(L10n.t("平时收成细胶囊并留未读红点，拖出图标可 9 区分屏", "Slim at rest with unread badges — drag any icon out to tile"))
-                    .font(.system(size: 11.5))
+                Text(L10n.t("移入展开，拖出分屏（默认关闭）", "Hover to expand, drag to split (off by default)"))
+                    .font(.system(size: 11))
                     .foregroundStyle(spec.isDark ? Color.white.opacity(0.72) : Color.secondary)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(bg.opacity(spec.isDark ? 0.84 : 0.88)))
-                .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(border, lineWidth: 1))
-        )
-        .shadow(color: .black.opacity(0.28), radius: 18, y: 6)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 9)
+        .background(.ultraThinMaterial, in: shape)
+        .background(bg.opacity(spec.isDark ? 0.80 : 0.88), in: shape)
+        .overlay(shape.strokeBorder(border, lineWidth: 0.85))
+        .clipShape(shape)
+        .shadow(color: .black.opacity(spec.isDark ? 0.34 : 0.14), radius: 14, y: 5)
     }
 
     private func iconOriginInsideIsland() -> CGPoint {

@@ -1931,14 +1931,18 @@ public final class WindowDragSnapController {
 
         let barQ = DisplayGeometry.topSnapBarFrameQuartz(on: screen)
         let barAppKit = DisplayGeometry.quartzToAppKit(barQ, primaryHeight: primaryH)
-        let calloutSize = CGSize(width: 416, height: 62)
+        let pillSize = CGSize(width: 300, height: 50)
+        let padX: CGFloat = 24
+        let padTop: CGFloat = 18
+        let padBottom: CGFloat = 28
+        let panelSize = CGSize(width: pillSize.width + padX * 2, height: pillSize.height + padTop + padBottom)
         let visAppKit = screen.frameAppKit
         let calloutX = min(
-            max(round(barAppKit.midX - calloutSize.width * 0.5), visAppKit.minX + 16),
-            visAppKit.maxX - calloutSize.width - 16
+            max(round(barAppKit.midX - panelSize.width * 0.5), visAppKit.minX + 4),
+            visAppKit.maxX - panelSize.width - 4
         )
-        let calloutY = round(barAppKit.minY - calloutSize.height - 10)
-        let calloutRect = CGRect(origin: CGPoint(x: calloutX, y: calloutY), size: calloutSize)
+        let calloutY = round(barAppKit.minY - pillSize.height - 10 - padBottom)
+        let calloutRect = CGRect(origin: CGPoint(x: calloutX, y: calloutY), size: panelSize)
 
         let isDark: Bool = switch coordinator.settings.appearanceMode {
         case .dark: true
@@ -1951,7 +1955,10 @@ public final class WindowDragSnapController {
             level: NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2)
         )
         calloutPanel.contentView = Self.makeHost(
-            OnboardingTopSnapBarCalloutView(isDark: isDark)
+            OnboardingTopSnapBarCalloutView(isDark: isDark, pillSize: pillSize)
+                .padding(.horizontal, padX)
+                .padding(.top, padTop)
+                .padding(.bottom, padBottom)
                 .frame(width: calloutRect.width, height: calloutRect.height)
         )
         onboardingTopBarCalloutPanel = calloutPanel
@@ -2932,40 +2939,40 @@ private struct SplitDividerGuideView: View {
 
 private struct OnboardingTopSnapBarCalloutView: View {
     let isDark: Bool
+    let pillSize: CGSize
 
     var body: some View {
         let accentBlue = isDark
             ? Color(red: 0.16, green: 0.59, blue: 1.0)
             : Color(red: 0.0, green: 0.40, blue: 0.80)
         let bg = isDark ? Color(red: 0.055, green: 0.067, blue: 0.090) : Color.white
-        let border = isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.12)
+        let border = isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.10)
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
 
         HStack(spacing: 10) {
             Image(systemName: "arrow.up.circle.fill")
-                .font(.system(size: 20, weight: .semibold))
+                .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(accentBlue)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(L10n.t("这就是果味顶部分屏导航栏", "This Is Your Liquid Glass Top Snap Bar"))
-                    .font(.system(size: 13.5, weight: .semibold))
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(L10n.t("顶部分屏栏", "Top Snap Bar"))
+                    .font(.system(size: 13, weight: .semibold))
                     .tracking(-0.3)
                     .foregroundStyle(isDark ? Color.white : Color.primary)
-                Text(L10n.t("拖窗顶进菜单栏滑出 5 布局，落中间 100% 全屏（双击标题栏可还原）", "Push pointer into menu bar for 5 layouts & 100% Full Screen (double-click titlebar exits)"))
+                Text(L10n.t("拖窗至顶边呼出，全屏双击标题栏还原", "Drag to top edge — double-click titlebar to exit"))
                     .font(.system(size: 11))
                     .foregroundStyle(isDark ? Color.white.opacity(0.72) : Color.secondary)
                     .lineLimit(1)
             }
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(bg.opacity(isDark ? 0.84 : 0.88)))
-                .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(border, lineWidth: 1))
-        )
-        .shadow(color: .black.opacity(0.28), radius: 16, y: 6)
+        .padding(.horizontal, 13)
+        .frame(width: pillSize.width, height: pillSize.height)
+        .background(.ultraThinMaterial, in: shape)
+        .background(bg.opacity(isDark ? 0.78 : 0.86), in: shape)
+        .overlay(shape.strokeBorder(border, lineWidth: 0.85))
+        .clipShape(shape)
+        .shadow(color: .black.opacity(isDark ? 0.34 : 0.14), radius: 14, y: 5)
         .allowsHitTesting(false)
     }
 }

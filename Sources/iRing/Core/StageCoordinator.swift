@@ -376,6 +376,7 @@ public final class StageCoordinator: ObservableObject {
     private var onboardingCursorShowcaseWorkItem: DispatchWorkItem?
     private var onboardingTopBarShowcaseWorkItem: DispatchWorkItem?
     private var onboardingDidTemporarilyUnhideStage: Bool = false
+    private var onboardingShouldCloseEdgeIslandOnStop: Bool = false
     private var switchInFlightUntil: TimeInterval = 0
     private var windowAlignGeneration: UInt64 = 0
     public private(set) var isHotkeysSuspended: Bool = false
@@ -1719,11 +1720,16 @@ public final class StageCoordinator: ObservableObject {
         )
     }
 
-    public func pulseEdgeIslandForOnboarding(duration: TimeInterval = 5.4) {
-        guard settings.dockShape == .dynamicIsland else { return }
-
+    public func pulseEdgeIslandForOnboarding(duration: TimeInterval = 5.4, closeEdgeIslandOnStop: Bool = true) {
         onboardingEdgeShowcaseWorkItem?.cancel()
         onboardingEdgeShowcaseWorkItem = nil
+
+        onboardingShouldCloseEdgeIslandOnStop = closeEdgeIslandOnStop
+
+        if settings.dockShape == .radialOnly {
+            settings.dockShape = .dynamicIsland
+            onDockWindowLevelShouldUpdate?(settings.islandPosition == .top)
+        }
 
         if isStageHidden {
             onboardingDidTemporarilyUnhideStage = true
@@ -1756,6 +1762,18 @@ public final class StageCoordinator: ObservableObject {
 
         onboardingEdgeIslandHighlightActive = false
         onOnboardingEdgeIslandShowcaseChanged?(false)
+
+        if onboardingShouldCloseEdgeIslandOnStop {
+            onboardingShouldCloseEdgeIslandOnStop = false
+            onboardingDidTemporarilyUnhideStage = false
+            isDynamicIslandExpanded = false
+            settings.dockShape = .radialOnly
+            onDockWindowLevelShouldUpdate?(false)
+            onDockVisibilityShouldChange?(false)
+            onDockZOrderShouldUpdate?(.hidden)
+            scheduleSave()
+            return
+        }
 
         if collapseIfUnpinned
             && settings.dockShape == .dynamicIsland

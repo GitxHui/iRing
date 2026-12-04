@@ -319,7 +319,7 @@ do {
     expect(StageLayoutMode.allCases == [.monocleStack, .split2] && migratedLayout == .monocleStack, "StageLayoutMode keeps only monocleStack & split2 and migrates legacy card_grid")
 
     let freshDefaults = StageSettings()
-    expect(freshDefaults.dockShape == .dynamicIsland, "Default dockShape is Dynamic Island")
+    expect(freshDefaults.dockShape == .radialOnly, "Default dockShape is Radial-Only (Edge Island off by default)")
     expect(freshDefaults.followActiveScreen == false, "Default followActiveScreen is false (explicit drag to move Dock across screens)")
     expect(freshDefaults.radialTrigger == .middleClickDrag, "Default radialTrigger is middleClickDrag")
     expect(freshDefaults.radialRingDiameter == 300 && freshDefaults.radialIconSize == 46 && freshDefaults.radialThickness == 32 && freshDefaults.radialParticleEffects == true, "Upgraded 300pt/46pt/32pt radial ring, logo size & particle defaults")
@@ -2154,6 +2154,7 @@ do {
         let store = PersistenceStore(directoryURL: tmpDir)
         let coord = StageCoordinator(persistence: store)
         coord.updateSettings {
+            $0.dockShape = .dynamicIsland
             $0.cursorIslandZones = [.pinnedRunning, .transientRunning]
             $0.syncLegacyIslandSourcesFromZones()
         }
@@ -3300,42 +3301,45 @@ do {
         "Onboarding seeds Island from Dock and Loop Ring from usage frequency without overwriting existing user customizations"
     )
 
-    // 14. Live Edge Island onboarding showcase triggers real Dock frame expansion & clean collapse
+    // 14. Live Edge Island onboarding showcase expands from default OFF (.radialOnly) & auto-closes back to OFF
     var showcasePass = false
     MainActor.assumeIsolated {
         let store = PersistenceStore(directoryURL: tmpDir)
         let coord = StageCoordinator(persistence: store)
-        coord.updateSettings {
-            $0.dockShape = .dynamicIsland
-            $0.dynamicIslandPinned = false
-        }
+        let initiallyOff = (coord.settings.dockShape == .radialOnly)
         var showcaseStates: [Bool] = []
+        var visibilities: [Bool] = []
         var dockFramesUpdated = 0
         var zOrders: [StageCoordinator.DockZOrderMode] = []
         coord.onOnboardingEdgeIslandShowcaseChanged = { showcaseStates.append($0) }
+        coord.onDockVisibilityShouldChange = { visibilities.append($0) }
         coord.onDockFrameShouldUpdate = { _, animated in
             if animated { dockFramesUpdated += 1 }
         }
         coord.onDockZOrderShouldUpdate = { zOrders.append($0) }
 
-        coord.pulseEdgeIslandForOnboarding(duration: 10.0)
-        let startedOK = coord.onboardingEdgeIslandHighlightActive
+        coord.pulseEdgeIslandForOnboarding(duration: 10.0, closeEdgeIslandOnStop: true)
+        let startedOK = initiallyOff
+            && coord.settings.dockShape == .dynamicIsland
+            && coord.onboardingEdgeIslandHighlightActive
             && coord.isDynamicIslandExpanded
             && showcaseStates == [true]
+            && visibilities.last == true
             && dockFramesUpdated >= 1
             && zOrders.contains(where: { if case .floatingFront = $0 { return true }; return false })
 
         coord.stopEdgeIslandOnboardingShowcase(collapseIfUnpinned: true)
         let stoppedOK = !coord.onboardingEdgeIslandHighlightActive
             && !coord.isDynamicIslandExpanded
+            && coord.settings.dockShape == .radialOnly
+            && visibilities.last == false
             && showcaseStates == [true, false]
-            && dockFramesUpdated >= 2
 
         showcasePass = startedOK && stoppedOK
     }
     expect(
         showcasePass,
-        "Onboarding Edge Island showcase triggers real Dock expansion frame updates, showcase overlay callbacks, and clean collapse"
+        "Onboarding Edge Island showcase temporarily opens from OFF state and auto-closes back to OFF on completion"
     )
 
     // 15. Live Top Snap Bar onboarding showcase triggers state & callbacks cleanly
@@ -3389,6 +3393,7 @@ do {
             && !coord.onboardingCursorIslandShowcaseActive
             && !coord.onboardingTopBarShowcaseActive
             && !coord.isDynamicIslandExpanded
+            && coord.settings.dockShape == .radialOnly
             && edgeStates == [true, false, false]
             && cursorStates == [true, false, false]
             && topBarStates == [true, false, false]

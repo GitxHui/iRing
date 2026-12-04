@@ -496,7 +496,7 @@ public struct OnboardingPermissionView: View {
                     )
                 case .edgeIslandTour:
                     coachContainer(
-                        stepTitle: L10n.t("认识边缘常驻全彩灵动岛", "Meet Your Full-Color Edge Island"),
+                        stepTitle: L10n.t("可选：边缘灵动岛", "Optional: Edge Island"),
                         stageKind: .edgeIsland,
                         rightColumn: { edgeIslandTourColumn }
                     )
@@ -1052,7 +1052,7 @@ public struct OnboardingPermissionView: View {
             )
 
             HStack(spacing: 6) {
-                Text(L10n.t("小技巧：滑选时按 Q 瞬退应用；设置可切换双行 / 单行。", "Tip: Press Q on live icons to quit; toggle 2-Row/1-Row in Settings."))
+                Text(L10n.t("悬停按 Q 退出应用，设置可切单行模式", "Hover & press Q to quit; toggle 1-Row in Settings"))
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -1097,17 +1097,17 @@ public struct OnboardingPermissionView: View {
         }
     }
 
-    // MARK: - Step 4: Edge Dynamic Island Live Desktop Showcase
+    // MARK: - Step 4: Optional Edge Dynamic Island Auto-Close Showcase
 
     private var edgeIslandTourColumn: some View {
-        let isRadialOnly = (coordinator.settings.dockShape == .radialOnly)
         let showcaseRunning = coordinator.onboardingEdgeIslandHighlightActive
 
         return VStack(alignment: .leading, spacing: 7) {
             Text(
-                isRadialOnly
-                    ? L10n.t("当前处于「仅光标岛」极简模式，边缘岛暂未开启。点击下方可一键启用并在桌面顶边实机演示效果。", "Edge Island is currently off in Cursor-Only mode. Click below to enable and see it expand live on your desktop.")
-                    : L10n.t("看屏幕边缘：完整原生全彩灵动岛已实机展开并演示拖出分屏。平时它收成细胶囊并留未读红点，移入即可展开。", "Look at your screen edge: your full-color Edge Island just expanded live to demo drag-to-split. At rest it stays slim with unread badges.")
+                L10n.t(
+                    "边缘岛默认关闭，演示结束后会自动收起。平时收于屏幕顶边，需要时可在「设置 > 双岛」随时开启。",
+                    "Edge Island stays off by default and closes after this demo. Enable anytime in Settings > Islands."
+                )
             )
             .font(.system(size: 11.5))
             .foregroundStyle(.secondary)
@@ -1119,19 +1119,10 @@ public struct OnboardingPermissionView: View {
             HStack(spacing: 8) {
                 Button {
                     OnboardingAudioFeedback.shared.playOptionSelect(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
-                    if isRadialOnly {
-                        coordinator.setDockShape(.dynamicIsland)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                            coordinator.pulseEdgeIslandForOnboarding()
-                        }
-                    } else {
-                        coordinator.pulseEdgeIslandForOnboarding()
-                    }
+                    coordinator.pulseEdgeIslandForOnboarding(duration: 5.4, closeEdgeIslandOnStop: true)
                 } label: {
                     Label(
-                        isRadialOnly
-                            ? L10n.t("启用并实机演示边缘岛", "Enable & Demo Edge Island")
-                            : (showcaseRunning ? L10n.t("正在桌面实机演示...", "Live Demo Running...") : L10n.t("再看一遍实机演示", "Replay Live Demo")),
+                        showcaseRunning ? L10n.t("演示中...", "Showing...") : L10n.t("再看一遍", "Replay Demo"),
                         systemImage: showcaseRunning ? "dot.radiowaves.left.and.right" : "sparkles"
                     )
                     .font(.system(size: 11.5, weight: .medium))
@@ -1148,7 +1139,7 @@ public struct OnboardingPermissionView: View {
                     advanceStep(fromAffirmedPractice: true)
                 } label: {
                     HStack(spacing: 5) {
-                        Text(L10n.t("了解了，下一步", "Got It, Next"))
+                        Text(L10n.t("下一步", "Next"))
                             .font(.system(size: 12, weight: .semibold))
                         Image(systemName: "arrow.right")
                             .font(.system(size: 10.5, weight: .semibold))
@@ -1162,10 +1153,9 @@ public struct OnboardingPermissionView: View {
             }
         }
         .onAppear {
-            guard coordinator.settings.dockShape == .dynamicIsland else { return }
             scheduleStepDemo(delay: 0.16) {
                 guard currentStep == .edgeIslandTour else { return }
-                coordinator.pulseEdgeIslandForOnboarding()
+                coordinator.pulseEdgeIslandForOnboarding(duration: 5.4, closeEdgeIslandOnStop: true)
             }
         }
         .onDisappear {
@@ -1198,7 +1188,7 @@ public struct OnboardingPermissionView: View {
                 Image(systemName: bonusTopBarTriggered ? "checkmark.circle.fill" : "arrow.up.to.line")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(bonusTopBarTriggered ? successGreen : accentBlue)
-                Text(L10n.t("顶进菜单栏出 5 卡顶栏与 100% 全屏（双击标题栏还原）", "Menu bar hosts Top Snap Bar & Full Screen (double-click exits)"))
+                Text(L10n.t("拖窗至顶边出分屏栏，全屏双击顶栏还原", "Drag to top edge for Snap Bar; double-click titlebar exits"))
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -1281,10 +1271,10 @@ public struct OnboardingPermissionView: View {
                 .animation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.62), value: finaleAppeared)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.t("上手完成，随时开飞", "All Set and Ready"))
+                    Text(L10n.t("上手完成", "You're All Set"))
                         .font(.system(size: 19.5, weight: .semibold))
                         .tracking(-0.4)
-                    Text(L10n.t("核心招式已就位，你的桌面工作流已装配完毕", "Your workspace is tuned with real Dock & frequency apps"))
+                    Text(L10n.t("常用应用已就位，边缘岛已保持关闭", "Ready to go — Edge Island stays off by default"))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -1605,6 +1595,9 @@ public struct OnboardingPermissionView: View {
         isViewAlive = false
         cancelAllScheduledOnboardingTasks()
         coordinator.stopAllOnboardingShowcases()
+        if coordinator.settings.dockShape != .radialOnly {
+            coordinator.setDockShape(.radialOnly)
+        }
         coordinator.updateSettings {
             $0.hasCompletedOnboarding = true
         }

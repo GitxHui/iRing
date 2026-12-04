@@ -1371,7 +1371,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
     public static let currentSettingsVersion: Int = 5
 
     public var settingsVersion: Int = StageSettings.currentSettingsVersion
-    public var dockShape: DockShapeMode = .dynamicIsland
+    public var dockShape: DockShapeMode = .radialOnly
     public var dockPosition: DockEdgePosition = .bottom
     public var dockWidth: Double = 64
     public var customDockHeight: Double? = nil
@@ -2220,7 +2220,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let decodedVersion = try c.decodeIfPresent(Int.self, forKey: .settingsVersion) ?? 2
         self.settingsVersion = decodedVersion
-        self.dockShape = try c.decodeIfPresent(DockShapeMode.self, forKey: .dockShape) ?? .dynamicIsland
+        self.dockShape = try c.decodeIfPresent(DockShapeMode.self, forKey: .dockShape) ?? (decodedVersion >= 5 ? .radialOnly : .dynamicIsland)
         self.dockPosition = try c.decodeIfPresent(DockEdgePosition.self, forKey: .dockPosition) ?? .bottom
         self.iconSize = try c.decodeIfPresent(Double.self, forKey: .iconSize) ?? 44
         self.dockWidth = try c.decodeIfPresent(Double.self, forKey: .dockWidth) ?? 64
