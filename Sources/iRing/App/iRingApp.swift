@@ -64,6 +64,9 @@ final class iRingAppDelegate: NSObject, NSApplicationDelegate {
         }
         loopRadialController = LoopRadialController(coordinator: coordinator)
         windowDragSnapController = WindowDragSnapController(coordinator: coordinator)
+        coordinator.onOnboardingTopBarShowcaseChanged = { [weak self] active in
+            self?.windowDragSnapController.setOnboardingTopBarShowcase(active: active)
+        }
         coordinator.onOpenAppRingForFillFrame = { [weak self] frameQuartz, screenID, anchorAppKit, excludingBundleID in
             self?.loopRadialController.openAppRingToFill(
                 frameQuartz: frameQuartz,

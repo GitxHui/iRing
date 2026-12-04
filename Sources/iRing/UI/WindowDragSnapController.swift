@@ -179,6 +179,9 @@ public final class WindowDragSnapController {
     private var snapAssistHideWork: DispatchWorkItem?
     private var dividerHideWork: DispatchWorkItem?
     private var dividerPulseHideWork: DispatchWorkItem?
+    private var isOnboardingTopBarDemoActive: Bool = false
+    private var onboardingTopBarDemoWorkItems: [DispatchWorkItem] = []
+    private var onboardingTopBarCalloutPanel: NSPanel?
 
     private let topBarPadX: CGFloat = 20
     private let topBarPadTop: CGFloat = 8
@@ -668,6 +671,9 @@ public final class WindowDragSnapController {
             if originMoved >= 3.0 {
                 isDraggingWindow = true
                 coordinator.isExternalWindowDragActive = true
+                if isOnboardingTopBarDemoActive {
+                    coordinator.stopTopSnapBarOnboardingShowcase()
+                }
                 if let pair = activeSplitPair,
                    (pair.leftWindowNumber == candidateWindowNumber || pair.rightWindowNumber == candidateWindowNumber) {
                     clearActiveSplitPair()
@@ -1807,11 +1813,13 @@ public final class WindowDragSnapController {
         topBarPendingDelay = .infinity
     }
 
-    private func showTopSnapBar(on screen: DisplayGeometry.ScreenInfo) {
+    private func showTopSnapBar(on screen: DisplayGeometry.ScreenInfo, isOnboardingDemo: Bool = false) {
         cancelPendingTopBarShow()
         topBarHideWork?.cancel()
         topBarHideWork = nil
-        coordinator.onboardingTopBarSeenCount &+= 1
+        if !isOnboardingDemo {
+            coordinator.onboardingTopBarSeenCount &+= 1
+        }
 
         let barQ = DisplayGeometry.topSnapBarFrameQuartz(on: screen)
         barScreen = screen
@@ -1867,6 +1875,104 @@ public final class WindowDragSnapController {
         }
         topBarHideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
+    }
+
+    // MARK: - Onboarding Live Top Snap Bar Showcase
+
+    public func setOnboardingTopBarShowcase(active: Bool) {
+        for item in onboardingTopBarDemoWorkItems {
+            item.cancel()
+        }
+        onboardingTopBarDemoWorkItems.removeAll()
+        onboardingTopBarCalloutPanel?.orderOut(nil)
+        onboardingTopBarCalloutPanel?.contentView = nil
+        onboardingTopBarCalloutPanel = nil
+
+        guard active else {
+            if isOnboardingTopBarDemoActive {
+                isOnboardingTopBarDemoActive = false
+                hideTopSnapBar()
+                hidePreview()
+            }
+            return
+        }
+
+        guard !isDraggingWindow else { return }
+
+        let screens = DisplayGeometry.allScreens()
+        let primaryH = DisplayGeometry.primaryScreenHeight()
+        let mouseAppKit = NSEvent.mouseLocation
+        let mouseQuartz = CGPoint(x: mouseAppKit.x, y: primaryH - mouseAppKit.y)
+        let targetScreen = DisplayGeometry.screen(containingQuartzPoint: mouseQuartz, screens: screens)
+            ?? coordinator.resolvedScreen()
+            ?? screens.first
+        guard let screen = targetScreen else { return }
+
+        isOnboardingTopBarDemoActive = true
+        showTopSnapBar(on: screen, isOnboardingDemo: true)
+
+        let barQ = DisplayGeometry.topSnapBarFrameQuartz(on: screen)
+        let barAppKit = DisplayGeometry.quartzToAppKit(barQ, primaryHeight: primaryH)
+        let calloutSize = CGSize(width: 416, height: 62)
+        let visAppKit = screen.frameAppKit
+        let calloutX = min(
+            max(round(barAppKit.midX - calloutSize.width * 0.5), visAppKit.minX + 16),
+            visAppKit.maxX - calloutSize.width - 16
+        )
+        let calloutY = round(barAppKit.minY - calloutSize.height - 10)
+        let calloutRect = CGRect(origin: CGPoint(x: calloutX, y: calloutY), size: calloutSize)
+
+        let isDark: Bool = switch coordinator.settings.appearanceMode {
+        case .dark: true
+        case .light: false
+        case .system: NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
+
+        let calloutPanel = WindowDragOverlayPanel(
+            contentRect: calloutRect,
+            level: NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2)
+        )
+        calloutPanel.contentView = Self.makeHost(
+            OnboardingTopSnapBarCalloutView(isDark: isDark)
+                .frame(width: calloutRect.width, height: calloutRect.height)
+        )
+        onboardingTopBarCalloutPanel = calloutPanel
+        calloutPanel.alphaValue = 0
+        calloutPanel.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.22
+            calloutPanel.animator().alphaValue = 1
+        }
+
+        let stages: [(delay: TimeInterval, zone: DisplayGeometry.WindowSnapZone)] = [
+            (0.55, .leftHalf),
+            (1.90, .fullScreen),
+            (3.35, .topRightQuarter)
+        ]
+
+        for step in stages {
+            let item = DispatchWorkItem { [weak self] in
+                guard let self, self.isOnboardingTopBarDemoActive else { return }
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.80)) {
+                    self.state.hoveredBarZone = step.zone
+                }
+                let targetQ = DisplayGeometry.windowSnapFrameQuartz(
+                    for: step.zone,
+                    on: screen,
+                    outerMargin: self.snapOuterMargin,
+                    splitGap: self.snapSplitGap
+                )
+                self.updatePreview(targetFrameQuartz: targetQ, on: screen)
+            }
+            onboardingTopBarDemoWorkItems.append(item)
+            DispatchQueue.main.asyncAfter(deadline: .now() + step.delay, execute: item)
+        }
+
+        let finishItem = DispatchWorkItem { [weak self] in
+            self?.coordinator.stopTopSnapBarOnboardingShowcase()
+        }
+        onboardingTopBarDemoWorkItems.append(finishItem)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.75, execute: finishItem)
     }
 
     private func updatePreview(targetFrameQuartz: CGRect, on screenInfo: DisplayGeometry.ScreenInfo) {
@@ -2802,5 +2908,45 @@ private struct SplitDividerGuideView: View {
         }
         .ignoresSafeArea()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct OnboardingTopSnapBarCalloutView: View {
+    let isDark: Bool
+
+    var body: some View {
+        let accentBlue = isDark
+            ? Color(red: 0.16, green: 0.59, blue: 1.0)
+            : Color(red: 0.0, green: 0.40, blue: 0.80)
+        let bg = isDark ? Color(red: 0.055, green: 0.067, blue: 0.090) : Color.white
+        let border = isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.12)
+
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.up.circle.fill")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(accentBlue)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L10n.t("这就是果味顶部分屏导航栏", "This Is Your Liquid Glass Top Snap Bar"))
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .tracking(-0.3)
+                    .foregroundStyle(isDark ? Color.white : Color.primary)
+                Text(L10n.t("拖窗顶进菜单栏滑出 5 布局，落中间 100% 全屏（双击标题栏可还原）", "Push pointer into menu bar for 5 layouts & 100% Full Screen (double-click titlebar exits)"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(isDark ? Color.white.opacity(0.72) : Color.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(bg.opacity(isDark ? 0.84 : 0.88)))
+                .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(border, lineWidth: 1))
+        )
+        .shadow(color: .black.opacity(0.28), radius: 16, y: 6)
+        .allowsHitTesting(false)
     }
 }

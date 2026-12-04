@@ -46,6 +46,7 @@ public final class StageCoordinator: ObservableObject {
     @Published public var onboardingSlotFillCount: Int = 0
     @Published public var onboardingTopBarSeenCount: Int = 0
     @Published public var onboardingEdgeIslandHighlightActive: Bool = false
+    @Published public var onboardingTopBarShowcaseActive: Bool = false
 
     // MARK: - Computed Display Lists (Decoupled Island & Ring Layers)
 
@@ -352,6 +353,7 @@ public final class StageCoordinator: ObservableObject {
     public var onOpenAddAppRequested: ((AppManagerTab) -> Void)?
     public var onReplayOnboardingRequested: (() -> Void)?
     public var onOnboardingEdgeIslandShowcaseChanged: ((Bool) -> Void)?
+    public var onOnboardingTopBarShowcaseChanged: ((Bool) -> Void)?
     public var onAccessibilityTrustChanged: ((Bool) -> Void)?
 
     // MARK: - Services
@@ -369,6 +371,7 @@ public final class StageCoordinator: ObservableObject {
     private var saveWorkItem: DispatchWorkItem?
     private var pendingHideWork: DispatchWorkItem?
     private var onboardingEdgeShowcaseWorkItem: DispatchWorkItem?
+    private var onboardingTopBarShowcaseWorkItem: DispatchWorkItem?
     private var onboardingDidTemporarilyUnhideStage: Bool = false
     private var switchInFlightUntil: TimeInterval = 0
     private var windowAlignGeneration: UInt64 = 0
@@ -1765,6 +1768,31 @@ public final class StageCoordinator: ObservableObject {
             onboardingDidTemporarilyUnhideStage = false
             isStageHidden = true
             onDockVisibilityShouldChange?(false)
+        }
+    }
+
+    public func previewTopSnapBarForOnboarding(duration: TimeInterval = 5.0) {
+        onboardingTopBarShowcaseWorkItem?.cancel()
+        onboardingTopBarShowcaseWorkItem = nil
+
+        onboardingTopBarShowcaseActive = true
+        onOnboardingTopBarShowcaseChanged?(true)
+
+        let work = DispatchWorkItem { [weak self] in
+            self?.stopTopSnapBarOnboardingShowcase()
+        }
+        onboardingTopBarShowcaseWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+    }
+
+    public func stopTopSnapBarOnboardingShowcase() {
+        onboardingTopBarShowcaseWorkItem?.cancel()
+        onboardingTopBarShowcaseWorkItem = nil
+
+        let wasActive = onboardingTopBarShowcaseActive
+        onboardingTopBarShowcaseActive = false
+        if wasActive {
+            onOnboardingTopBarShowcaseChanged?(false)
         }
     }
 

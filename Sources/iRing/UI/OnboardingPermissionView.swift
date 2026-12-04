@@ -412,13 +412,17 @@ public struct OnboardingPermissionView: View {
     // Sub-check completion states
     @State private var doneAppRingSwitch: Bool = false
     @State private var doneSplitRingSnap: Bool = false
+    @State private var summonedAppRingHint: Bool = false
+    @State private var summonedSplitRingHint: Bool = false
     @State private var doneCursorIslandWake: Bool = false
     @State private var doneDragEdgeSnap: Bool = false
     @State private var doneSlotFill: Bool = false
     @State private var bonusTopBarTriggered: Bool = false
 
-    // Completion wave pulse & advance guards
+    // Completion wave pulse, finale celebration & advance guards
     @State private var stepCompletionWave: Bool = false
+    @State private var finaleAppeared: Bool = false
+    @State private var finaleHaloExpanded: Bool = false
     @State private var pendingAdvanceWork: DispatchWorkItem? = nil
 
     public init(
@@ -469,7 +473,7 @@ public struct OnboardingPermissionView: View {
                     .transition(.opacity)
             }
 
-            Group {
+            ZStack {
                 switch currentStep {
                 case .start:
                     startCardView
@@ -505,13 +509,16 @@ public struct OnboardingPermissionView: View {
             .blur(radius: stepBlur)
             .transition(
                 .asymmetric(
-                    insertion: .scale(scale: 0.96).combined(with: .opacity),
-                    removal: .scale(scale: 0.97).combined(with: .opacity)
+                    insertion: .move(edge: navForward ? .trailing : .leading)
+                        .combined(with: .scale(scale: 0.96))
+                        .combined(with: .opacity),
+                    removal: .scale(scale: 0.96).combined(with: .opacity)
                 )
             )
         }
         .frame(width: targetSize.width, height: targetSize.height)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: currentStep)
         .preferredColorScheme(isDark ? .dark : .light)
         .onAppear {
             permissionUnlocked = coordinator.isAccessibilityTrusted
@@ -529,6 +536,7 @@ public struct OnboardingPermissionView: View {
             pendingAdvanceWork = nil
             inputMonitor.stop()
             coordinator.stopEdgeIslandOnboardingShowcase()
+            coordinator.stopTopSnapBarOnboardingShowcase()
         }
         .task(id: currentStep) {
             stepEnteredAt = Date()
@@ -550,32 +558,40 @@ public struct OnboardingPermissionView: View {
         }
         .onChange(of: coordinator.onboardingAppRingSwitchCount) { _, newVal in
             guard currentStep == .ringPractice, !doneAppRingSwitch, newVal > baseAppRingSwitch else { return }
+            summonedAppRingHint = false
             markCheck { doneAppRingSwitch = true }
             checkRingPracticeComplete()
         }
         .onChange(of: coordinator.onboardingAppRingSummonCount) { _, newVal in
             guard currentStep == .ringPractice, !doneAppRingSwitch, newVal > baseAppRingSummon else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            withAnimation(.easeOut(duration: 0.18)) {
+                summonedAppRingHint = true
+            }
+            // Wait for user to actually pick an icon and release; generous 2.8s safety fallback if opened/closed repeatedly.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) {
                 guard currentStep == .ringPractice, !doneAppRingSwitch else { return }
+                summonedAppRingHint = false
                 markCheck { doneAppRingSwitch = true }
                 checkRingPracticeComplete()
             }
         }
         .onChange(of: coordinator.onboardingSplitRingCompleteCount) { _, newVal in
             guard currentStep == .ringPractice, !doneSplitRingSnap, newVal > baseSplitRingComplete else { return }
+            summonedSplitRingHint = false
             markCheck { doneSplitRingSnap = true }
             checkRingPracticeComplete()
         }
         .onChange(of: coordinator.onboardingSplitRingSummonCount) { _, newVal in
             if currentStep == .ringPractice && !doneSplitRingSnap && newVal > baseSplitRingSummon {
-                // Wait briefly for commit, or reward if user summoned split ring directly
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    summonedSplitRingHint = true
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
                     guard currentStep == .ringPractice, !doneSplitRingSnap else { return }
+                    summonedSplitRingHint = false
                     markCheck { doneSplitRingSnap = true }
                     checkRingPracticeComplete()
                 }
-            } else if currentStep == .edgeIslandTour && newVal > baseSplitRingSummon {
-                advanceStep(fromAffirmedPractice: true)
             }
         }
         .onChange(of: coordinator.onboardingCursorIslandHoverCount) { _, newVal in
@@ -956,15 +972,19 @@ public struct OnboardingPermissionView: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 4) {
                 practiceCheckRow(
                     index: "1",
-                    text: L10n.t("呼出圆环并指向松手，切换一个真实高频应用", "Summon the ring and release on a frequent app"),
+                    text: summonedAppRingHint && !doneAppRingSwitch
+                        ? L10n.t("已打开圆环！指向任意应用松手即切换（可双指滑缩放）", "Ring open! Point to any app and release (scroll to resize)")
+                        : L10n.t("呼出圆环并指向松手，切换一个真实高频应用", "Summon the ring and release on a frequent app"),
                     completed: doneAppRingSwitch
                 )
                 practiceCheckRow(
                     index: "2",
-                    text: L10n.t("圆环内切入分屏环，把当前真实窗口分屏一次", "Enter Split Ring and tile your active window"),
+                    text: summonedSplitRingHint && !doneSplitRingSnap
+                        ? L10n.t("已进入分屏环！滑选左/右/四角松手即可分屏", "Split Ring open! Point left, right or corner and release")
+                        : L10n.t("圆环内切入分屏环，把当前真实窗口分屏一次（滚轮可 45%~100% 缩放）", "Enter Split Ring to tile your active window (scroll 45%–100% to resize)"),
                     completed: doneSplitRingSnap
                 )
             }
@@ -1091,10 +1111,12 @@ public struct OnboardingPermissionView: View {
         }
     }
 
-    // MARK: - Step 5: Real Drag Snap + Open-Slot Fill + Top Snap Bar Pointer
+    // MARK: - Step 5: Real Drag Snap + Open-Slot Fill + Live Top Snap Bar Showcase
 
     private var dragSplitPracticeColumn: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let topBarRunning = coordinator.onboardingTopBarShowcaseActive
+
+        return VStack(alignment: .leading, spacing: 6) {
             VStack(alignment: .leading, spacing: 4.5) {
                 practiceCheckRow(
                     index: "1",
@@ -1112,7 +1134,7 @@ public struct OnboardingPermissionView: View {
                 Image(systemName: bonusTopBarTriggered ? "checkmark.circle.fill" : "arrow.up.to.line")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(bonusTopBarTriggered ? successGreen : accentBlue)
-                Text(L10n.t("拖窗顶进菜单栏可呼出 5 布局顶栏与 100% 全屏（全屏后双击标题栏可还原）", "Push pointer into menu bar for 5-layout Top Bar & Full Screen (double-click titlebar to restore)"))
+                Text(L10n.t("顶进菜单栏出 5 卡顶栏与 100% 全屏（双击标题栏还原）", "Menu bar hosts Top Snap Bar & Full Screen (double-click exits)"))
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -1121,29 +1143,67 @@ public struct OnboardingPermissionView: View {
 
                 Button {
                     OnboardingAudioFeedback.shared.playOptionSelect(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
+                    coordinator.previewTopSnapBarForOnboarding()
+                } label: {
+                    Label(
+                        topBarRunning ? L10n.t("顶栏演示中...", "Showing Bar...") : L10n.t("演示顶栏", "Demo Top Bar"),
+                        systemImage: topBarRunning ? "dot.radiowaves.left.and.right" : "menubar.dock.rectangle"
+                    )
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(accentBlue)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(accentBlue.opacity(topBarRunning ? 0.18 : 0.11), in: Capsule())
+                }
+                .buttonStyle(OnboardingPressButtonStyle())
+
+                Button {
+                    coordinator.stopTopSnapBarOnboardingShowcase()
+                    OnboardingAudioFeedback.shared.playOptionSelect(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
                     let home = FileManager.default.homeDirectoryForCurrentUser
                     let cfg = NSWorkspace.OpenConfiguration()
                     cfg.activates = true
                     NSWorkspace.shared.open(home, configuration: cfg, completionHandler: nil)
                 } label: {
-                    Text(L10n.t("开个访达窗口试试", "Open Finder"))
+                    Text(L10n.t("开个访达", "Open Finder"))
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(accentBlue)
+                        .foregroundStyle(.primary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3.5)
-                        .background(accentBlue.opacity(0.11), in: Capsule())
+                        .background(Color.primary.opacity(0.08), in: Capsule())
                 }
                 .buttonStyle(OnboardingPressButtonStyle())
             }
+        }
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+                guard currentStep == .dragSplitPractice, !doneDragEdgeSnap else { return }
+                coordinator.previewTopSnapBarForOnboarding(duration: 4.8)
+            }
+        }
+        .onDisappear {
+            coordinator.stopTopSnapBarOnboardingShowcase()
         }
     }
 
     // MARK: - Finale Card
 
     private var finaleCardView: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let pills: [(icon: String, label: String, active: Bool)] = [
+            ("circle.hexagongrid.fill", L10n.t("快捷圆环", "Loop Ring"), doneAppRingSwitch || doneSplitRingSnap),
+            ("capsule.fill", L10n.t("光标岛", "Cursor Island"), doneCursorIslandWake),
+            ("dock.rectangle", L10n.t("边缘灵动岛", "Edge Island"), true),
+            ("rectangle.split.2x1.fill", L10n.t("拖拽与补位", "Snap & Fill"), doneDragEdgeSnap || doneSlotFill)
+        ]
+
+        return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 ZStack {
+                    Circle()
+                        .stroke(successGreen.opacity(finaleHaloExpanded ? 0.0 : 0.55), lineWidth: 2.5)
+                        .frame(width: finaleHaloExpanded ? 70 : 44, height: finaleHaloExpanded ? 70 : 44)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.75), value: finaleHaloExpanded)
+
                     Circle()
                         .fill(successGreen.opacity(0.16))
                         .frame(width: 44, height: 44)
@@ -1151,6 +1211,8 @@ public struct OnboardingPermissionView: View {
                         .font(.system(size: 22, weight: .semibold))
                         .foregroundStyle(successGreen)
                 }
+                .scaleEffect(finaleAppeared ? 1.0 : 0.58)
+                .animation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.62), value: finaleAppeared)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L10n.t("上手完成，随时开飞", "All Set and Ready"))
@@ -1163,10 +1225,23 @@ public struct OnboardingPermissionView: View {
             }
 
             HStack(spacing: 8) {
-                unlockedSummaryPill(icon: "circle.hexagongrid.fill", label: L10n.t("快捷圆环", "Loop Ring"), active: doneAppRingSwitch || doneSplitRingSnap)
-                unlockedSummaryPill(icon: "capsule.fill", label: L10n.t("光标岛", "Cursor Island"), active: doneCursorIslandWake)
-                unlockedSummaryPill(icon: "dock.rectangle", label: L10n.t("边缘灵动岛", "Edge Island"), active: true)
-                unlockedSummaryPill(icon: "rectangle.split.2x1.fill", label: L10n.t("拖拽与补位", "Snap & Fill"), active: doneDragEdgeSnap || doneSlotFill)
+                ForEach(Array(pills.enumerated()), id: \.offset) { idx, item in
+                    unlockedSummaryPill(icon: item.icon, label: item.label, active: item.active)
+                        .opacity(finaleAppeared ? 1.0 : 0.0)
+                        .offset(y: finaleAppeared ? 0 : 8)
+                        .animation(
+                            reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.78).delay(Double(idx) * 0.055),
+                            value: finaleAppeared
+                        )
+                }
+            }
+            .onAppear {
+                finaleAppeared = false
+                finaleHaloExpanded = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                    finaleAppeared = true
+                    finaleHaloExpanded = true
+                }
             }
 
             VStack(alignment: .leading, spacing: 5) {
@@ -1384,6 +1459,11 @@ public struct OnboardingPermissionView: View {
         if currentStep == .edgeIslandTour {
             coordinator.stopEdgeIslandOnboardingShowcase()
         }
+        if currentStep == .dragSplitPractice {
+            coordinator.stopTopSnapBarOnboardingShowcase()
+        }
+        summonedAppRingHint = false
+        summonedSplitRingHint = false
 
         guard let next = OnboardingStep(rawValue: currentStep.rawValue + 1) else {
             finishOnboardingAndClose(openSettingsAfter: false)
@@ -1431,6 +1511,11 @@ public struct OnboardingPermissionView: View {
 
         if next == .finale {
             OnboardingAudioFeedback.shared.playFinale(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
+            if !reduceMotion {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                    OnboardingFinaleRippleController.playAtCursor(accent: accentBlue)
+                }
+            }
         }
     }
 
@@ -1438,6 +1523,7 @@ public struct OnboardingPermissionView: View {
         pendingAdvanceWork?.cancel()
         pendingAdvanceWork = nil
         coordinator.stopEdgeIslandOnboardingShowcase()
+        coordinator.stopTopSnapBarOnboardingShowcase()
         coordinator.updateSettings {
             $0.hasCompletedOnboarding = true
         }
@@ -1561,7 +1647,7 @@ private struct OnboardingMicroStageView: View {
 
     var body: some View {
         TimelineView(.animation(paused: reduceMotion)) { context in
-            let cycle = reduceMotion ? 1.4 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3.6)
+            let cycle = reduceMotion ? 1.4 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 4.5)
             Canvas { ctx, size in
                 switch kind {
                 case .ring:
@@ -1579,18 +1665,28 @@ private struct OnboardingMicroStageView: View {
 
     private func drawRingStage(ctx: GraphicsContext, size: CGSize, t: Double) {
         let center = CGPoint(x: size.width * 0.50, y: size.height * 0.50)
-        // Phase 0..1.8: App switcher ring; 1.8..3.6: Split ring left half highlight
-        let isSplitPhase = t >= 1.8
-        let ringRadius: CGFloat = min(size.width, size.height) * 0.30
-        let appear = min(1.0, (t.truncatingRemainder(dividingBy: 1.8)) / 0.28)
-        let scale = 0.85 + 0.15 * (1.0 - pow(1.0 - appear, 3.0))
+        // Phase 0 (0..1.5s): App switcher ring with highlighted radial wedge
+        // Phase 1 (1.5..3.0s): Split ring left-half preview
+        // Phase 2 (3.0..4.5s): Continuous 55% -> 92% scroll resize wave
+        let phase = Int(t / 1.5) % 3
+        let localT = t.truncatingRemainder(dividingBy: 1.5)
+        let ringRadius: CGFloat = min(size.width, size.height) * 0.29
+        let appear = min(1.0, localT / 0.25)
+        let scale = 0.86 + 0.14 * (1.0 - pow(1.0 - appear, 3.0))
 
-        // Split desktop preview during split phase
-        if isSplitPhase {
+        if phase == 1 {
             let desktop = CGRect(x: 10, y: 10, width: size.width - 20, height: size.height - 20)
             let half = CGRect(x: desktop.minX + 3, y: desktop.minY + 3, width: desktop.width * 0.48, height: desktop.height - 6)
             ctx.fill(RoundedRectangle(cornerRadius: 6).path(in: half), with: .color(accentBlue.opacity(0.22)))
             ctx.stroke(RoundedRectangle(cornerRadius: 6).path(in: half), with: .color(accentBlue.opacity(0.85)), lineWidth: 1.2)
+        } else if phase == 2 {
+            let resizeP = min(1.0, max(0.0, (localT - 0.15) / 1.05))
+            let ratio = 0.56 + 0.34 * CGFloat(0.5 - 0.5 * cos(resizeP * .pi))
+            let w = (size.width - 24) * ratio
+            let h = (size.height - 24) * ratio
+            let previewWin = CGRect(x: center.x - w * 0.5, y: center.y - h * 0.5, width: w, height: h)
+            ctx.fill(RoundedRectangle(cornerRadius: 7).path(in: previewWin), with: .color(accentBlue.opacity(0.18)))
+            ctx.stroke(RoundedRectangle(cornerRadius: 7).path(in: previewWin), with: .color(accentBlue.opacity(0.82)), lineWidth: 1.2)
         }
 
         // Base ring track
@@ -1606,42 +1702,57 @@ private struct OnboardingMicroStageView: View {
             lineWidth: 13
         )
 
+        // Sweeping active wedge arc
+        let selectedIdx = phase == 1 ? 4 : (phase == 2 ? 2 : 1)
+        let selAngle = -Double.pi / 2 + Double(selectedIdx) * (2.0 * .pi / 6.0)
+        var wedge = Path()
+        wedge.addArc(
+            center: center,
+            radius: ringRadius * scale,
+            startAngle: Angle(radians: selAngle - .pi / 6.0),
+            endAngle: Angle(radians: selAngle + .pi / 6.0),
+            clockwise: false
+        )
+        ctx.stroke(wedge, with: .color(accentBlue.opacity(0.45)), style: StrokeStyle(lineWidth: 14, lineCap: .round))
+
         // 6 sector nodes
         let nodeColors: [Color] = [.blue, .cyan, .indigo, .teal, .mint, accentBlue]
-        let selectedIdx = isSplitPhase ? 3 : 1
         for i in 0..<6 {
             let angle = -Double.pi / 2 + Double(i) * (2.0 * .pi / 6.0)
             let r = ringRadius * scale
             let pt = CGPoint(x: center.x + CGFloat(cos(angle)) * r, y: center.y + CGFloat(sin(angle)) * r)
             let isSel = (i == selectedIdx)
-            let dotR: CGFloat = isSel ? 7.0 : 5.2
+            let dotR: CGFloat = isSel ? 7.4 : 5.0
             let nodeRect = CGRect(x: pt.x - dotR, y: pt.y - dotR, width: dotR * 2, height: dotR * 2)
             ctx.fill(
                 Circle().path(in: nodeRect),
-                with: .color(isSplitPhase ? (isSel ? accentBlue : Color.gray.opacity(0.45)) : nodeColors[i].opacity(isSel ? 1.0 : 0.72))
+                with: .color(phase == 1 ? (isSel ? accentBlue : Color.gray.opacity(0.45)) : nodeColors[i].opacity(isSel ? 1.0 : 0.72))
             )
             if isSel {
-                ctx.stroke(Circle().path(in: nodeRect.insetBy(dx: -2, dy: -2)), with: .color(.white.opacity(0.85)), lineWidth: 1.4)
+                ctx.stroke(Circle().path(in: nodeRect.insetBy(dx: -2, dy: -2)), with: .color(.white.opacity(0.88)), lineWidth: 1.4)
             }
         }
 
         // Moving pointer toward selected sector
-        let targetAngle = -Double.pi / 2 + Double(selectedIdx) * (2.0 * .pi / 6.0)
-        let pull = min(1.0, max(0.0, (t.truncatingRemainder(dividingBy: 1.8) - 0.3) / 0.55))
+        let pull = min(1.0, max(0.0, (localT - 0.20) / 0.55))
         let pDist = (ringRadius * 0.78) * CGFloat(pull)
-        let pointerPt = CGPoint(x: center.x + CGFloat(cos(targetAngle)) * pDist, y: center.y + CGFloat(sin(targetAngle)) * pDist)
+        let pointerPt = CGPoint(x: center.x + CGFloat(cos(selAngle)) * pDist, y: center.y + CGFloat(sin(selAngle)) * pDist)
         drawMiniPointer(ctx: ctx, at: pointerPt)
     }
 
     private func drawCursorIslandStage(ctx: GraphicsContext, size: CGSize, t: Double) {
         let pW: CGFloat = 136
         let pH: CGFloat = 58
-        let box = CGRect(x: (size.width - pW) * 0.5, y: (size.height - pH) * 0.52, width: pW, height: pH)
+        let popIn = min(1.0, t / 0.30)
+        let popScale = 0.88 + 0.12 * (1.0 - pow(1.0 - popIn, 3.0))
+        let scaledW = pW * CGFloat(popScale)
+        let scaledH = pH * CGFloat(popScale)
+        let box = CGRect(x: (size.width - scaledW) * 0.5, y: (size.height - scaledH) * 0.52, width: scaledW, height: scaledH)
 
         // Pill shell
         let shell = RoundedRectangle(cornerRadius: 15, style: .continuous).path(in: box)
-        ctx.fill(shell, with: .color(isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)))
-        ctx.stroke(shell, with: .color(isDark ? Color.white.opacity(0.22) : Color.black.opacity(0.14)), lineWidth: 0.9)
+        ctx.fill(shell, with: .color(isDark ? Color.white.opacity(0.08 * popIn) : Color.black.opacity(0.06 * popIn)))
+        ctx.stroke(shell, with: .color(isDark ? Color.white.opacity(0.24 * popIn) : Color.black.opacity(0.14 * popIn)), lineWidth: 0.9)
 
         // Divider
         let divRect = CGRect(x: box.minX + 12, y: box.midY, width: box.width - 24, height: 0.8)
@@ -1653,29 +1764,35 @@ private struct OnboardingMicroStageView: View {
             let ix = box.minX + 20 + CGFloat(i) * 26
             let iy = box.minY + 8
             let r = CGRect(x: ix, y: iy, width: 18, height: 18)
-            ctx.fill(RoundedRectangle(cornerRadius: 5).path(in: r), with: .color(colors[i]))
+            ctx.fill(RoundedRectangle(cornerRadius: 5).path(in: r), with: .color(colors[i].opacity(popIn)))
         }
 
-        // Bottom row: dormant dark icons -> hover wakes index 1 into vivid color
-        let hoverProgress = max(0.0, min(1.0, (t - 0.9) / 1.4))
-        let activeIdx = hoverProgress > 0.25 && hoverProgress < 0.92 ? 1 : -1
+        // Bottom row: smooth multi-icon dormant-to-vivid hover wave
+        let dormantColors: [Color] = [.purple, .pink, .mint, .indigo]
+        let sweep = max(0.0, min(1.0, (t - 0.55) / 3.1))
+        let ptrX = box.minX + 22 + CGFloat(sweep) * 90
+        let ptrY = box.midY + 16
         for i in 0..<4 {
             let ix = box.minX + 28 + CGFloat(i) * 22
             let iy = box.midY + 7
-            let r = CGRect(x: ix, y: iy, width: 15, height: 15)
-            let awake = (i == activeIdx)
+            let centerX = ix + 7.5
+            let dist = abs(ptrX - centerX)
+            let wake = max(0.0, min(1.0, 1.0 - Double(dist) / 22.0))
+            let s = 15.0 + 3.2 * CGFloat(wake)
+            let r = CGRect(x: centerX - s * 0.5, y: iy + 7.5 - s * 0.5, width: s, height: s)
             ctx.fill(
                 RoundedRectangle(cornerRadius: 4.5).path(in: r),
-                with: .color(awake ? Color.pink : Color.gray.opacity(isDark ? 0.36 : 0.42))
+                with: .color(Color.gray.opacity((isDark ? 0.36 : 0.42) * (1.0 - wake)))
             )
-            if awake {
-                ctx.stroke(RoundedRectangle(cornerRadius: 4.5).path(in: r.insetBy(dx: -1.5, dy: -1.5)), with: .color(.white.opacity(0.8)), lineWidth: 1)
+            ctx.fill(
+                RoundedRectangle(cornerRadius: 4.5).path(in: r),
+                with: .color(dormantColors[i].opacity(wake))
+            )
+            if wake > 0.25 {
+                ctx.stroke(RoundedRectangle(cornerRadius: 4.5).path(in: r.insetBy(dx: -1.4, dy: -1.4)), with: .color(.white.opacity(0.8 * wake)), lineWidth: 1)
             }
         }
 
-        // Pointer sweeping across bottom row
-        let ptrX = box.minX + 22 + CGFloat(hoverProgress) * 86
-        let ptrY = box.midY + 16
         drawMiniPointer(ctx: ctx, at: CGPoint(x: ptrX, y: ptrY))
     }
 
@@ -1683,31 +1800,37 @@ private struct OnboardingMicroStageView: View {
         let frame = CGRect(x: 12, y: 12, width: size.width - 24, height: size.height - 24)
         ctx.stroke(RoundedRectangle(cornerRadius: 10).path(in: frame), with: .color(Color.gray.opacity(0.32)), lineWidth: 1)
 
-        // Expanded Edge Island along top edge
+        // Expanded Edge Island along top edge with unread badge dot
         let expand = min(1.0, max(0.0, t / 0.55))
-        let islandW: CGFloat = 58 + 56 * CGFloat(expand)
+        let islandW: CGFloat = 58 + 58 * CGFloat(expand)
         let islandRect = CGRect(x: frame.midX - islandW * 0.5, y: frame.minY + 3, width: islandW, height: 22)
         ctx.fill(Capsule().path(in: islandRect), with: .color(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.12)))
+        ctx.stroke(Capsule().path(in: islandRect), with: .color(accentBlue.opacity(0.45 * expand)), lineWidth: 1.0)
 
         let dotColors: [Color] = [.blue, .orange, .green, .indigo]
         for i in 0..<4 {
             let ix = islandRect.minX + 12 + CGFloat(i) * (islandW - 34) / 3
             let r = CGRect(x: ix, y: islandRect.minY + 4, width: 13, height: 13)
             ctx.fill(RoundedRectangle(cornerRadius: 3.5).path(in: r), with: .color(dotColors[i]))
+            if i == 1 {
+                let badge = CGRect(x: r.maxX - 3, y: r.minY - 2, width: 4.5, height: 4.5)
+                ctx.fill(Circle().path(in: badge), with: .color(.red))
+            }
         }
 
-        // Dragging icon toward left half preview
-        let dragP = max(0.0, min(1.0, (t - 0.9) / 1.5))
+        // Dragging icon along curved path toward left half preview
+        let dragP = max(0.0, min(1.0, (t - 1.0) / 1.8))
         if dragP > 0 {
+            let eased = 1.0 - pow(1.0 - dragP, 2.4)
             let preview = CGRect(x: frame.minX + 4, y: frame.minY + 30, width: frame.width * 0.46, height: frame.height - 34)
-            ctx.fill(RoundedRectangle(cornerRadius: 6).path(in: preview), with: .color(accentBlue.opacity(0.22 * dragP)))
-            ctx.stroke(RoundedRectangle(cornerRadius: 6).path(in: preview), with: .color(accentBlue.opacity(0.85 * dragP)), lineWidth: 1.2)
+            ctx.fill(RoundedRectangle(cornerRadius: 6).path(in: preview), with: .color(accentBlue.opacity(0.22 * eased)))
+            ctx.stroke(RoundedRectangle(cornerRadius: 6).path(in: preview), with: .color(accentBlue.opacity(0.85 * eased)), lineWidth: 1.2)
             let ghostPt = CGPoint(
-                x: islandRect.midX - CGFloat(dragP) * 44,
-                y: islandRect.maxY + CGFloat(dragP) * 34
+                x: islandRect.midX - CGFloat(eased) * 44,
+                y: islandRect.maxY + CGFloat(eased * eased) * 34
             )
             let ghost = CGRect(x: ghostPt.x - 8, y: ghostPt.y - 8, width: 16, height: 16)
-            ctx.fill(RoundedRectangle(cornerRadius: 4).path(in: ghost), with: .color(.blue.opacity(0.9)))
+            ctx.fill(RoundedRectangle(cornerRadius: 4).path(in: ghost), with: .color(.blue.opacity(0.92)))
             drawMiniPointer(ctx: ctx, at: ghostPt)
         } else {
             drawMiniPointer(ctx: ctx, at: CGPoint(x: islandRect.midX, y: islandRect.midY + 2))
@@ -1718,15 +1841,15 @@ private struct OnboardingMicroStageView: View {
         let frame = CGRect(x: 12, y: 12, width: size.width - 24, height: size.height - 24)
         ctx.stroke(RoundedRectangle(cornerRadius: 10).path(in: frame), with: .color(Color.gray.opacity(0.30)), lineWidth: 1)
 
-        // Phase 0..1.7: Drag window to left edge & Snap Assist fills right
-        // Phase 1.7..3.6: Highlight Top Snap Bar in menu bar band
-        if t < 1.8 {
+        // Phase 0..2.1s: Drag window to left edge & Snap Assist fills right
+        // Phase 2.1..4.5s: Push dragged window upward into menu bar -> 5-card Top Bar slides down -> Full Screen -> double-click titlebar pulse
+        if t < 2.1 {
             let p = min(1.0, max(0.0, t / 0.85))
             let leftHalf = CGRect(x: frame.minX + 4, y: frame.minY + 14, width: frame.width * 0.46, height: frame.height - 18)
             ctx.fill(RoundedRectangle(cornerRadius: 6).path(in: leftHalf), with: .color(accentBlue.opacity(0.20 * p)))
             ctx.stroke(RoundedRectangle(cornerRadius: 6).path(in: leftHalf), with: .color(accentBlue.opacity(0.82 * p)), lineWidth: 1.2)
 
-            if t >= 0.85 {
+            if t >= 0.90 {
                 let assist = CGRect(x: frame.midX + 10, y: frame.midY - 8, width: 52, height: 20)
                 ctx.fill(Capsule().path(in: assist), with: .color(isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.10)))
                 let dotR = CGRect(x: assist.minX + 8, y: assist.minY + 4, width: 12, height: 12)
@@ -1738,25 +1861,47 @@ private struct OnboardingMicroStageView: View {
                 drawMiniPointer(ctx: ctx, at: CGPoint(x: frame.midX - CGFloat(p) * 58, y: frame.midY))
             }
         } else {
-            // Top menu bar & 5-card Top Snap Bar preview
+            let localT = t - 2.1
             let menuBar = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: 11)
-            ctx.fill(Path(menuBar), with: .color(Color.gray.opacity(0.18)))
+            ctx.fill(Path(menuBar), with: .color(Color.gray.opacity(0.20)))
 
-            let topBar = CGRect(x: frame.midX - 54, y: frame.minY + 14, width: 108, height: 22)
-            ctx.fill(RoundedRectangle(cornerRadius: 8).path(in: topBar), with: .color(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)))
-            ctx.stroke(RoundedRectangle(cornerRadius: 8).path(in: topBar), with: .color(accentBlue.opacity(0.65)), lineWidth: 0.9)
+            let pushP = min(1.0, localT / 0.55)
+            let barSlide = min(1.0, max(0.0, (localT - 0.35) / 0.35))
+            let barY = frame.minY + 14 - 8 * (1.0 - CGFloat(barSlide))
+            let topBar = CGRect(x: frame.midX - 54, y: barY, width: 108, height: 22)
 
-            for i in 0..<5 {
-                let card = CGRect(x: topBar.minX + 6 + CGFloat(i) * 20, y: topBar.minY + 4, width: 16, height: 13)
-                ctx.fill(
-                    RoundedRectangle(cornerRadius: 2.5).path(in: card),
-                    with: .color(i == 2 ? accentBlue : Color.gray.opacity(0.45))
-                )
+            if barSlide > 0.02 {
+                ctx.fill(RoundedRectangle(cornerRadius: 8).path(in: topBar), with: .color(isDark ? Color.white.opacity(0.14 * barSlide) : Color.black.opacity(0.10 * barSlide)))
+                ctx.stroke(RoundedRectangle(cornerRadius: 8).path(in: topBar), with: .color(accentBlue.opacity(0.65 * barSlide)), lineWidth: 0.9)
+
+                for i in 0..<5 {
+                    let card = CGRect(x: topBar.minX + 6 + CGFloat(i) * 20, y: topBar.minY + 4, width: 16, height: 13)
+                    ctx.fill(
+                        RoundedRectangle(cornerRadius: 2.5).path(in: card),
+                        with: .color((i == 2 ? accentBlue : Color.gray.opacity(0.45)).opacity(barSlide))
+                    )
+                }
             }
-            // Full-screen fill preview
-            let fullRect = CGRect(x: frame.minX + 3, y: frame.minY + 40, width: frame.width - 6, height: frame.height - 44)
-            ctx.fill(RoundedRectangle(cornerRadius: 6).path(in: fullRect), with: .color(accentBlue.opacity(0.15)))
-            drawMiniPointer(ctx: ctx, at: CGPoint(x: topBar.midX, y: topBar.midY))
+
+            if localT >= 0.9 {
+                let isRestored = localT >= 1.85
+                let fullRect = isRestored
+                    ? CGRect(x: frame.midX - 42, y: frame.minY + 42, width: 84, height: 52)
+                    : CGRect(x: frame.minX + 3, y: frame.minY + 40, width: frame.width - 6, height: frame.height - 44)
+                ctx.fill(RoundedRectangle(cornerRadius: 6).path(in: fullRect), with: .color(accentBlue.opacity(isRestored ? 0.22 : 0.15)))
+                ctx.stroke(RoundedRectangle(cornerRadius: 6).path(in: fullRect), with: .color(accentBlue.opacity(0.75)), lineWidth: 1)
+
+                if localT >= 1.55 && localT <= 2.1 {
+                    let dbl = (localT - 1.55) / 0.55
+                    let pulseR = 4.0 + CGFloat(dbl) * 14.0
+                    let ringC = CGRect(x: fullRect.midX - pulseR, y: fullRect.minY + 5 - pulseR, width: pulseR * 2, height: pulseR * 2)
+                    ctx.stroke(Circle().path(in: ringC), with: .color(successGreen.opacity(1.0 - dbl)), lineWidth: 1.4)
+                }
+                drawMiniPointer(ctx: ctx, at: CGPoint(x: isRestored ? fullRect.midX : topBar.midX, y: isRestored ? (fullRect.minY + 5) : topBar.midY))
+            } else {
+                let ptrY = frame.midY + 12 - CGFloat(pushP) * (frame.midY + 12 - topBar.midY)
+                drawMiniPointer(ctx: ctx, at: CGPoint(x: topBar.midX, y: ptrY))
+            }
         }
     }
 

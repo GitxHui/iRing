@@ -3337,6 +3337,26 @@ do {
         showcasePass,
         "Onboarding Edge Island showcase triggers real Dock expansion frame updates, showcase overlay callbacks, and clean collapse"
     )
+
+    // 15. Live Top Snap Bar onboarding showcase triggers state & callbacks cleanly
+    var topBarShowcasePass = false
+    MainActor.assumeIsolated {
+        let store = PersistenceStore(directoryURL: tmpDir)
+        let coord = StageCoordinator(persistence: store)
+        var topBarStates: [Bool] = []
+        coord.onOnboardingTopBarShowcaseChanged = { topBarStates.append($0) }
+
+        coord.previewTopSnapBarForOnboarding(duration: 10.0)
+        let activeOK = coord.onboardingTopBarShowcaseActive && topBarStates == [true]
+        coord.stopTopSnapBarOnboardingShowcase()
+        let stoppedOK = !coord.onboardingTopBarShowcaseActive && topBarStates == [true, false]
+
+        topBarShowcasePass = activeOK && stoppedOK
+    }
+    expect(
+        topBarShowcasePass,
+        "Onboarding Top Snap Bar showcase triggers active state, overlay callbacks, and clean dismissal"
+    )
 }
 
 print("\nResults: \(passed) passed, \(failed) failed.")

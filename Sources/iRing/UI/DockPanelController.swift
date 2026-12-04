@@ -1109,15 +1109,15 @@ public final class DockPanelController: NSObject {
                 let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
                 if animated && !reduceMotion {
                     NSAnimationContext.runAnimationGroup { ctx in
-                        ctx.duration = 0.36
+                        ctx.duration = 0.38
                         ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                         ctx.allowsImplicitAnimation = true
                         win.animator().setFrame(targetRect, display: true)
                     }
                 } else {
                     win.setFrame(targetRect, display: true)
+                    win.contentView?.frame = NSRect(origin: .zero, size: targetRect.size)
                 }
-                win.contentView?.frame = NSRect(origin: .zero, size: targetRect.size)
             }
 
             let rootView = OnboardingPermissionView(
@@ -1131,6 +1131,7 @@ public final class DockPanelController: NSObject {
                 onDismiss: { [weak self] in
                     guard let self else { return }
                     self.coordinator.stopEdgeIslandOnboardingShowcase()
+                    self.coordinator.stopTopSnapBarOnboardingShowcase()
                     let win = self.onboardingWindow
                     self.onboardingWindow = nil
                     win?.delegate = nil
@@ -1142,6 +1143,7 @@ public final class DockPanelController: NSObject {
 
             if let existing = self.onboardingWindow {
                 existing.contentViewController = NSHostingController(rootView: rootView)
+                existing.contentView?.autoresizingMask = [.width, .height]
                 applyPresentationMode(.centeredStartCard, false)
                 NSApp.activate(ignoringOtherApps: true)
                 existing.makeKeyAndOrderFront(nil)
@@ -1167,11 +1169,13 @@ public final class DockPanelController: NSObject {
             win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             win.level = .floating
             win.contentViewController = hosting
+            win.contentView?.autoresizingMask = [.width, .height]
             win.setFrame(initialRect, display: true)
             win.isReleasedWhenClosed = false
             let closeDelegate = OnboardingWindowCloseDelegate { [weak self] closedWin in
                 guard let self else { return }
                 self.coordinator.stopEdgeIslandOnboardingShowcase()
+                self.coordinator.stopTopSnapBarOnboardingShowcase()
                 closedWin.contentViewController = nil
                 if self.onboardingWindow === closedWin {
                     self.onboardingWindow = nil
@@ -1276,7 +1280,7 @@ public final class DockPanelController: NSObject {
 
         let tileRight = (edge == .left)
         let halfWidth = max(220, visibleRect.width * 0.5 - 14)
-        let splitTopInset: CGFloat = (edge == .top) ? max(12, islandRect.maxY - visibleRect.minY + 12) : 12
+        let splitTopInset: CGFloat = (edge == .top) ? max(12, islandRect.maxY - visibleRect.minY + 84) : 12
         let splitHeight = max(220, visibleRect.height - splitTopInset - 14)
         let splitPreviewRect = CGRect(
             x: tileRight ? (visibleRect.midX + 6) : (visibleRect.minX + 10),
