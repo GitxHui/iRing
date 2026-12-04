@@ -351,6 +351,7 @@ public final class StageCoordinator: ObservableObject {
     public var onOpenSettingsRequested: (() -> Void)?
     public var onOpenAddAppRequested: ((AppManagerTab) -> Void)?
     public var onReplayOnboardingRequested: (() -> Void)?
+    public var onOnboardingEdgeIslandShowcaseChanged: ((Bool) -> Void)?
     public var onAccessibilityTrustChanged: ((Bool) -> Void)?
 
     // MARK: - Services
@@ -367,6 +368,8 @@ public final class StageCoordinator: ObservableObject {
     private var resizeInitialOriginQuartz: CGPoint = .zero
     private var saveWorkItem: DispatchWorkItem?
     private var pendingHideWork: DispatchWorkItem?
+    private var onboardingEdgeShowcaseWorkItem: DispatchWorkItem?
+    private var onboardingDidTemporarilyUnhideStage: Bool = false
     private var switchInFlightUntil: TimeInterval = 0
     private var windowAlignGeneration: UInt64 = 0
     public private(set) var isHotkeysSuspended: Bool = false
@@ -1710,19 +1713,58 @@ public final class StageCoordinator: ObservableObject {
         )
     }
 
-    public func pulseEdgeIslandForOnboarding() {
-        onboardingEdgeIslandHighlightActive = true
-        if settings.dockShape == .dynamicIsland {
-            isDynamicIslandExpanded = true
+    public func pulseEdgeIslandForOnboarding(duration: TimeInterval = 5.4) {
+        guard settings.dockShape == .dynamicIsland else { return }
+
+        onboardingEdgeShowcaseWorkItem?.cancel()
+        onboardingEdgeShowcaseWorkItem = nil
+
+        if isStageHidden {
+            onboardingDidTemporarilyUnhideStage = true
+            isStageHidden = false
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) { [weak self] in
-            guard let self else { return }
-            self.onboardingEdgeIslandHighlightActive = false
-            if self.settings.dockShape == .dynamicIsland
-                && !self.isDockPointerHovering
-                && !self.settings.dynamicIslandPinned {
-                self.isDynamicIslandExpanded = false
-            }
+
+        onboardingEdgeIslandHighlightActive = true
+        onDockVisibilityShouldChange?(true)
+        onDockZOrderShouldUpdate?(.floatingFront)
+
+        let wasExpanded = isDynamicIslandExpanded
+        setDynamicIslandExpanded(true)
+        if wasExpanded {
+            updateGlassCornerRadius()
+            syncDockFrame(animated: true)
+        }
+
+        onOnboardingEdgeIslandShowcaseChanged?(true)
+
+        let work = DispatchWorkItem { [weak self] in
+            self?.stopEdgeIslandOnboardingShowcase(collapseIfUnpinned: true)
+        }
+        onboardingEdgeShowcaseWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+    }
+
+    public func stopEdgeIslandOnboardingShowcase(collapseIfUnpinned: Bool = true) {
+        onboardingEdgeShowcaseWorkItem?.cancel()
+        onboardingEdgeShowcaseWorkItem = nil
+
+        let wasActive = onboardingEdgeIslandHighlightActive
+        onboardingEdgeIslandHighlightActive = false
+        if wasActive {
+            onOnboardingEdgeIslandShowcaseChanged?(false)
+        }
+
+        if collapseIfUnpinned
+            && settings.dockShape == .dynamicIsland
+            && !isDockPointerHovering
+            && !settings.dynamicIslandPinned {
+            setDynamicIslandExpanded(false)
+        }
+
+        if onboardingDidTemporarilyUnhideStage {
+            onboardingDidTemporarilyUnhideStage = false
+            isStageHidden = true
+            onDockVisibilityShouldChange?(false)
         }
     }
 

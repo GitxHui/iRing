@@ -3299,6 +3299,44 @@ do {
         rankingOK && seedingOK,
         "Onboarding seeds Island from Dock and Loop Ring from usage frequency without overwriting existing user customizations"
     )
+
+    // 14. Live Edge Island onboarding showcase triggers real Dock frame expansion & clean collapse
+    var showcasePass = false
+    MainActor.assumeIsolated {
+        let store = PersistenceStore(directoryURL: tmpDir)
+        let coord = StageCoordinator(persistence: store)
+        coord.updateSettings {
+            $0.dockShape = .dynamicIsland
+            $0.dynamicIslandPinned = false
+        }
+        var showcaseStates: [Bool] = []
+        var dockFramesUpdated = 0
+        var zOrders: [StageCoordinator.DockZOrderMode] = []
+        coord.onOnboardingEdgeIslandShowcaseChanged = { showcaseStates.append($0) }
+        coord.onDockFrameShouldUpdate = { _, animated in
+            if animated { dockFramesUpdated += 1 }
+        }
+        coord.onDockZOrderShouldUpdate = { zOrders.append($0) }
+
+        coord.pulseEdgeIslandForOnboarding(duration: 10.0)
+        let startedOK = coord.onboardingEdgeIslandHighlightActive
+            && coord.isDynamicIslandExpanded
+            && showcaseStates == [true]
+            && dockFramesUpdated >= 1
+            && zOrders.contains(where: { if case .floatingFront = $0 { return true }; return false })
+
+        coord.stopEdgeIslandOnboardingShowcase(collapseIfUnpinned: true)
+        let stoppedOK = !coord.onboardingEdgeIslandHighlightActive
+            && !coord.isDynamicIslandExpanded
+            && showcaseStates == [true, false]
+            && dockFramesUpdated >= 2
+
+        showcasePass = startedOK && stoppedOK
+    }
+    expect(
+        showcasePass,
+        "Onboarding Edge Island showcase triggers real Dock expansion frame updates, showcase overlay callbacks, and clean collapse"
+    )
 }
 
 print("\nResults: \(passed) passed, \(failed) failed.")

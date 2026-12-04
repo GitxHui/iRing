@@ -100,6 +100,8 @@ public final class DockPanelController: NSObject {
     private var addAppWindow: NSWindow?
     private let appManagerState = AppManagerWindowState()
     private var onboardingWindow: NSWindow?
+    private var onboardingEdgeShowcasePanel: NSPanel?
+    private var onboardingEdgeShowcaseDelayWork: DispatchWorkItem?
     private var islandDragController: IslandDragSplitController!
     nonisolated(unsafe) private var scrollEventMonitor: Any?
     nonisolated(unsafe) private var localMouseMonitor: Any?
@@ -241,6 +243,7 @@ public final class DockPanelController: NSObject {
                 onOpenSettings: { [weak self] in self?.showSettingsWindow() },
                 onBeginIconDrag: { [weak self] item, mouseAppKit in
                     guard let self else { return }
+                    self.dismissOnboardingEdgeIslandShowcaseOverlay()
                     self.islandDragController.beginDrag(
                         item: item,
                         startMouseAppKit: mouseAppKit,
@@ -351,6 +354,14 @@ public final class DockPanelController: NSObject {
 
         coordinator.onReplayOnboardingRequested = { [weak self] in
             self?.showOnboardingWindow(force: true)
+        }
+
+        coordinator.onOnboardingEdgeIslandShowcaseChanged = { [weak self] active in
+            if active {
+                self?.presentOnboardingEdgeIslandShowcaseOverlay()
+            } else {
+                self?.dismissOnboardingEdgeIslandShowcaseOverlay()
+            }
         }
 
         coordinator.onLanguageDidChange = { [weak self] in
@@ -838,7 +849,10 @@ public final class DockPanelController: NSObject {
 
         // 2. Dynamic Island Hover-to-Expand with Hysteresis
         if coordinator.settings.dockShape == .dynamicIsland {
-            if coordinator.isDraggingDock || coordinator.settings.dynamicIslandPinned || interactionState.isDraggingAppIcon {
+            if coordinator.isDraggingDock
+                || coordinator.settings.dynamicIslandPinned
+                || interactionState.isDraggingAppIcon
+                || coordinator.onboardingEdgeIslandHighlightActive {
                 islandExpandWorkItem?.cancel()
                 islandExpandWorkItem = nil
                 islandCollapseWorkItem?.cancel()
@@ -1116,6 +1130,7 @@ public final class DockPanelController: NSObject {
                 },
                 onDismiss: { [weak self] in
                     guard let self else { return }
+                    self.coordinator.stopEdgeIslandOnboardingShowcase()
                     let win = self.onboardingWindow
                     self.onboardingWindow = nil
                     win?.delegate = nil
@@ -1156,6 +1171,7 @@ public final class DockPanelController: NSObject {
             win.isReleasedWhenClosed = false
             let closeDelegate = OnboardingWindowCloseDelegate { [weak self] closedWin in
                 guard let self else { return }
+                self.coordinator.stopEdgeIslandOnboardingShowcase()
                 closedWin.contentViewController = nil
                 if self.onboardingWindow === closedWin {
                     self.onboardingWindow = nil
@@ -1169,6 +1185,398 @@ public final class DockPanelController: NSObject {
             NSApp.activate(ignoringOtherApps: true)
             win.makeKeyAndOrderFront(nil)
         }
+    }
+
+    // MARK: - Live Edge Island Onboarding Showcase Overlay
+
+    private func dismissOnboardingEdgeIslandShowcaseOverlay() {
+        onboardingEdgeShowcaseDelayWork?.cancel()
+        onboardingEdgeShowcaseDelayWork = nil
+        onboardingEdgeShowcasePanel?.orderOut(nil)
+        onboardingEdgeShowcasePanel?.contentView = nil
+        onboardingEdgeShowcasePanel = nil
+    }
+
+    private func presentOnboardingEdgeIslandShowcaseOverlay() {
+        dismissOnboardingEdgeIslandShowcaseOverlay()
+        guard coordinator.settings.dockShape == .dynamicIsland else { return }
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.coordinator.onboardingEdgeIslandHighlightActive else { return }
+            self.renderOnboardingEdgeIslandShowcaseOverlayNow()
+        }
+        onboardingEdgeShowcaseDelayWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: work)
+    }
+
+    private func renderOnboardingEdgeIslandShowcaseOverlayNow() {
+        onboardingEdgeShowcaseDelayWork = nil
+        guard coordinator.onboardingEdgeIslandHighlightActive else { return }
+
+        let hostScreen: NSScreen? = {
+            if let pinnedID = coordinator.pinnedScreenID,
+               let match = NSScreen.screens.enumerated().first(where: { idx, scr in
+                   let id = (scr.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.stringValue ?? "screen-\(idx)"
+                   return id == pinnedID
+               })?.element {
+                return match
+            }
+            return panel.screen ?? NSScreen.main ?? NSScreen.screens.first
+        }()
+        guard let screen = hostScreen else { return }
+
+        let screenFrame = screen.frame
+        let edge = coordinator.settings.islandPosition
+
+        // Prefer target spring rect (settled expanded bounds) minus magnification pop-out strip.
+        var expandedBgAppKit: CGRect = {
+            if targetW > 20 && targetH > 20 {
+                var r = CGRect(
+                    x: targetMidX - targetW * 0.5,
+                    y: targetMidY - targetH * 0.5,
+                    width: targetW,
+                    height: targetH
+                )
+                if coordinator.settings.islandExpandAxis == .alongEdge {
+                    let overflow = DisplayGeometry.magnificationOverflow(settings: coordinator.settings)
+                    if overflow > 0.5 {
+                        switch edge {
+                        case .top:
+                            r.origin.y += overflow
+                            r.size.height = max(24, r.size.height - overflow)
+                        case .bottom:
+                            r.size.height = max(24, r.size.height - overflow)
+                        case .left:
+                            r.size.width = max(24, r.size.width - overflow)
+                        case .right:
+                            r.origin.x += overflow
+                            r.size.width = max(24, r.size.width - overflow)
+                        }
+                    }
+                }
+                return r
+            }
+            return currentBackgroundFrame
+        }()
+        if expandedBgAppKit.isEmpty || expandedBgAppKit.width < 20 {
+            expandedBgAppKit = panel.frame
+        }
+
+        func toOverlaySpace(_ appKitRect: CGRect) -> CGRect {
+            CGRect(
+                x: appKitRect.minX - screenFrame.minX,
+                y: screenFrame.maxY - appKitRect.maxY,
+                width: appKitRect.width,
+                height: appKitRect.height
+            )
+        }
+
+        let islandRect = toOverlaySpace(expandedBgAppKit)
+        let visibleRect = toOverlaySpace(screen.visibleFrame)
+
+        let tileRight = (edge == .left)
+        let halfWidth = max(220, visibleRect.width * 0.5 - 14)
+        let splitTopInset: CGFloat = (edge == .top) ? max(12, islandRect.maxY - visibleRect.minY + 12) : 12
+        let splitHeight = max(220, visibleRect.height - splitTopInset - 14)
+        let splitPreviewRect = CGRect(
+            x: tileRight ? (visibleRect.midX + 6) : (visibleRect.minX + 10),
+            y: visibleRect.minY + splitTopInset,
+            width: halfWidth,
+            height: splitHeight
+        )
+
+        let demoItem = coordinator.displayedApps.first
+        let demoIcon: NSImage = {
+            if let demoItem {
+                return coordinator.discovery.icon(for: demoItem)
+            }
+            return NSApp.applicationIconImage ?? NSImage(systemSymbolName: "app.fill", accessibilityDescription: nil) ?? NSImage()
+        }()
+        let demoName = demoItem?.displayName ?? "Finder"
+        let splitSideLabel = tileRight
+            ? L10n.t("松手即可右半屏分屏 \(demoName)", "Drop to tile \(demoName) right")
+            : L10n.t("松手即可左半屏分屏 \(demoName)", "Drop to tile \(demoName) left")
+
+        let isDark: Bool = switch coordinator.settings.appearanceMode {
+        case .dark: true
+        case .light: false
+        case .system: NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
+
+        let spec = OnboardingEdgeIslandShowcaseSpec(
+            screenSize: screenFrame.size,
+            islandRect: islandRect,
+            visibleRect: visibleRect,
+            splitPreviewRect: splitPreviewRect,
+            edge: edge,
+            isDark: isDark,
+            demoAppIcon: demoIcon,
+            splitSideLabel: splitSideLabel,
+            startDate: Date()
+        )
+
+        let showcasePanel = NSPanel(
+            contentRect: screenFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        showcasePanel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 2)
+        showcasePanel.isOpaque = false
+        showcasePanel.backgroundColor = .clear
+        showcasePanel.hasShadow = false
+        showcasePanel.ignoresMouseEvents = true
+        showcasePanel.hidesOnDeactivate = false
+        showcasePanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        showcasePanel.contentView = NSHostingView(
+            rootView: OnboardingEdgeIslandLiveOverlayView(spec: spec)
+                .frame(width: screenFrame.width, height: screenFrame.height)
+        )
+
+        onboardingEdgeShowcasePanel = showcasePanel
+        showcasePanel.orderFrontRegardless()
+    }
+}
+
+private struct OnboardingEdgeIslandShowcaseSpec {
+    let screenSize: CGSize
+    let islandRect: CGRect
+    let visibleRect: CGRect
+    let splitPreviewRect: CGRect
+    let edge: DockEdgePosition
+    let isDark: Bool
+    let demoAppIcon: NSImage
+    let splitSideLabel: String
+    let startDate: Date
+}
+
+private struct OnboardingEdgeIslandLiveOverlayView: View {
+    let spec: OnboardingEdgeIslandShowcaseSpec
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var accentBlue: Color {
+        spec.isDark
+            ? Color(red: 0.16, green: 0.59, blue: 1.0)
+            : Color(red: 0.0, green: 0.40, blue: 0.80)
+    }
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { context in
+            let elapsed = reduceMotion ? 2.8 : max(0, context.date.timeIntervalSince(spec.startDate))
+
+            let enterP = easeOutCubic(min(1.0, elapsed / 0.35))
+            let exitFade = elapsed > 4.6 ? max(0.0, 1.0 - (elapsed - 4.6) / 0.55) : 1.0
+            let overallAlpha = enterP * exitFade
+
+            // Pointer glides onto first icon of the real Edge Island (0.40s .. 1.00s)
+            let reachP = easeOutCubic(min(1.0, max(0.0, (elapsed - 0.40) / 0.60)))
+            // Drag from real Edge Island into real desktop half-screen zone (1.05s .. 2.45s)
+            let dragRaw = min(1.0, max(0.0, (elapsed - 1.05) / 1.40))
+            let dragP = easeInOutCubic(dragRaw)
+            // Split preview blooms across desktop half (1.65s .. 4.35s)
+            let previewIn = easeOutCubic(min(1.0, max(0.0, (elapsed - 1.65) / 0.42)))
+            let previewOut = elapsed > 4.25 ? max(0.0, 1.0 - (elapsed - 4.25) / 0.45) : 1.0
+            let previewAlpha = previewIn * previewOut
+
+            let iconStart = iconOriginInsideIsland()
+            let dropEnd = CGPoint(x: spec.splitPreviewRect.midX, y: spec.splitPreviewRect.midY)
+            let approachStart = approachPointNearIsland(from: iconStart)
+
+            let pointerPos: CGPoint = {
+                if elapsed < 1.05 {
+                    return lerpPoint(approachStart, iconStart, reachP)
+                }
+                return quadBezier(p0: iconStart, control: arcControlPoint(from: iconStart, to: dropEnd), p1: dropEnd, t: dragP)
+            }()
+
+            let dragIconAlpha: Double = {
+                guard elapsed >= 1.02 else { return 0 }
+                let fadeIn = min(1.0, (elapsed - 1.02) / 0.14)
+                let fadeOut = elapsed > 4.25 ? max(0.0, 1.0 - (elapsed - 4.25) / 0.42) : 1.0
+                return fadeIn * fadeOut
+            }()
+
+            ZStack(alignment: .topLeading) {
+                // 1. Live Desktop Half-Screen Split Preview Box
+                if previewAlpha > 0.01 {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(accentBlue.opacity(0.14))
+                            .background(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .fill(.ultraThinMaterial)
+                                    .opacity(0.70)
+                            )
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(accentBlue.opacity(0.88), lineWidth: 2.2)
+
+                        Text(spec.splitSideLabel)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(accentBlue.opacity(0.92), in: Capsule())
+                            .shadow(color: .black.opacity(0.24), radius: 10, y: 3)
+                    }
+                    .frame(width: spec.splitPreviewRect.width, height: spec.splitPreviewRect.height)
+                    .scaleEffect(0.96 + 0.04 * previewIn)
+                    .opacity(previewAlpha)
+                    .position(x: spec.splitPreviewRect.midX, y: spec.splitPreviewRect.midY)
+                }
+
+                // 2. Curved Motion Guide Trail from Real Edge Island to Drop Zone
+                if dragP > 0.03 && dragIconAlpha > 0.01 {
+                    Path { path in
+                        path.move(to: iconStart)
+                        path.addQuadCurve(to: dropEnd, control: arcControlPoint(from: iconStart, to: dropEnd))
+                    }
+                    .trim(from: 0, to: CGFloat(dragP))
+                    .stroke(
+                        accentBlue.opacity(0.55 * dragIconAlpha),
+                        style: StrokeStyle(lineWidth: 2.4, lineCap: .round, dash: [6, 6])
+                    )
+                }
+
+                // 3. Callout Beacon Anchored Right Next to the Real Edge Island
+                calloutCard
+                    .position(calloutCenterPoint())
+                    .opacity(overallAlpha)
+
+                // 4. Real App Icon Ghost Dragged Out of Edge Island
+                if dragIconAlpha > 0.01 {
+                    Image(nsImage: spec.demoAppIcon)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 54, height: 54)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .shadow(color: .black.opacity(0.32), radius: 14, y: 6)
+                        .scaleEffect(dragRaw > 0.85 ? 1.06 : 1.0)
+                        .opacity(dragIconAlpha)
+                        .position(pointerPos)
+                }
+
+                // 5. Simulated Live Cursor Dot
+                if elapsed > 0.35 && overallAlpha > 0.01 {
+                    ZStack {
+                        if elapsed >= 0.90 && elapsed < 1.35 {
+                            let tapP = (elapsed - 0.90) / 0.45
+                            Circle()
+                                .stroke(accentBlue.opacity((1.0 - tapP) * 0.85), lineWidth: 2)
+                                .frame(width: 14 + CGFloat(tapP) * 30, height: 14 + CGFloat(tapP) * 30)
+                        }
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 14, height: 14)
+                            .overlay(Circle().stroke(Color.black.opacity(0.50), lineWidth: 1.5))
+                            .shadow(color: .black.opacity(0.30), radius: 4, y: 2)
+                    }
+                    .opacity(overallAlpha * (dragIconAlpha > 0.01 ? 0.95 : reachP))
+                    .position(pointerPos)
+                }
+            }
+            .frame(width: spec.screenSize.width, height: spec.screenSize.height, alignment: .topLeading)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private var calloutCard: some View {
+        let bg = spec.isDark ? Color(red: 0.055, green: 0.067, blue: 0.090) : Color.white
+        let border = spec.isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.12)
+        let arrowIcon: String = switch spec.edge {
+        case .top: "arrow.up.circle.fill"
+        case .bottom: "arrow.down.circle.fill"
+        case .left: "arrow.left.circle.fill"
+        case .right: "arrow.right.circle.fill"
+        }
+
+        return HStack(spacing: 10) {
+            Image(systemName: arrowIcon)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(accentBlue)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L10n.t("这就是你的全彩边缘灵动岛", "Your Full-Color Edge Island"))
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .tracking(-0.3)
+                    .foregroundStyle(spec.isDark ? Color.white : Color.primary)
+                Text(L10n.t("平时收成细胶囊并留未读红点，拖出图标可 9 区分屏", "Slim at rest with unread badges — drag any icon out to tile"))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(spec.isDark ? Color.white.opacity(0.72) : Color.secondary)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(bg.opacity(spec.isDark ? 0.84 : 0.88)))
+                .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(border, lineWidth: 1))
+        )
+        .shadow(color: .black.opacity(0.28), radius: 18, y: 6)
+    }
+
+    private func iconOriginInsideIsland() -> CGPoint {
+        switch spec.edge {
+        case .top, .bottom:
+            return CGPoint(
+                x: spec.islandRect.minX + min(42, spec.islandRect.width * 0.22),
+                y: spec.islandRect.midY
+            )
+        case .left, .right:
+            return CGPoint(
+                x: spec.islandRect.midX,
+                y: spec.islandRect.minY + min(42, spec.islandRect.height * 0.22)
+            )
+        }
+    }
+
+    private func approachPointNearIsland(from target: CGPoint) -> CGPoint {
+        switch spec.edge {
+        case .top: return CGPoint(x: target.x + 28, y: target.y + 84)
+        case .bottom: return CGPoint(x: target.x + 28, y: target.y - 84)
+        case .left: return CGPoint(x: target.x + 84, y: target.y + 24)
+        case .right: return CGPoint(x: target.x - 84, y: target.y + 24)
+        }
+    }
+
+    private func calloutCenterPoint() -> CGPoint {
+        let halfW: CGFloat = 175
+        let clampedX = min(max(spec.islandRect.midX, spec.visibleRect.minX + halfW + 16), spec.visibleRect.maxX - halfW - 16)
+        let clampedY = min(max(spec.islandRect.midY, spec.visibleRect.minY + 46), spec.visibleRect.maxY - 46)
+        switch spec.edge {
+        case .top:
+            return CGPoint(x: clampedX, y: spec.islandRect.maxY + 42)
+        case .bottom:
+            return CGPoint(x: clampedX, y: spec.islandRect.minY - 44)
+        case .left:
+            return CGPoint(x: spec.islandRect.maxX + 190, y: clampedY)
+        case .right:
+            return CGPoint(x: spec.islandRect.minX - 190, y: clampedY)
+        }
+    }
+
+    private func arcControlPoint(from start: CGPoint, to end: CGPoint) -> CGPoint {
+        CGPoint(x: (start.x + end.x) * 0.5 - 40, y: min(start.y, end.y) + abs(end.y - start.y) * 0.25)
+    }
+
+    private func lerpPoint(_ a: CGPoint, _ b: CGPoint, _ t: Double) -> CGPoint {
+        CGPoint(x: a.x + (b.x - a.x) * CGFloat(t), y: a.y + (b.y - a.y) * CGFloat(t))
+    }
+
+    private func quadBezier(p0: CGPoint, control: CGPoint, p1: CGPoint, t: Double) -> CGPoint {
+        let u = CGFloat(1.0 - t)
+        let tt = CGFloat(t)
+        let x = u * u * p0.x + 2 * u * tt * control.x + tt * tt * p1.x
+        let y = u * u * p0.y + 2 * u * tt * control.y + tt * tt * p1.y
+        return CGPoint(x: x, y: y)
+    }
+
+    private func easeOutCubic(_ t: Double) -> Double {
+        1.0 - pow(1.0 - t, 3.0)
+    }
+
+    private func easeInOutCubic(_ t: Double) -> Double {
+        t < 0.5 ? 4.0 * t * t * t : 1.0 - pow(-2.0 * t + 2.0, 3.0) / 2.0
     }
 }
 

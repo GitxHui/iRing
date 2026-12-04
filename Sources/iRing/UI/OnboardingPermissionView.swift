@@ -528,6 +528,7 @@ public struct OnboardingPermissionView: View {
             pendingAdvanceWork?.cancel()
             pendingAdvanceWork = nil
             inputMonitor.stop()
+            coordinator.stopEdgeIslandOnboardingShowcase()
         }
         .task(id: currentStep) {
             stepEnteredAt = Date()
@@ -1014,29 +1015,48 @@ public struct OnboardingPermissionView: View {
         }
     }
 
-    // MARK: - Step 4: Edge Dynamic Island Tour (Zero Forced Practice)
+    // MARK: - Step 4: Edge Dynamic Island Live Desktop Showcase
 
     private var edgeIslandTourColumn: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(L10n.t("屏幕边缘常驻完整原生全彩灵动岛，平时收成细胶囊并保留未读红点；移入即展开，拖出任意图标可直接 9 区分屏或退出。", "Your full-color Edge Island stays slim by the notch or edge with live badges. Hover to expand, or drag any icon out for 9-zone tiling."))
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .lineLimit(3)
+        let isRadialOnly = (coordinator.settings.dockShape == .radialOnly)
+        let showcaseRunning = coordinator.onboardingEdgeIslandHighlightActive
+
+        return VStack(alignment: .leading, spacing: 7) {
+            Text(
+                isRadialOnly
+                    ? L10n.t("当前处于「仅光标岛」极简模式，边缘岛暂未开启。点击下方可一键启用并在桌面顶边实机演示效果。", "Edge Island is currently off in Cursor-Only mode. Click below to enable and see it expand live on your desktop.")
+                    : L10n.t("看屏幕边缘：完整原生全彩灵动岛已实机展开并演示拖出分屏。平时它收成细胶囊并留未读红点，移入即可展开。", "Look at your screen edge: your full-color Edge Island just expanded live to demo drag-to-split. At rest it stays slim with unread badges.")
+            )
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .lineLimit(3)
 
             Spacer(minLength: 0)
 
             HStack(spacing: 8) {
                 Button {
                     OnboardingAudioFeedback.shared.playOptionSelect(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
-                    coordinator.pulseEdgeIslandForOnboarding()
+                    if isRadialOnly {
+                        coordinator.setDockShape(.dynamicIsland)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                            coordinator.pulseEdgeIslandForOnboarding()
+                        }
+                    } else {
+                        coordinator.pulseEdgeIslandForOnboarding()
+                    }
                 } label: {
-                    Label(L10n.t("点亮边缘岛看看", "Pulse Edge Island"), systemImage: "sparkles")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(accentBlue)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5.5)
-                        .background(accentBlue.opacity(0.11), in: Capsule())
+                    Label(
+                        isRadialOnly
+                            ? L10n.t("启用并实机演示边缘岛", "Enable & Demo Edge Island")
+                            : (showcaseRunning ? L10n.t("正在桌面实机演示...", "Live Demo Running...") : L10n.t("再看一遍实机演示", "Replay Live Demo")),
+                        systemImage: showcaseRunning ? "dot.radiowaves.left.and.right" : "sparkles"
+                    )
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(accentBlue)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5.5)
+                    .background(accentBlue.opacity(showcaseRunning ? 0.17 : 0.11), in: Capsule())
                 }
                 .buttonStyle(OnboardingPressButtonStyle())
 
@@ -1060,7 +1080,14 @@ public struct OnboardingPermissionView: View {
             }
         }
         .onAppear {
-            coordinator.pulseEdgeIslandForOnboarding()
+            guard coordinator.settings.dockShape == .dynamicIsland else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                guard currentStep == .edgeIslandTour else { return }
+                coordinator.pulseEdgeIslandForOnboarding()
+            }
+        }
+        .onDisappear {
+            coordinator.stopEdgeIslandOnboardingShowcase()
         }
     }
 
@@ -1354,6 +1381,9 @@ public struct OnboardingPermissionView: View {
     private func advanceStep(fromAffirmedPractice: Bool) {
         pendingAdvanceWork?.cancel()
         pendingAdvanceWork = nil
+        if currentStep == .edgeIslandTour {
+            coordinator.stopEdgeIslandOnboardingShowcase()
+        }
 
         guard let next = OnboardingStep(rawValue: currentStep.rawValue + 1) else {
             finishOnboardingAndClose(openSettingsAfter: false)
@@ -1407,6 +1437,7 @@ public struct OnboardingPermissionView: View {
     private func finishOnboardingAndClose(openSettingsAfter: Bool) {
         pendingAdvanceWork?.cancel()
         pendingAdvanceWork = nil
+        coordinator.stopEdgeIslandOnboardingShowcase()
         coordinator.updateSettings {
             $0.hasCompletedOnboarding = true
         }

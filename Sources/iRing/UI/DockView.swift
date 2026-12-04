@@ -233,6 +233,15 @@ public struct DockView: View {
                     }
                 }
 
+                if coordinator.onboardingEdgeIslandHighlightActive {
+                    OnboardingEdgeIslandPulseRimView(
+                        shape: islandShape,
+                        isDark: systemColorScheme == .dark || !isAppleGlassIsland
+                    )
+                    .frame(width: bgWidth, height: bgHeight)
+                    .transition(.opacity)
+                }
+
                 if coordinator.isDraggingDock, let previewEdge = coordinator.dragPreviewEdge {
                     dockSnapPreviewBanner(edge: previewEdge)
                         .frame(width: bgWidth, height: bgHeight)
@@ -1785,5 +1794,34 @@ struct IslandSettingsButton: View {
         )
         .onHover { isHovered = $0 }
         .help(L10n.t("偏好设置", "Settings"))
+    }
+}
+
+private struct OnboardingEdgeIslandPulseRimView: View {
+    let shape: DynamicIslandShape
+    let isDark: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let accentBlue = isDark
+            ? Color(red: 0.16, green: 0.59, blue: 1.0) // #2997FF
+            : Color(red: 0.0, green: 0.40, blue: 0.80) // #0066CC
+
+        TimelineView(.animation(paused: reduceMotion)) { context in
+            let wave: Double = reduceMotion
+                ? 0.85
+                : 0.5 + 0.5 * sin(context.date.timeIntervalSinceReferenceDate * 3.6)
+            let innerOpacity = 0.42 + 0.48 * wave
+            let glowOpacity = 0.16 + 0.24 * wave
+
+            ZStack {
+                shape
+                    .strokeBorder(accentBlue.opacity(glowOpacity), lineWidth: 5.0)
+                    .blur(radius: 3.0)
+                shape
+                    .strokeBorder(accentBlue.opacity(innerOpacity), lineWidth: 2.2)
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
