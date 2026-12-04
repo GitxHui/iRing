@@ -1210,23 +1210,6 @@ public struct OnboardingPermissionView: View {
                     .background(accentBlue.opacity(topBarRunning ? 0.18 : 0.11), in: Capsule())
                 }
                 .buttonStyle(OnboardingPressButtonStyle())
-
-                Button {
-                    coordinator.stopTopSnapBarOnboardingShowcase()
-                    OnboardingAudioFeedback.shared.playOptionSelect(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
-                    let home = FileManager.default.homeDirectoryForCurrentUser
-                    let cfg = NSWorkspace.OpenConfiguration()
-                    cfg.activates = true
-                    NSWorkspace.shared.open(home, configuration: cfg, completionHandler: nil)
-                } label: {
-                    Text(L10n.t("开个访达", "Open Finder"))
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3.5)
-                        .background(Color.primary.opacity(0.08), in: Capsule())
-                }
-                .buttonStyle(OnboardingPressButtonStyle())
             }
         }
         .onAppear {
