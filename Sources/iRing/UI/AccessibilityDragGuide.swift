@@ -51,12 +51,12 @@ struct AccessibilityDragGuide: View {
             .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hovered)
             .overlay { ApplicationDragSource(dragging: $dragging) }
             .onHover { hovered = $0 }
-            .help(L10n.t("将 iRing 拖入应用列表", "Drag iRing into the app list"))
+            .help(L10n.t("将 iRing 拖入列表", "Drag iRing into the app list"))
 
             VStack(spacing: 5) {
-                Text(L10n.t("将 iRing 拖入应用列表", "Drag iRing into the list"))
+                Text(L10n.t("将 iRing 拖入列表", "Drag iRing into the list"))
                     .font(.system(size: 14, weight: .semibold))
-                Text(L10n.t("按系统提示确认。\n已有 iRing？直接打开开关。", "Follow the system prompts.\nAlready listed? Turn on iRing."))
+                Text(L10n.t("已有 iRing？打开开关即可。", "Already listed? Turn it on."))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }

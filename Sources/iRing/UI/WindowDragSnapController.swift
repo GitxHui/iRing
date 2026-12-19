@@ -178,7 +178,6 @@ public final class WindowDragSnapController {
     private var topBarShownUptime: TimeInterval = 0
     private var lastDragQuartz: CGPoint = .zero
     private var isSnapSuppressedForCurrentDrag: Bool = false
-    private var swallowNextRightMouseUp: Bool = false
     private var edgeSnapShowWork: DispatchWorkItem?
     private var edgeSnapPendingScreenID: String? = nil
     private var edgeSnapPendingIsLeft: Bool? = nil
@@ -360,7 +359,6 @@ public final class WindowDragSnapController {
         activeZone = nil
         activeScreen = nil
         swallowNextLeftMouseUp = false
-        swallowNextRightMouseUp = false
         doubleClickReassertWork?.cancel()
         doubleClickReassertWork = nil
         pendingDoubleClickFill = nil
@@ -378,112 +376,58 @@ public final class WindowDragSnapController {
             .rightMouseDown, .rightMouseUp, .mouseMoved, .scrollWheel, .keyDown
         ]
         let mask: CGEventMask = eventTypes.reduce(0) { $0 | (1 << $1.rawValue) }
-        let refcon = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
-
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: mask,
-            callback: { _, type, event, refcon -> Unmanaged<CGEvent>? in
-                guard let refcon else { return Unmanaged.passUnretained(event) }
-                let controller = Unmanaged<WindowDragSnapController>.fromOpaque(refcon).takeUnretainedValue()
-
-                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                    MainActor.assumeIsolated {
-                        controller.eventTap.disabled(
-                            type, coordinator: controller.coordinator,
-                            setActive: controller.coordinator.setSnapEventTapActive
-                        )
-                        controller.resetInputSession()
-                    }
-                    return Unmanaged.passUnretained(event)
-                }
-                guard MainActor.assumeIsolated({ controller.coordinator.isAccessibilityTrusted }) else {
-                    return Unmanaged.passUnretained(event)
-                }
-
-                switch type {
-                case .leftMouseDown:
-                    let quartz = event.location
-                    let clicks = Int(event.getIntegerValueField(.mouseEventClickState))
-                    let shouldSwallow = MainActor.assumeIsolated {
-                        controller.handleLeftMouseDown(quartzPoint: quartz, clickCount: clicks)
-                    }
-                    if shouldSwallow {
-                        return nil
-                    }
-                case .leftMouseDragged:
-                    let quartz = event.location
-                    MainActor.assumeIsolated {
-                        controller.handleLeftMouseDragged(quartzPoint: quartz)
-                    }
-                case .leftMouseUp:
-                    let quartz = event.location
-                    let clicks = Int(event.getIntegerValueField(.mouseEventClickState))
-                    let shouldSwallow = MainActor.assumeIsolated {
-                        controller.consumeSwallowNextLeftMouseUp()
-                    }
-                    if shouldSwallow {
-                        return nil
-                    }
-                    MainActor.assumeIsolated {
-                        controller.handleLeftMouseUp(quartzPoint: quartz, clickCount: clicks)
-                    }
-                case .rightMouseDown:
-                    let quartz = event.location
-                    let shouldSwallow = MainActor.assumeIsolated {
-                        controller.handleRightMouseDown(quartzPoint: quartz)
-                    }
-                    if shouldSwallow {
-                        return nil
-                    }
-                case .rightMouseUp:
-                    let shouldSwallow = MainActor.assumeIsolated {
-                        controller.consumeSwallowNextRightMouseUp()
-                    }
-                    if shouldSwallow {
-                        return nil
-                    }
-                case .mouseMoved:
-                    let quartz = event.location
-                    MainActor.assumeIsolated {
-                        controller.scheduleDividerProbe(at: quartz)
-                    }
-                case .scrollWheel:
-                    let delta = event.getDoubleValueField(.scrollWheelEventDeltaAxis1)
-                    let ptDelta = Double(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1))
-                    let effective = (abs(ptDelta) > abs(delta)) ? ptDelta : delta
-                    if abs(effective) > 0.05 {
-                        MainActor.assumeIsolated {
-                            controller.handleScrollWhileDragging(delta: effective)
-                        }
-                    }
-                case .keyDown:
-                    let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
-                    if code == 53 {
-                        let shouldSwallow = MainActor.assumeIsolated {
-                            controller.handleEscapeKey()
-                        }
-                        if shouldSwallow {
-                            return nil
-                        }
-                    }
-                default:
-                    break
-                }
-                return Unmanaged.passUnretained(event)
-            },
-            userInfo: refcon
-        ) else {
+        guard eventTap.install(mask: mask, route: { type, event in
+            switch type {
+            case .leftMouseDown: return event.getIntegerValueField(.mouseEventClickState) == 2 ? .decide : .observe
+            case .rightMouseDown: return .decide
+            case .rightMouseUp: return .ignore
+            case .keyDown: return event.getIntegerValueField(.keyboardEventKeycode) == 53 ? .decide : .ignore
+            default: return .observe
+            }
+        }, reset: { [weak self] in self?.resetInputSession() }, handler: { [weak self] type, event, decision in
+            self?.processTapEvent(type, event, decision) ?? false
+        }) else {
             coordinator.setSnapEventTapActive(false)
             coordinator.recordDiagnosticEvent(category: "snap_tap", detail: "CGEventTap unavailable")
             installFallbackMonitors()
             return
         }
-
-        eventTap.install(tap)
         coordinator.setSnapEventTapActive(true)
+    }
+
+    private func processTapEvent(_ type: CGEventType, _ event: CGEvent, _ decision: TapDecision?) -> Bool {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            eventTap.disabled(type, coordinator: coordinator, setActive: coordinator.setSnapEventTapActive)
+            resetInputSession()
+            return false
+        }
+        guard coordinator.isAccessibilityTrusted else { return false }
+        switch type {
+        case .leftMouseDown:
+            return handleLeftMouseDown(quartzPoint: event.location,
+                                       clickCount: Int(event.getIntegerValueField(.mouseEventClickState)),
+                                       decision: decision)
+        case .leftMouseDragged:
+            handleLeftMouseDragged(quartzPoint: event.location)
+        case .leftMouseUp:
+            if !consumeSwallowNextLeftMouseUp() {
+                handleLeftMouseUp(quartzPoint: event.location, clickCount: Int(event.getIntegerValueField(.mouseEventClickState)))
+            }
+        case .rightMouseDown:
+            decision?.resolve(isDraggingWindow)
+            return handleRightMouseDown(quartzPoint: event.location)
+        case .mouseMoved:
+            scheduleDividerProbe(at: event.location)
+        case .scrollWheel:
+            let delta = event.getDoubleValueField(.scrollWheelEventDeltaAxis1)
+            let points = Double(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1))
+            let effective = abs(points) > abs(delta) ? points : delta
+            if abs(effective) > 0.05 { handleScrollWhileDragging(delta: effective) }
+        case .keyDown:
+            if event.getIntegerValueField(.keyboardEventKeycode) == 53 { return handleEscapeKey() }
+        default: break
+        }
+        return false
     }
 
     private func installFallbackMonitors() {
@@ -556,17 +500,10 @@ public final class WindowDragSnapController {
         }
     }
 
-    private func consumeSwallowNextRightMouseUp() -> Bool {
-        let value = swallowNextRightMouseUp
-        swallowNextRightMouseUp = false
-        return value
-    }
-
     @discardableResult
     private func handleRightMouseDown(quartzPoint: CGPoint) -> Bool {
         if isDraggingWindow {
             suppressSnapForCurrentDrag()
-            swallowNextRightMouseUp = true
             return true
         }
         handleOtherMouseOrEscapeForAssist(quartzPoint: quartzPoint)
@@ -621,7 +558,7 @@ public final class WindowDragSnapController {
     }
 
     @discardableResult
-    private func handleLeftMouseDown(quartzPoint: CGPoint, clickCount: Int = 1) -> Bool {
+    private func handleLeftMouseDown(quartzPoint: CGPoint, clickCount: Int = 1, decision: TapDecision? = nil) -> Bool {
         let ptAppKit = appKitPoint(fromQuartz: quartzPoint)
         pendingDoubleClickFill = nil
         swallowNextLeftMouseUp = false
@@ -643,7 +580,6 @@ public final class WindowDragSnapController {
         cancelPendingEdgeSnapShow()
         resetDragPreviewVisuals()
         isSnapSuppressedForCurrentDrag = false
-        swallowNextRightMouseUp = false
         candidateWindowNumber = 0
         candidatePID = 0
         candidateInitialFrame = .zero
@@ -672,18 +608,14 @@ public final class WindowDragSnapController {
                        clickQuartz: quartzPoint,
                        on: screen
                    ) {
-                    if cgEventTap != nil {
-                        swallowNextLeftMouseUp = true
-                        DispatchQueue.main.async { [weak self] in
-                            self?.executeDoubleClickFullScreenRestore(fsTarget)
-                        }
-                        return true
-                    } else {
-                        DispatchQueue.main.async { [weak self] in
-                            self?.executeDoubleClickFullScreenRestore(fsTarget)
-                        }
-                        return false
+                    if let decision, !decision.resolve(true) { return false }
+                    swallowNextLeftMouseUp = decision != nil
+                    let generation = inputGeneration
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.inputGeneration == generation, self.coordinator.isAccessibilityTrusted else { return }
+                        self.executeDoubleClickFullScreenRestore(fsTarget)
                     }
+                    return swallowNextLeftMouseUp
                 }
 
                 if coordinator.settings.splitAutoFillEnabled,
@@ -700,10 +632,13 @@ public final class WindowDragSnapController {
                         screen: screen
                     )
                     if cgEventTap != nil {
+                        guard decision?.resolve(true) == true else { return false }
                         // Swallow Click 2 before WindowServer/CSD titlebar sees it and execute complementary fill asynchronously right away.
                         swallowNextLeftMouseUp = true
+                        let generation = inputGeneration
                         DispatchQueue.main.async { [weak self] in
-                            self?.executeDoubleClickComplementaryFill(dcFill)
+                            guard let self, self.inputGeneration == generation, self.coordinator.isAccessibilityTrusted else { return }
+                            self.executeDoubleClickComplementaryFill(dcFill)
                         }
                         return true
                     } else {
@@ -2197,13 +2132,7 @@ public final class WindowDragSnapController {
             calloutPanel.animator().alphaValue = 1
         }
 
-        let stages: [(delay: TimeInterval, zone: DisplayGeometry.WindowSnapZone)] = [
-            (0.55, .leftHalf),
-            (1.90, .fullScreen),
-            (3.35, .topRightQuarter)
-        ]
-
-        for step in stages {
+        for step in DragSnapDemo.stages {
             let item = DispatchWorkItem { [weak self] in
                 guard let self, self.isOnboardingTopBarDemoActive else { return }
                 withAnimation(.spring(response: 0.24, dampingFraction: 0.80)) {
@@ -2226,7 +2155,7 @@ public final class WindowDragSnapController {
             self?.coordinator.stopTopSnapBarOnboardingShowcase()
         }
         onboardingTopBarDemoWorkItems.append(finishItem)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4.75, execute: finishItem)
+        DispatchQueue.main.asyncAfter(deadline: .now() + DragSnapDemo.barDuration, execute: finishItem)
     }
 
     private func updatePreview(targetFrameQuartz: CGRect, on screenInfo: DisplayGeometry.ScreenInfo) {
@@ -2630,7 +2559,7 @@ private struct SnapAssistOverlayView: View {
 
     private var activeHoverLabel: String? {
         if isRingButtonHovered {
-            return L10n.t("快捷圆环", "Loop Ring")
+            return L10n.t("快捷圆环", "Loop")
         }
         if let hoveredStoppedBundleID,
            let stopped = state.snapAssistStoppedApps.first(where: { $0.bundleIdentifier == hoveredStoppedBundleID }) {
@@ -3168,11 +3097,11 @@ private struct OnboardingTopSnapBarCalloutView: View {
                 .foregroundStyle(accentBlue)
 
             VStack(alignment: .leading, spacing: 1.5) {
-                Text(L10n.t("顶部分屏栏", "Top Snap Bar"))
+                Text(L10n.t("顶部布局栏", "Top Snap Bar"))
                     .font(.system(size: 13, weight: .semibold))
                     .tracking(-0.3)
                     .foregroundStyle(isDark ? Color.white : Color.primary)
-                Text(L10n.t("拖窗至顶边呼出，全屏双击标题栏还原", "Drag to top edge — double-click titlebar to exit"))
+                Text(L10n.t("拖到顶部中央，选好布局再松手。", "Drag to the top, pick a tile and release."))
                     .font(.system(size: 11))
                     .foregroundStyle(isDark ? Color.white.opacity(0.72) : Color.secondary)
                     .lineLimit(1)

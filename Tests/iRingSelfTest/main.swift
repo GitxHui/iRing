@@ -18,6 +18,56 @@ func expect(_ condition: Bool, _ message: String, file: StaticString = #file, li
 
 print("Running iRingCore Self-Tests...")
 
+// Synthetic events only. Never post input or register a system tap in a self-test.
+MainActor.assumeIsolated {
+    var delivered: [CGEventType] = []
+    var lastPosition = CGPoint.zero
+    var resets = 0
+    let relay = TapRelay(route: { type, _ in
+        type == .keyDown ? .decide : .observe
+    }, reset: { resets += 1 }) { type, event, _ in
+        delivered.append(type)
+        if type == .leftMouseDragged { lastPosition = event.location }
+        return true
+    }
+    let paired = TapRelay(route: { type, _ in
+        type == .rightMouseDown ? .consume : .observe
+    }, reset: {}) { _, _, _ in false }
+    let event = CGEvent(source: nil)!
+    expect(paired.receive(.rightMouseDown, event) && paired.receive(.rightMouseUp, event)
+           && !paired.receive(.rightMouseUp, event) && !paired.receive(.otherMouseUp, event),
+           "Captured presses consume only their matching release")
+    for x in 1...1000 {
+        event.location = CGPoint(x: x, y: 20)
+        _ = relay.receive(.leftMouseDragged, event)
+    }
+    _ = relay.receive(.leftMouseUp, event)
+    event.location = .zero
+    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+    expect(delivered == [.leftMouseDragged, .leftMouseUp] && lastPosition.x == 1000,
+           "Pointer bursts retain the final copied position before release")
+
+    delivered.removeAll()
+    let passedThrough = DispatchSemaphore(value: 0)
+    DispatchQueue.global(qos: .userInteractive).async {
+        let key = CGEvent(source: nil)!
+        if !relay.receive(.keyDown, key) { passedThrough.signal() }
+    }
+    // Intentionally keep the main actor unavailable beyond the decision budget.
+    let timely = passedThrough.wait(timeout: .now() + .milliseconds(100)) == .success
+    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+    expect(timely && delivered.isEmpty && resets == 1,
+           "Stalled UI passes the key through without replaying it after recovery")
+
+    for _ in 0..<100 { _ = relay.receive(.flagsChanged, event) }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+    expect(delivered.isEmpty && resets == 2, "An overloaded input queue drops stale gestures and resets once")
+    _ = relay.receive(.otherMouseDown, event)
+    relay.invalidate()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+    expect(delivered.isEmpty, "Invalidating a tap cancels input already queued on the main actor")
+}
+
 // Simulate the permission transition without changing the Mac's privacy settings.
 MainActor.assumeIsolated {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("iring-trust-\(UUID().uuidString)")
@@ -366,7 +416,7 @@ do {
     expect(StageLayoutMode.allCases == [.monocleStack, .split2] && migratedLayout == .monocleStack, "StageLayoutMode keeps only monocleStack & split2 and migrates legacy card_grid")
 
     let freshDefaults = StageSettings()
-    expect(freshDefaults.dockShape == .radialOnly, "Default dockShape is Radial-Only (Edge Island off by default)")
+    expect(freshDefaults.dockShape == .radialOnly, "Default dockShape is Radial-Only (Edge Dock off by default)")
     expect(freshDefaults.followActiveScreen == false, "Default followActiveScreen is false (explicit drag to move Dock across screens)")
     expect(freshDefaults.radialTrigger == .middleClickDrag, "Default radialTrigger is middleClickDrag")
     expect(freshDefaults.radialRingDiameter == 300 && freshDefaults.radialIconSize == 46 && freshDefaults.radialThickness == 32 && freshDefaults.radialParticleEffects == true, "Upgraded 300pt/46pt/32pt radial ring, logo size & particle defaults")
@@ -399,7 +449,7 @@ do {
     expect(minimalDecoded.numberSwitchModifier == .disabled && minimalDecoded.scrollWheelSwitchesApp == false, "Minimal JSON gets safe disabled numberSwitchModifier & scrollWheelSwitchesApp defaults")
 
     // Loop-inspired Behavior settings: defaults, speed ordering, includePadding & legacy decode
-    expect(AnimationSpeedPreset.allCases == [.instant, .fast, .smooth, .relaxed], "AnimationSpeedPreset exposes 4 stops in order")
+    expect(AnimationSpeedPreset.allCases == [.instant, .fast, .smooth, .relaxed], "AnimationSpeedPreset retains legacy persisted values")
     expect(AnimationSpeedPreset.instant.isInstant && AnimationSpeedPreset.from(sliderIndex: 2) == .smooth, "AnimationSpeedPreset sliderIndex & isInstant map cleanly")
     expect(
         AnimationSpeedPreset.instant.dockFrameDuration < AnimationSpeedPreset.fast.dockFrameDuration
@@ -414,7 +464,9 @@ do {
     expect(
         !freshDefaults.launchAtLogin
             && !freshDefaults.hideMenuBarIcon
-            && freshDefaults.animationSpeed == .fast
+            && freshDefaults.animationSpeed == .smooth
+            && freshDefaults.islandAnimationSpeed == .smooth
+            && freshDefaults.ringAnimationSpeed == .smooth
             && freshDefaults.includePadding
             && freshDefaults.showRadialPreview
             && freshDefaults.radialHapticsEnabled
@@ -425,7 +477,7 @@ do {
     expect(
         !minimalDecoded.launchAtLogin
             && !minimalDecoded.hideMenuBarIcon
-            && minimalDecoded.animationSpeed == .fast
+            && minimalDecoded.animationSpeed == .smooth
             && minimalDecoded.includePadding
             && minimalDecoded.showRadialPreview
             && minimalDecoded.radialHapticsEnabled
@@ -990,9 +1042,9 @@ do {
     let zhDockLabel = DockShapeMode.dynamicIsland.label
     let zhSplitLabel = RadialLayoutTarget.leftHalf.label
     expect(
-        enDockLabel == "Edge Island"
+        enDockLabel == "Edge Dock"
             && enSplitLabel == "Left Half 1/2"
-            && zhDockLabel == "边缘岛"
+            && zhDockLabel == "边缘 Dock"
             && zhSplitLabel == "左半屏 1/2",
         "L10n dynamically switches enum display labels between English and Simplified Chinese"
     )
@@ -1394,6 +1446,13 @@ do {
         motionPresetSettings.isVividMotionPreset && !motionPresetSettings.isCleanModePreset && motionPresetSettings.cursorIslandSoundEffects,
         "Default StageSettings starts in Vivid motion preset"
     )
+    var mutedSettings = motionPresetSettings
+    mutedSettings.isMuted = true
+    let restoredMute = try? JSONDecoder().decode(StageSettings.self, from: JSONEncoder().encode(mutedSettings))
+    expect(restoredMute?.isMuted == true && restoredMute?.cursorIslandSoundEffects == false,
+           "Mute persists through the existing sound preference")
+    mutedSettings.isMuted = false
+    expect(mutedSettings == motionPresetSettings, "Unmuting restores the original settings including motion and haptics")
     motionPresetSettings.applyCleanModePreset()
     expect(
         motionPresetSettings.radialParticleStyle == .off
@@ -1423,7 +1482,7 @@ do {
             && motionPresetSettings.appearAnimationStyle == .roll
             && motionPresetSettings.smoothWindowTransitions
             && motionPresetSettings.cursorIslandSoundEffects
-            && motionPresetSettings.animationSpeed == .fast
+            && motionPresetSettings.animationSpeed == .smooth
             && motionPresetSettings.isVividMotionPreset
             && !motionPresetSettings.isCleanModePreset,
         "applyVividMotionPreset restores standard expressive motion & sound defaults"
@@ -1536,6 +1595,20 @@ do {
     {"animationSpeed": "relaxed"}
     """.data(using: .utf8)!
     let legacySpeedDecoded = try JSONDecoder().decode(StageSettings.self, from: legacySpeedJSON)
+    expect(AnimationSpeedPreset.speeds == [.fast, .smooth, .relaxed], "Transition speed picker has three speeds")
+    var savedFast = try JSONDecoder().decode(StageSettings.self, from: Data(#"{"animationSpeed":"fast"}"#.utf8))
+    expect(savedFast.preferredAnimationSpeed == .fast, "Keep existing fast preference on upgrade")
+    savedFast.setAnimationsEnabled(false)
+    var restored = try JSONDecoder().decode(StageSettings.self, from: JSONEncoder().encode(savedFast))
+    expect(restored.animationSpeed.isInstant && restored.islandAnimationSpeed.isInstant
+        && restored.ringAnimationSpeed.isInstant && restored.preferredAnimationSpeed == .fast,
+        "Disabled transitions remember the previous speed across launches")
+    restored.setAnimationsEnabled(true)
+    expect(restored.animationSpeed == .fast && restored.ringAnimationSpeed == .fast
+        && restored.islandAnimationSpeed == .fast, "Re-enabling restores the selected speed")
+    let oldInstant = try JSONDecoder().decode(StageSettings.self, from: Data(#"{"animationSpeed":"instant"}"#.utf8))
+    expect(oldInstant.animationSpeed.isInstant && oldInstant.preferredAnimationSpeed == .smooth,
+        "Legacy instant stays off and suggests standard when enabled")
     var splitSpeedSettings = StageSettings()
     splitSpeedSettings.islandAnimationSpeed = .instant
     splitSpeedSettings.ringAnimationSpeed = .smooth
@@ -2223,6 +2296,63 @@ do {
             "StageCoordinator decouples cursorIslandDisplayedApps from Edge displayedApps and auto-promotes on radialOnly"
         )
     }
+}
+
+// Independent keyboard and mouse bindings, including the event-tap Option-Tab path.
+do {
+    var s = StageSettings()
+    let defaults = s
+    expect(s.binding(for: .loop) == .hold(.leftOption) && s.binding(for: .cursorDock) == .key(.optionSpace)
+        && s.binding(for: .split) == .key(.optionTab) && s.optionTabAction == .split
+        && s.binding(for: .edgeDock) == .off && s.binding(for: .moveScreen) == .key(.controlOptionRight)
+        && s.binding(for: .numbers) == .off, "Fresh bindings match the onboarding gestures")
+    s.setBinding(.key(.optionS), for: .split)
+    expect(s.optionTabAction == nil && s.activeSplitRingShortcut == .optionS
+        && s.radialKeyboardMode == .modifierHold, "Changing Split Ring releases Option-Tab without remapping Loop")
+    let beforeConflict = s
+    let duplicate = s.setBinding(.key(.optionSpace), for: .split)
+    let holdConflict = s.setBinding(.hold(.controlOption), for: .split)
+    expect(!duplicate && !holdConflict && s == beforeConflict, "Duplicate shortcuts and overlapping holds keep the previous binding")
+    s.setBinding(.off, for: .split)
+    s.setBinding(.off, for: .cursorDock)
+    s.setBinding(.off, for: .moveScreen)
+    let decoded = try JSONDecoder().decode(StageSettings.self, from: JSONEncoder().encode(s))
+    expect(decoded.optionTabAction == nil && decoded.activeSplitRingShortcut == nil
+        && decoded.effectiveCursorIslandShortcut == nil && decoded.cursorIslandEnabled
+        && decoded.effectiveMoveScreenShortcut == nil, "Disabling keys survives reload and keeps Cursor Dock available to the mouse")
+    s.setBinding(.key(.optionTab), for: .loop)
+    s.setBinding(.hold(.leftControl), for: .split)
+    expect(s.optionTabAction == .loop && s.binding(for: .split) == .hold(.leftControl)
+        && s.conflict(for: .moveScreen, binding: .key(.optionTab)) == .loop,
+        "Option-Tab can move to Loop without changing the independent split hold")
+    s.setBinding(defaults.binding(for: .loop), for: .loop)
+    s.setBinding(defaults.binding(for: .split), for: .split)
+    expect(s.optionTabAction == .split && s.radialModifierKey == .leftOption
+        && s.effectiveCursorIslandShortcut == nil, "Restoring one gesture preserves unrelated disabled shortcuts")
+    let digit = CustomKeyCombo(keyCode: 25, modifiers: CustomKeyCombo.modOption)
+    s.setBinding(.key(digit), for: .edgeDock)
+    let numberConflict = s.setBinding(.numbers(CustomKeyCombo.modOption), for: .numbers)
+    s.setBinding(.off, for: .edgeDock)
+    s.setBinding(.numbers(CustomKeyCombo.modOption), for: .numbers)
+    expect(!numberConflict && s.conflict(for: .cursorDock, binding: .key(digit)) == .numbers
+        && s.binding(for: .numbers).combinations.count == 9, "Number shortcuts reserve all nine keys and detect conflicts in both directions")
+    let mouseConflict = s.setMouseBinding(.middle, for: .split)
+    s.setMouseBinding(.button(4, 0), for: .cursorDock)
+    let repeatedButton = s.setMouseBinding(.button(4, 0), for: .split)
+    expect(!mouseConflict && !repeatedButton && s.mouseBinding(for: .cursorDock) == .button(4, 0)
+        && s.mouseBinding(for: .split) == .off && s.mouseChordAction == .disabled
+        && s.optionTabAction == .split, "Mouse edits never silently move the chord or change keyboard settings")
+    let quit = s.setBinding(.key(CustomKeyCombo(keyCode: 7, modifiers: 0)), for: .quickQuit)
+    let invalidQuit = s.setBinding(.key(.optionSpace), for: .quickQuit)
+    expect(quit && !invalidQuit && s.quickQuitCode == 7 && s.quickQuitKey == "X"
+        && s.activeRadialKeyboardShortcut == nil, "Quick quit accepts a single local letter without reserving a global key")
+    s.setBinding(.off, for: .quickQuit)
+    let restored = try JSONDecoder().decode(StageSettings.self, from: JSONEncoder().encode(s))
+    expect(restored.quickQuitCode == nil && restored.binding(for: .quickQuit) == .off
+        && restored.mouseBinding(for: .cursorDock) == .button(4, 0), "Disabled quick quit and custom mouse binding persist")
+    let legacy = try JSONDecoder().decode(StageSettings.self, from: Data("{}".utf8))
+    expect(legacy.quickQuitCode == 12 && legacy.effectiveMoveScreenShortcut == .controlOptionRight && legacy.effectiveCursorIslandShortcut == .optionSpace
+        && legacy.optionTabAction == .split, "Older preferences retain existing shortcuts without new flags")
 }
 
 // 10. Mouse Cursor Island trigger config & one-click Option key vs Option+Tab role swap
@@ -3389,10 +3519,18 @@ do {
             && showcaseStates == [true, false]
 
         showcasePass = startedOK && stoppedOK
+
+        coord.setDockShape(.dynamicIsland)
+        coord.isStageHidden = true
+        coord.pulseEdgeIslandForOnboarding(duration: 10)
+        coord.pulseEdgeIslandForOnboarding(duration: 10)
+        coord.stopAllOnboardingShowcases()
+        expect(coord.settings.dockShape == .dynamicIsland && coord.isStageHidden,
+               "Replaying the Edge Dock demo preserves the existing mode and visibility")
     }
     expect(
         showcasePass,
-        "Onboarding Edge Island showcase temporarily opens from OFF state and auto-closes back to OFF on completion"
+        "Onboarding Edge Dock showcase temporarily opens from OFF state and auto-closes back to OFF on completion"
     )
 
     // 15. Live Top Snap Bar onboarding showcase triggers state & callbacks cleanly
@@ -3446,7 +3584,7 @@ do {
             && !coord.onboardingCursorIslandShowcaseActive
             && !coord.onboardingTopBarShowcaseActive
             && !coord.isDynamicIslandExpanded
-            && coord.settings.dockShape == .radialOnly
+            && coord.settings.dockShape == .dynamicIsland
             && edgeStates == [true, false, false]
             && cursorStates == [true, false, false]
             && topBarStates == [true, false, false]
@@ -3455,7 +3593,7 @@ do {
     }
     expect(
         cursorAndCleanupPass,
-        "Cursor Island onboarding demo & stopAllOnboardingShowcases clear all overlays unconditionally"
+        "Stopping all demos clears overlays without disabling the existing Edge Dock"
     )
 }
 
@@ -3757,8 +3895,8 @@ do {
         && report.contains("Accessibility: OK")
         && report.contains("Loop Event Tap: Active")
         && report.contains("Snap Event Tap: Inactive")
-        && report.contains("Edge Island: Off")
-        && report.contains("Cursor Island: On")
+        && report.contains("Edge Dock: Off")
+        && report.contains("Cursor Dock: On")
         && report.contains("Disabled Apps Count: 2")
         && report.contains("[snap_tap] Re-enabled after timeout")
         && !report.contains("·")

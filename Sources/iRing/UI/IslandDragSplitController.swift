@@ -13,13 +13,13 @@ private final class IslandDragAudioFeedback {
 
     private init() {}
 
-    func playPickup(hapticsEnabled: Bool) {
-        playSound(path: "/System/Library/Sounds/Tink.aiff", volume: 0.16, holdDuration: 0.4)
+    func playPickup(soundEnabled: Bool, hapticsEnabled: Bool) {
+        if soundEnabled { playSound(path: "/System/Library/Sounds/Tink.aiff", volume: 0.16, holdDuration: 0.4) }
         performHaptic(.alignment, enabled: hapticsEnabled)
     }
 
-    func playUnpinHover(hapticsEnabled: Bool) {
-        playSound(path: "/System/Library/Sounds/Pop.aiff", volume: 0.30, holdDuration: 0.5)
+    func playUnpinHover(soundEnabled: Bool, hapticsEnabled: Bool) {
+        if soundEnabled { playSound(path: "/System/Library/Sounds/Pop.aiff", volume: 0.30, holdDuration: 0.5) }
         performHaptic(.levelChange, enabled: hapticsEnabled)
     }
 
@@ -27,19 +27,21 @@ private final class IslandDragAudioFeedback {
         performHaptic(.alignment, enabled: hapticsEnabled)
     }
 
-    func playSplitCommit(hapticsEnabled: Bool) {
-        playSound(path: "/System/Library/Sounds/Glass.aiff", volume: 0.28, holdDuration: 0.8)
+    func playSplitCommit(soundEnabled: Bool, hapticsEnabled: Bool) {
+        if soundEnabled { playSound(path: "/System/Library/Sounds/Glass.aiff", volume: 0.28, holdDuration: 0.8) }
         performHaptic(.generic, enabled: hapticsEnabled)
     }
 
-    func playUnpinConfirm(hapticsEnabled: Bool) {
-        let dockPoofPath = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/dock/poof item off dock.aif"
-        if FileManager.default.fileExists(atPath: dockPoofPath) {
-            playSound(path: dockPoofPath, volume: 0.90, holdDuration: 1.2)
-        } else {
-            playSound(path: "/System/Library/Sounds/Blow.aiff", volume: 0.45, holdDuration: 1.0)
+    func playUnpinConfirm(soundEnabled: Bool, hapticsEnabled: Bool) {
+        if soundEnabled {
+            let dockPoofPath = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/dock/poof item off dock.aif"
+            if FileManager.default.fileExists(atPath: dockPoofPath) {
+                playSound(path: dockPoofPath, volume: 0.90, holdDuration: 1.2)
+            } else {
+                playSound(path: "/System/Library/Sounds/Blow.aiff", volume: 0.45, holdDuration: 1.0)
+            }
+            playSound(path: "/System/Library/Sounds/Pop.aiff", volume: 0.28, holdDuration: 0.5)
         }
-        playSound(path: "/System/Library/Sounds/Pop.aiff", volume: 0.28, holdDuration: 0.5)
 
         if hapticsEnabled {
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
@@ -299,7 +301,7 @@ public final class IslandDragSplitController {
         }
 
         installEscapeMonitor()
-        IslandDragAudioFeedback.shared.playPickup(hapticsEnabled: coordinator.settings.radialHapticsEnabled)
+        IslandDragAudioFeedback.shared.playPickup(soundEnabled: !coordinator.settings.isMuted, hapticsEnabled: coordinator.settings.radialHapticsEnabled)
         updateDrag(mouseAppKit: startMouseAppKit, islandFrameAppKit: islandFrameAppKit, panelFrameAppKit: panelFrameAppKit)
     }
 
@@ -351,7 +353,7 @@ public final class IslandDragSplitController {
                     state.armedAction = hitAction
                     state.activeSplitTarget = nil
                 }
-                IslandDragAudioFeedback.shared.playUnpinHover(hapticsEnabled: coordinator.settings.radialHapticsEnabled)
+                IslandDragAudioFeedback.shared.playUnpinHover(soundEnabled: !coordinator.settings.isMuted, hapticsEnabled: coordinator.settings.radialHapticsEnabled)
             }
             activeSplitCommit = nil
             hidePreview()
@@ -430,7 +432,7 @@ public final class IslandDragSplitController {
 
         if committedAction == .unpin {
             cleanupActiveDragOverlays(animated: false)
-            IslandDragAudioFeedback.shared.playUnpinConfirm(hapticsEnabled: coordinator.settings.radialHapticsEnabled)
+            IslandDragAudioFeedback.shared.playUnpinConfirm(soundEnabled: !coordinator.settings.isMuted, hapticsEnabled: coordinator.settings.radialHapticsEnabled)
             showUnpinPoofEffect(atAppKitPoint: unpinCenterAppKit, item: item, icon: savedIcon, action: .unpin)
             withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
                 coordinator.unpinFromIsland(bundleID: item.bundleIdentifier)
@@ -440,7 +442,7 @@ public final class IslandDragSplitController {
             onDragFinished?()
         } else if committedAction == .quit {
             cleanupActiveDragOverlays(animated: false)
-            IslandDragAudioFeedback.shared.playUnpinConfirm(hapticsEnabled: coordinator.settings.radialHapticsEnabled)
+            IslandDragAudioFeedback.shared.playUnpinConfirm(soundEnabled: !coordinator.settings.isMuted, hapticsEnabled: coordinator.settings.radialHapticsEnabled)
             showUnpinPoofEffect(atAppKitPoint: quitCenterAppKit, item: item, icon: savedIcon, action: .quit)
             withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
                 coordinator.quitApp(bundleID: item.bundleIdentifier)
@@ -451,7 +453,7 @@ public final class IslandDragSplitController {
         } else if let split = committedSplit {
             let targetWin = activeTargetWindow
             cleanupActiveDragOverlays(animated: true)
-            IslandDragAudioFeedback.shared.playSplitCommit(hapticsEnabled: coordinator.settings.radialHapticsEnabled)
+            IslandDragAudioFeedback.shared.playSplitCommit(soundEnabled: !coordinator.settings.isMuted, hapticsEnabled: coordinator.settings.radialHapticsEnabled)
             coordinator.onboardingSplitRingSummonCount &+= 1
             if let targetWin {
                 coordinator.applyFrameToSpecificWindow(

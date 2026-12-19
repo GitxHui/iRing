@@ -14,9 +14,9 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .controls: return L10n.t("操控", "Controls")
-        case .dynamicIsland: return L10n.t("浮岛", "Islands")
-        case .radialRing: return L10n.t("圆环", "Loop Ring")
+        case .controls: return L10n.t("快捷键与鼠标", "Shortcuts")
+        case .dynamicIsland: return "Dock"
+        case .radialRing: return L10n.t("快捷圆环", "Loop")
         case .split: return L10n.t("分屏", "Split")
         case .general: return L10n.t("通用", "General")
         }
@@ -33,93 +33,11 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
     }
 }
 
-private enum AppRingKeyboardChoice: String, CaseIterable, Identifiable {
-    case holdModifier
-    case optionTab
-    case keyCombo
-    case disabled
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .holdModifier: return L10n.t("长按修饰键", "Hold Modifier")
-        case .optionTab: return "⌥ Tab"
-        case .keyCombo: return L10n.t("自定义快捷键", "Custom Shortcut")
-        case .disabled: return L10n.t("关闭", "Off")
-        }
-    }
-}
-
-private enum SplitMouseChoice: String, CaseIterable, Identifiable {
-    case inRingLeftClick
-    case middleRightChord
-    case optionMiddle
-    case optionRight
-    case customMouse
-
-    var id: String { rawValue }
-
-    func label(for radialTrigger: RadialTriggerMode) -> String {
-        switch self {
-        case .inRingLeftClick: return L10n.t("环内左键", "Left-Click in Ring")
-        case .middleRightChord:
-            return radialTrigger == .customMouse
-                ? L10n.t("环内右键", "Right-Click in Ring")
-                : L10n.t("中键 + 右键", "Mid + Right")
-        case .optionMiddle: return L10n.t("⌥ + 中键", "⌥ + Middle")
-        case .optionRight: return L10n.t("⌥ + 右键", "⌥ + Right")
-        case .customMouse: return L10n.t("自定义按键", "Custom Button")
-        }
-    }
-}
-
-private enum SplitKeyboardChoice: String, CaseIterable, Identifiable {
-    case optionTab
-    case holdModifier
-    case keyCombo
-    case inRingTap
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .optionTab: return "⌥ Tab"
-        case .holdModifier: return L10n.t("长按修饰键", "Hold Modifier")
-        case .keyCombo: return L10n.t("自定义快捷键", "Custom Shortcut")
-        case .inRingTap: return L10n.t("环内轻点", "Tap in Ring")
-        }
-    }
-}
-
-private enum CursorIslandMouseChoice: String, CaseIterable, Identifiable {
-    case middleRightChord
-    case optionMiddle
-    case optionRight
-    case customMouse
-    case none
-
-    var id: String { rawValue }
-
-    func label(for radialTrigger: RadialTriggerMode) -> String {
-        switch self {
-        case .middleRightChord:
-            return radialTrigger == .customMouse
-                ? L10n.t("环内右键", "Right-Click in Ring")
-                : L10n.t("中键 + 右键", "Mid + Right")
-        case .optionMiddle: return L10n.t("⌥ + 中键", "⌥ + Middle")
-        case .optionRight: return L10n.t("⌥ + 右键", "⌥ + Right")
-        case .customMouse: return L10n.t("自定义按键", "Custom Button")
-        case .none: return L10n.t("关闭", "Off")
-        }
-    }
-}
-
-/// Focused macOS native Settings window organized into 4 orthogonal progressive tabs.
 public struct SettingsView: View {
     @ObservedObject var coordinator: StageCoordinator
     @State private var selectedTab: SettingsTab = .controls
     @State private var activeRecorderID: String? = nil
+    @State private var systemShortcuts: Set<CustomKeyCombo> = []
 
     @State private var previewSelectedIndex: Int? = 0
     @State private var previewWedgeDegrees: Double = 0
@@ -141,6 +59,10 @@ public struct SettingsView: View {
                 .navigationTitle(selectedTab.title)
         }
         .toolbar(removing: .sidebarToggle)
+        .onAppear { systemShortcuts = GlobalHotkeyManager.systemShortcuts() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            systemShortcuts = GlobalHotkeyManager.systemShortcuts()
+        }
         .onChange(of: activeRecorderID) { _, newID in
             coordinator.setHotkeysSuspended(newID != nil)
         }
@@ -199,64 +121,24 @@ public struct SettingsView: View {
                 Text(L10n.t("需要辅助功能权限", "Accessibility Permission Required"))
                     .font(.headline)
                 Text(L10n.t(
-                    "用于切换窗口、分屏落点与同步未读红点。",
-                    "Required to switch windows, tile splits, and sync unread badges."
+                    "允许 iRing 切换窗口、分屏和读取未读标记。",
+                    "Allow iRing to switch and tile windows and read badges."
                 ))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Button(L10n.t("前往授权", "Authorize")) {
+            Button(L10n.t("打开系统设置", "Open System Settings")) {
                 coordinator.requestAccessibilityPermission()
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
 
-            Button(L10n.t("重启生效", "Relaunch")) {
+            Button(L10n.t("重启 iRing", "Relaunch iRing")) {
                 coordinator.relaunchSelf()
             }
             .controlSize(.small)
         }
-    }
-
-    @ViewBuilder
-    private func animationSpeedSlider(title: String, selection: Binding<AnimationSpeedPreset>) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(title)
-                Spacer()
-                Text(selection.wrappedValue.shortLabel)
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.secondary.opacity(0.16)))
-            }
-            Slider(
-                value: Binding(
-                    get: { selection.wrappedValue.sliderIndex },
-                    set: { val in
-                        selection.wrappedValue = AnimationSpeedPreset.from(sliderIndex: val)
-                    }
-                ),
-                in: 0...3,
-                step: 1
-            ) {
-                EmptyView()
-            }
-            .labelsHidden()
-            .frame(maxWidth: .infinity)
-            HStack {
-                ForEach(AnimationSpeedPreset.allCases) { preset in
-                    Text(preset.shortLabel)
-                        .font(.caption2)
-                        .foregroundStyle(selection.wrappedValue == preset ? .primary : .secondary)
-                    if preset != .relaxed {
-                        Spacer()
-                    }
-                }
-            }
-        }
-        .padding(.vertical, 2)
     }
 
     // MARK: - Tab 2: Dynamic Island & Cursor Island
@@ -334,11 +216,11 @@ public struct SettingsView: View {
         let hasEdgeIsland = (coordinator.settings.dockShape == .dynamicIsland)
         let showsAppearanceControls = hasEdgeIsland || coordinator.settings.cursorIslandEnabled
 
-        Section(L10n.t("浮岛形态", "Island Mode")) {
+        Section(L10n.t("显示方式", "Visibility")) {
             HStack {
-                Text(L10n.t("光标岛", "Cursor Island"))
+                Text(L10n.t("光标 Dock", "Cursor Dock"))
                 Spacer()
-                Picker(L10n.t("光标岛", "Cursor Island"), selection: cursorIslandSegmentBinding) {
+                Picker(L10n.t("光标 Dock", "Cursor Dock"), selection: cursorIslandSegmentBinding) {
                     ForEach(CursorIslandSegment.allCases) { seg in
                         Text(seg.label).tag(seg)
                     }
@@ -349,9 +231,9 @@ public struct SettingsView: View {
             }
 
             HStack {
-                Text(L10n.t("边缘岛", "Edge Island"))
+                Text(L10n.t("边缘 Dock", "Edge Dock"))
                 Spacer()
-                Picker(L10n.t("边缘岛", "Edge Island"), selection: edgeIslandSegmentBinding) {
+                Picker(L10n.t("边缘 Dock", "Edge Dock"), selection: edgeIslandSegmentBinding) {
                     ForEach(EdgeIslandSegment.allCases) { seg in
                         Text(seg.label).tag(seg)
                     }
@@ -364,10 +246,10 @@ public struct SettingsView: View {
             if coordinator.settings.cursorIslandEnabled
                 && (coordinator.settings.cursorIslandZones.contains(.pinnedStopped) || coordinator.settings.isSplitIslandsPreset) {
                 HStack {
-                    Text(L10n.t("浮岛排版", "Floating Layout"))
+                    Text(L10n.t("图标布局", "Icon Layout"))
                     Spacer()
                     Picker(
-                        L10n.t("浮岛排版", "Floating Layout"),
+                        L10n.t("图标布局", "Icon Layout"),
                         selection: Binding(
                             get: { coordinator.settings.floatingIslandLayoutStyle },
                             set: { style in
@@ -384,19 +266,10 @@ public struct SettingsView: View {
                     .frame(width: 260)
                 }
             }
-
-            Text(
-                L10n.t(
-                    "默认开启光标岛，边缘岛可随时按需打开。",
-                    "Cursor Island is on by default; enable Edge Island anytime."
-                )
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
         }
 
         if showsAppearanceControls {
-            Section(L10n.t("浮岛应用", "Island Apps")) {
+            Section(L10n.t("应用列表", "Apps")) {
                 IslandsVisualAppsEditor(coordinator: coordinator)
             }
 
@@ -412,7 +285,7 @@ public struct SettingsView: View {
                     LiquidGlassClarityRow(coordinator: coordinator)
                 }
 
-                Toggle(L10n.t("同步系统程序坞", "Sync with macOS Dock"), isOn: Binding(
+                Toggle(L10n.t("同步系统 Dock", "Sync with macOS Dock"), isOn: Binding(
                     get: { coordinator.settings.syncWithSystemDock },
                     set: { syncOn in
                         coordinator.updateSettings { $0.syncWithSystemDock = syncOn }
@@ -503,7 +376,7 @@ public struct SettingsView: View {
                         }
                     }
 
-                    Toggle(L10n.t("固定展开", "Keep Island Expanded"), isOn: Binding(
+                    Toggle(L10n.t("固定展开", "Keep Edge Dock Expanded"), isOn: Binding(
                         get: { coordinator.settings.dynamicIslandPinned },
                         set: { val in coordinator.updateSettings { $0.dynamicIslandPinned = val } }
                     ))
@@ -516,13 +389,6 @@ public struct SettingsView: View {
                         coordinator.refreshRuntimeInfo()
                     }
                 ))
-
-                if coordinator.settings.cursorIslandEnabled {
-                    Toggle(L10n.t("光标岛音效", "Cursor Island Sound"), isOn: Binding(
-                        get: { coordinator.settings.cursorIslandSoundEffects },
-                        set: { val in coordinator.updateSettings { $0.cursorIslandSoundEffects = val } }
-                    ))
-                }
             }
         }
     }
@@ -531,7 +397,7 @@ public struct SettingsView: View {
 
     @ViewBuilder
     private var radialRingSections: some View {
-        Section(L10n.t("快捷圆环", "Loop Ring")) {
+        Section(L10n.t("快捷圆环", "Loop")) {
             unifiedRingWorkbenchCard
 
             Toggle(L10n.t("显示未启动应用", "Show Unlaunched"), isOn: Binding(
@@ -642,7 +508,7 @@ public struct SettingsView: View {
             }
 
             HStack {
-                Text(L10n.t("圆环大小", "Ring Diameter"))
+                Text(L10n.t("圆环大小", "Loop Diameter"))
                 Slider(
                     value: Binding(
                         get: { coordinator.settings.radialRingDiameter },
@@ -665,13 +531,13 @@ public struct SettingsView: View {
     private var splitSections: some View {
         Section(L10n.t("分屏方式", "Split Modes")) {
             VStack(alignment: .leading, spacing: 3) {
-                Toggle(L10n.t("拖拽贴边分屏", "Drag to Snap Windows"), isOn: Binding(
+                Toggle(L10n.t("拖窗分屏", "Drag to Tile"), isOn: Binding(
                     get: { coordinator.settings.windowDragSnapEnabled },
                     set: { val in coordinator.updateSettings { $0.windowDragSnapEnabled = val } }
                 ))
                 Text(L10n.t(
-                    "鼠标移近左右边缘即可吸附，松手自动分屏；回拉、按 Esc 或点右键可取消",
-                    "Move cursor near left or right edge and release to snap; pull back, press Esc, or right-click to cancel"
+                    "拖到屏幕两侧松手。往回拖、按 Esc 或点右键取消。",
+                    "Release at either side. Drag back, press Esc or right-click to cancel."
                 ))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -679,13 +545,13 @@ public struct SettingsView: View {
 
             if coordinator.settings.windowDragSnapEnabled {
                 VStack(alignment: .leading, spacing: 3) {
-                    Toggle(L10n.t("顶部布局栏", "Top Snap Layout Bar"), isOn: Binding(
+                    Toggle(L10n.t("顶部布局栏", "Top Snap Bar"), isOn: Binding(
                         get: { coordinator.settings.windowDragSnapTopBarEnabled },
                         set: { val in coordinator.updateSettings { $0.windowDragSnapTopBarEnabled = val } }
                     ))
                     Text(L10n.t(
-                        "拖到屏幕顶中滑出多布局；全屏后双击顶栏空白处还原",
-                        "Drag to top-center for layouts; double-click top bar to exit full screen"
+                        "拖到屏幕顶部中央选择布局。双击标题栏空白处退出全屏。",
+                        "Drag to the top center for layouts. Double-click an empty title bar area to exit full screen."
                     ))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -774,7 +640,7 @@ public struct SettingsView: View {
                 .frame(maxWidth: 240)
             }
 
-            Toggle(L10n.t("开机自启", "Launch at Login"), isOn: Binding(
+            Toggle(L10n.t("登录时启动 iRing", "Open iRing at login"), isOn: Binding(
                 get: { coordinator.settings.launchAtLogin },
                 set: { val in coordinator.updateSettings { $0.launchAtLogin = val } }
             ))
@@ -786,8 +652,8 @@ public struct SettingsView: View {
                 ))
                 if coordinator.settings.hideMenuBarIcon {
                     Text(L10n.t(
-                        "右键边缘岛或重新打开应用可进入设置",
-                        "Right-click Edge Island or reopen app for Settings"
+                        "右键点按边缘 Dock 或重新打开 iRing 可进入设置。",
+                        "Right-click Edge Dock or reopen app for Settings"
                     ))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -797,7 +663,7 @@ public struct SettingsView: View {
             HStack {
                 Text(L10n.t("入门引导", "Walkthrough"))
                 Spacer()
-                Button(L10n.t("重新观看", "Replay")) {
+                Button(L10n.t("重新体验", "Replay")) {
                     coordinator.onReplayOnboardingRequested?()
                 }
                 .buttonStyle(.bordered)
@@ -850,17 +716,28 @@ public struct SettingsView: View {
             }
             .padding(.vertical, 2)
 
-            animationSpeedSlider(
-                title: L10n.t("动画速度", "Animation Speed"),
-                selection: Binding(
-                    get: { coordinator.settings.animationSpeed },
-                    set: { val in
-                        coordinator.updateSettings { $0.setUnifiedAnimationSpeed(val) }
-                    }
-                )
-            )
+            Toggle(L10n.t("过渡动画", "Transitions"), isOn: Binding(
+                get: { !coordinator.settings.animationSpeed.isInstant },
+                set: { enabled in coordinator.updateSettings { $0.setAnimationsEnabled(enabled) } }
+            ))
 
-            Toggle(L10n.t("触控板震动", "Trackpad Haptics"), isOn: Binding(
+            Picker(L10n.t("动画速度", "Animation Speed"), selection: Binding(
+                get: { coordinator.settings.preferredAnimationSpeed },
+                set: { speed in coordinator.updateSettings { $0.setUnifiedAnimationSpeed(speed) } }
+            )) {
+                ForEach(AnimationSpeedPreset.speeds) { speed in
+                    Text(speed.shortLabel).tag(speed)
+                }
+            }
+            .pickerStyle(.segmented)
+            .disabled(coordinator.settings.animationSpeed.isInstant)
+
+            Toggle(L10n.t("静音", "Mute"), isOn: Binding(
+                get: { coordinator.settings.isMuted },
+                set: { val in coordinator.updateSettings { $0.isMuted = val } }
+            ))
+
+            Toggle(L10n.t("触控板触感", "Trackpad Haptics"), isOn: Binding(
                 get: { coordinator.settings.radialHapticsEnabled },
                 set: { val in coordinator.updateSettings { $0.radialHapticsEnabled = val } }
             ))
@@ -871,460 +748,20 @@ public struct SettingsView: View {
         statusAndDiagnosticsSection
     }
 
-    // MARK: - Tab 1: Controls & Shortcuts
-
-    private func controlSettingRow<Content: View>(
-        _ title: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        HStack(spacing: 10) {
-            Text(title)
-            Spacer()
-            content()
-        }
-        .padding(.vertical, 3)
-    }
-
-    private var appRingKeyboardChoiceBinding: Binding<AppRingKeyboardChoice> {
-        Binding(
-            get: {
-                let s = coordinator.settings
-                if s.optionKeyboardRole == .holdSplitTabApp && s.radialKeyboardMode == .disabled {
-                    return .optionTab
-                }
-                switch s.radialKeyboardMode {
-                case .modifierHold: return .holdModifier
-                case .keyCombo: return .keyCombo
-                case .disabled: return .disabled
-                }
-            },
-            set: { choice in
-                coordinator.updateSettings { s in
-                    switch choice {
-                    case .holdModifier:
-                        if s.optionKeyboardRole == .holdSplitTabApp {
-                            s.applyOptionKeyboardRole(.holdAppTabSplit)
-                        } else {
-                            s.radialKeyboardMode = .modifierHold
-                        }
-                    case .optionTab:
-                        s.applyOptionKeyboardRole(.holdSplitTabApp)
-                    case .keyCombo:
-                        s.radialKeyboardMode = .keyCombo
-                    case .disabled:
-                        s.radialKeyboardMode = .disabled
-                    }
-                }
-            }
-        )
-    }
-
-    private func splitMouseChoiceBinding(supportsTwoFingerChord: Bool) -> Binding<SplitMouseChoice> {
-        Binding(
-            get: {
-                let s = coordinator.settings
-                switch s.splitMouseTrigger {
-                case .optionMiddle: return .optionMiddle
-                case .optionRight: return .optionRight
-                case .customMouse: return .customMouse
-                case .optionScroll, .disabled:
-                    if supportsTwoFingerChord && (s.mouseChordAction == .splitRing || !s.cursorIslandEnabled) {
-                        return .middleRightChord
-                    }
-                    return .inRingLeftClick
-                }
-            },
-            set: { choice in
-                coordinator.updateSettings { s in
-                    switch choice {
-                    case .inRingLeftClick:
-                        s.splitMouseTrigger = .disabled
-                        if s.mouseChordAction == .splitRing && s.cursorIslandEnabled {
-                            s.mouseChordAction = .cursorIsland
-                        }
-                    case .middleRightChord:
-                        s.splitMouseTrigger = .disabled
-                        s.mouseChordAction = .splitRing
-                    case .optionMiddle:
-                        s.splitMouseTrigger = .optionMiddle
-                        if s.mouseChordAction == .splitRing && s.cursorIslandEnabled {
-                            s.mouseChordAction = .cursorIsland
-                        }
-                    case .optionRight:
-                        s.splitMouseTrigger = .optionRight
-                        if s.mouseChordAction == .splitRing && s.cursorIslandEnabled {
-                            s.mouseChordAction = .cursorIsland
-                        }
-                    case .customMouse:
-                        s.splitMouseTrigger = .customMouse
-                        if s.mouseChordAction == .splitRing && s.cursorIslandEnabled {
-                            s.mouseChordAction = .cursorIsland
-                        }
-                    }
-                }
-            }
-        )
-    }
-
-    private var splitKeyboardChoiceBinding: Binding<SplitKeyboardChoice> {
-        Binding(
-            get: {
-                let s = coordinator.settings
-                switch s.splitKeyboardMode {
-                case .modifierHold: return .holdModifier
-                case .keyCombo: return .keyCombo
-                case .disabled:
-                    return s.optionKeyboardRole == .holdAppTabSplit ? .optionTab : .inRingTap
-                }
-            },
-            set: { choice in
-                coordinator.updateSettings { s in
-                    switch choice {
-                    case .optionTab:
-                        s.applyOptionKeyboardRole(.holdAppTabSplit)
-                    case .holdModifier:
-                        if s.optionKeyboardRole == .holdAppTabSplit {
-                            s.applyOptionKeyboardRole(.holdSplitTabApp)
-                        } else {
-                            s.splitKeyboardMode = .modifierHold
-                            s.splitRingHotkeyEnabled = false
-                        }
-                    case .keyCombo:
-                        s.splitKeyboardMode = .keyCombo
-                        s.splitRingHotkeyEnabled = true
-                    case .inRingTap:
-                        s.splitKeyboardMode = .disabled
-                        s.splitRingHotkeyEnabled = false
-                    }
-                }
-            }
-        )
-    }
-
-    private func cursorIslandMouseChoiceBinding(supportsTwoFingerChord: Bool) -> Binding<CursorIslandMouseChoice> {
-        Binding(
-            get: {
-                let s = coordinator.settings
-                switch s.cursorIslandMouseTrigger {
-                case .optionMiddle: return .optionMiddle
-                case .optionRight: return .optionRight
-                case .customMouse: return .customMouse
-                case .optionScroll, .disabled:
-                    if supportsTwoFingerChord && s.mouseChordAction == .cursorIsland {
-                        return .middleRightChord
-                    }
-                    return .none
-                }
-            },
-            set: { choice in
-                coordinator.updateSettings { s in
-                    switch choice {
-                    case .middleRightChord:
-                        s.cursorIslandMouseTrigger = .disabled
-                        s.mouseChordAction = .cursorIsland
-                    case .optionMiddle:
-                        s.cursorIslandMouseTrigger = .optionMiddle
-                        if s.mouseChordAction == .cursorIsland {
-                            s.mouseChordAction = .splitRing
-                        }
-                    case .optionRight:
-                        s.cursorIslandMouseTrigger = .optionRight
-                        if s.mouseChordAction == .cursorIsland {
-                            s.mouseChordAction = .splitRing
-                        }
-                    case .customMouse:
-                        s.cursorIslandMouseTrigger = .customMouse
-                        if s.mouseChordAction == .cursorIsland {
-                            s.mouseChordAction = .splitRing
-                        }
-                    case .none:
-                        s.cursorIslandMouseTrigger = .disabled
-                        if s.mouseChordAction == .cursorIsland {
-                            s.mouseChordAction = .splitRing
-                        }
-                    }
-                }
-            }
-        )
-    }
+    // MARK: - Controls & Shortcuts
 
     @ViewBuilder
     private var controlsSections: some View {
-        let conflicts = coordinator.settings.modifierKeyConflicts()
-        if !conflicts.isEmpty {
-            Section {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.title3)
-                        .foregroundStyle(.orange)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(L10n.t("修饰键存在冲突", "Modifier Key Conflict"))
-                            .font(.headline)
-                        ForEach(Array(conflicts.enumerated()), id: \.offset) { _, conflict in
-                            Text(conflict.message)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer()
-                    Button(L10n.t("自动修正", "Auto-Fix")) {
-                        coordinator.updateSettings { $0.resolveModifierKeyConflicts() }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-                .padding(.vertical, 2)
+        Section(L10n.t("键盘快捷键", "Keyboard Shortcuts")) {
+            ForEach(ShortcutAction.allCases, id: \.self) { action in
+                ShortcutRow(coordinator: coordinator, action: action, mouse: false, systemShortcuts: systemShortcuts, activeRecorderID: $activeRecorderID)
             }
         }
-
-        let inputMode = coordinator.settings.inputControlMode
-        let supportsTwoFingerChord = coordinator.settings.radialTrigger == .middleClickDrag
-            || (coordinator.settings.radialTrigger == .customMouse && coordinator.settings.radialCustomMouseButton != 1)
-
-        Section {
-            HStack {
-                Text(L10n.t("呼出方式", "Triggers"))
-                    .fontWeight(.medium)
-                Spacer()
-                Picker("", selection: Binding(
-                    get: { coordinator.settings.inputControlMode },
-                    set: { mode in
-                        coordinator.updateSettings { $0.applyInputControlMode(mode) }
-                    }
-                )) {
-                    ForEach(InputControlMode.allCases) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 160)
-            }
-
-            if inputMode == .mouse {
-                // 1. Loop Ring (Mouse)
-                controlSettingRow(L10n.t("快捷圆环", "Loop Ring")) {
-                    HStack(spacing: 8) {
-                        Picker(L10n.t("快捷圆环", "Loop Ring"), selection: Binding(
-                            get: { coordinator.settings.radialTrigger },
-                            set: { val in coordinator.updateSettings { $0.radialTrigger = val } }
-                        )) {
-                            ForEach(RadialTriggerMode.allCases) { mode in
-                                Text(mode.label).tag(mode)
-                            }
-                        }
-                        .labelsHidden()
-                        .fixedSize()
-
-                        if coordinator.settings.radialTrigger == .customMouse {
-                            MouseButtonRecorderPill(
-                                recorderID: "mouseAppRing",
-                                activeRecorderID: $activeRecorderID,
-                                displayString: coordinator.settings.customMouseTriggerDisplayString
-                            ) { btn, mods in
-                                coordinator.updateSettings {
-                                    $0.radialTrigger = .customMouse
-                                    $0.radialCustomMouseButton = btn
-                                    $0.radialCustomMouseModifiers = mods
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 2. Split Ring (Mouse)
-                let splitChoices: [SplitMouseChoice] = supportsTwoFingerChord
-                    ? [.inRingLeftClick, .middleRightChord, .optionMiddle, .optionRight, .customMouse]
-                    : [.inRingLeftClick, .optionMiddle, .optionRight, .customMouse]
-
-                controlSettingRow(L10n.t("分屏环", "Split Ring")) {
-                    HStack(spacing: 8) {
-                        Picker(L10n.t("分屏环", "Split Ring"), selection: splitMouseChoiceBinding(supportsTwoFingerChord: supportsTwoFingerChord)) {
-                            ForEach(splitChoices) { choice in
-                                Text(choice.label(for: coordinator.settings.radialTrigger)).tag(choice)
-                            }
-                        }
-                        .labelsHidden()
-                        .fixedSize()
-
-                        if coordinator.settings.splitMouseTrigger == .customMouse {
-                            MouseButtonRecorderPill(
-                                recorderID: "mouseSplitRing",
-                                activeRecorderID: $activeRecorderID,
-                                displayString: coordinator.settings.splitCustomMouseDisplayString
-                            ) { btn, mods in
-                                coordinator.updateSettings {
-                                    $0.splitMouseTrigger = .customMouse
-                                    $0.splitCustomMouseButton = btn
-                                    $0.splitCustomMouseModifiers = mods
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 3. Cursor Island (Mouse)
-                if !coordinator.settings.cursorIslandEnabled {
-                    controlSettingRow(L10n.t("光标岛", "Cursor Island")) {
-                        Button(L10n.t("开启", "Enable")) {
-                            coordinator.updateSettings { $0.cursorIslandEnabled = true }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                    }
-                } else {
-                    let cursorChoices: [CursorIslandMouseChoice] = supportsTwoFingerChord
-                        ? [.middleRightChord, .optionMiddle, .optionRight, .customMouse, .none]
-                        : [.optionMiddle, .optionRight, .customMouse, .none]
-
-                    controlSettingRow(L10n.t("光标岛", "Cursor Island")) {
-                        HStack(spacing: 8) {
-                            Picker(L10n.t("光标岛", "Cursor Island"), selection: cursorIslandMouseChoiceBinding(supportsTwoFingerChord: supportsTwoFingerChord)) {
-                                ForEach(cursorChoices) { choice in
-                                    Text(choice.label(for: coordinator.settings.radialTrigger)).tag(choice)
-                                }
-                            }
-                            .labelsHidden()
-                            .fixedSize()
-
-                            if coordinator.settings.cursorIslandMouseTrigger == .customMouse {
-                                MouseButtonRecorderPill(
-                                    recorderID: "mouseCursorIsland",
-                                    activeRecorderID: $activeRecorderID,
-                                    displayString: coordinator.settings.cursorIslandCustomMouseDisplayString
-                                ) { btn, mods in
-                                    coordinator.updateSettings {
-                                        $0.cursorIslandMouseTrigger = .customMouse
-                                        $0.cursorIslandCustomMouseButton = btn
-                                        $0.cursorIslandCustomMouseModifiers = mods
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                // 1. Loop Ring (Trackpad)
-                controlSettingRow(L10n.t("快捷圆环", "Loop Ring")) {
-                    HStack(spacing: 8) {
-                        Picker(L10n.t("快捷圆环", "Loop Ring"), selection: appRingKeyboardChoiceBinding) {
-                            ForEach(AppRingKeyboardChoice.allCases) { choice in
-                                Text(choice.label).tag(choice)
-                            }
-                        }
-                        .labelsHidden()
-                        .fixedSize()
-
-                        if coordinator.settings.radialKeyboardMode == .modifierHold {
-                            Picker(L10n.t("修饰键", "Modifier"), selection: Binding(
-                                get: { coordinator.settings.radialModifierKey },
-                                set: { val in coordinator.updateSettings { $0.radialModifierKey = val } }
-                            )) {
-                                ForEach(RadialModifierKey.allCases) { key in
-                                    Text(key.label).tag(key)
-                                }
-                            }
-                            .labelsHidden()
-                            .fixedSize()
-                        } else if coordinator.settings.radialKeyboardMode == .keyCombo {
-                            ShortcutRecorderPill(
-                                recorderID: "keyAppRing",
-                                activeRecorderID: $activeRecorderID,
-                                shortcut: coordinator.settings.radialKeyboardShortcut,
-                                defaultShortcut: .optionQ,
-                                isCustomized: coordinator.settings.radialKeyboardShortcut != .optionQ,
-                                onRecord: { combo in
-                                    coordinator.updateSettings { $0.radialKeyboardShortcut = combo }
-                                },
-                                onReset: {
-                                    coordinator.updateSettings { $0.radialKeyboardShortcut = .optionQ }
-                                }
-                            )
-                        }
-                    }
-                }
-
-                // 2. Split Ring (Trackpad)
-                controlSettingRow(L10n.t("分屏环", "Split Ring")) {
-                    HStack(spacing: 8) {
-                        Picker(L10n.t("分屏环", "Split Ring"), selection: splitKeyboardChoiceBinding) {
-                            ForEach(SplitKeyboardChoice.allCases) { choice in
-                                Text(choice.label).tag(choice)
-                            }
-                        }
-                        .labelsHidden()
-                        .fixedSize()
-
-                        if coordinator.settings.splitKeyboardMode == .modifierHold {
-                            Picker(L10n.t("修饰键", "Modifier"), selection: Binding(
-                                get: { coordinator.settings.splitModifierKey },
-                                set: { val in coordinator.updateSettings { $0.splitModifierKey = val } }
-                            )) {
-                                ForEach(RadialModifierKey.allCases) { key in
-                                    Text(key.label).tag(key)
-                                }
-                            }
-                            .labelsHidden()
-                            .fixedSize()
-                        } else if coordinator.settings.splitKeyboardMode == .keyCombo {
-                            ShortcutRecorderPill(
-                                recorderID: "keySplitRing",
-                                activeRecorderID: $activeRecorderID,
-                                shortcut: coordinator.settings.effectiveSplitRingShortcut,
-                                defaultShortcut: .optionS,
-                                isCustomized: coordinator.settings.effectiveSplitRingShortcut != .optionS,
-                                onRecord: { combo in
-                                    coordinator.updateSettings {
-                                        $0.splitRingShortcut = combo
-                                        $0.splitRingHotkeyEnabled = true
-                                    }
-                                },
-                                onReset: {
-                                    coordinator.updateSettings {
-                                        $0.splitRingShortcut = .optionS
-                                        $0.splitRingHotkeyEnabled = true
-                                    }
-                                }
-                            )
-                        }
-                    }
-                }
-
-                // 3. Cursor Island (Trackpad)
-                if !coordinator.settings.cursorIslandEnabled {
-                    controlSettingRow(L10n.t("光标岛", "Cursor Island")) {
-                        Button(L10n.t("开启", "Enable")) {
-                            coordinator.updateSettings { $0.cursorIslandEnabled = true }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                    }
-                } else {
-                    ShortcutRecorderRow(
-                        recorderID: "cursorIsland",
-                        activeRecorderID: $activeRecorderID,
-                        title: L10n.t("光标岛", "Cursor Island"),
-                        shortcut: coordinator.settings.effectiveCursorIslandShortcut,
-                        defaultShortcut: .optionSpace,
-                        isCustomized: (coordinator.settings.cursorIslandShortcut ?? .optionSpace) != .optionSpace,
-                        onRecord: { combo in
-                            coordinator.updateSettings {
-                                $0.cursorIslandShortcut = combo
-                                $0.cursorIslandEnabled = true
-                            }
-                        },
-                        onReset: {
-                            coordinator.updateSettings {
-                                $0.cursorIslandShortcut = .optionSpace
-                                $0.cursorIslandEnabled = true
-                            }
-                        }
-                    )
-                    .padding(.vertical, 3)
-                }
+        Section(L10n.t("鼠标按键", "Mouse Buttons")) {
+            ForEach([ShortcutAction.loop, .cursorDock, .split], id: \.self) { action in
+                ShortcutRow(coordinator: coordinator, action: action, mouse: true, systemShortcuts: [], activeRecorderID: $activeRecorderID)
             }
         }
-
         quickActionsSection
     }
 
@@ -1423,7 +860,7 @@ public struct SettingsView: View {
                         VStack(spacing: 4) {
                             Image(systemName: "plus.circle.fill")
                                 .font(.system(size: 22))
-                            Text(L10n.t("添加圆环应用", "Add Ring Apps"))
+                            Text(L10n.t("添加圆环应用", "Add Loop Apps"))
                                 .font(.system(size: 11, weight: .semibold))
                         }
                         .foregroundStyle(palette.primary)
@@ -1475,7 +912,7 @@ public struct SettingsView: View {
                                     }
                                     .buttonStyle(.plain)
                                     .offset(x: 5, y: -5)
-                                    .help(L10n.t("移出快捷圆环", "Remove from Loop Ring"))
+                                    .help(L10n.t("移出快捷圆环", "Remove from Loop"))
                                 }
                             }
                             .overlay(alignment: .bottomTrailing) {
@@ -1533,14 +970,14 @@ public struct SettingsView: View {
                                     coordinator.setPinState(for: app, inIsland: !inIsland)
                                 } label: {
                                     Label(
-                                        inIsland ? L10n.t("移出灵动岛常驻", "Unpin from Island") : L10n.t("同时固定到灵动岛", "Also Pin to Island"),
+                                        inIsland ? L10n.t("取消固定", "Unpin") : L10n.t("固定应用", "Pin App"),
                                         systemImage: "dock.rectangle"
                                     )
                                 }
                                 Button(role: .destructive) {
                                     coordinator.setPinState(for: app, inRing: false)
                                 } label: {
-                                    Label(L10n.t("移出快捷圆环", "Remove from Loop Ring"), systemImage: "xmark.circle")
+                                    Label(L10n.t("移出快捷圆环", "Remove from Loop"), systemImage: "xmark.circle")
                                 }
                             }
                             .draggable("ring:\(app.bundleIdentifier)")
@@ -1708,220 +1145,269 @@ private func recorderPortableModifiers(from flags: NSEvent.ModifierFlags) -> UIn
     return mask
 }
 
-private struct ShortcutRecorderRow: View {
-    let recorderID: String
-    @Binding var activeRecorderID: String?
-    let title: String
-    let shortcut: CustomKeyCombo?
-    let defaultShortcut: CustomKeyCombo?
-    let isCustomized: Bool
-    let onRecord: (CustomKeyCombo) -> Void
-    let onReset: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Text(title)
-            Spacer()
-            ShortcutRecorderPill(
-                recorderID: recorderID,
-                activeRecorderID: $activeRecorderID,
-                shortcut: shortcut,
-                defaultShortcut: defaultShortcut,
-                isCustomized: isCustomized,
-                onRecord: onRecord,
-                onReset: onReset
-            )
+private extension ShortcutAction {
+    var icon: String {
+        switch self {
+        case .loop: return "circle.circle"
+        case .cursorDock: return "cursorarrow.rays"
+        case .split: return "rectangle.split.2x1"
+        case .edgeDock: return "dock.rectangle"
+        case .moveScreen: return "display.2"
+        case .numbers: return "number"
+        case .quickQuit: return "power"
         }
     }
 }
 
-private struct ShortcutRecorderPill: View {
-    let recorderID: String
+private struct ShortcutRow: View {
+    @ObservedObject var coordinator: StageCoordinator
+    let action: ShortcutAction
+    let mouse: Bool
+    let systemShortcuts: Set<CustomKeyCombo>
     @Binding var activeRecorderID: String?
-    let shortcut: CustomKeyCombo?
-    let defaultShortcut: CustomKeyCombo?
-    let isCustomized: Bool
-    let onRecord: (CustomKeyCombo) -> Void
-    let onReset: () -> Void
-
     @State private var monitor: Any?
+    @State private var error: String?
 
-    private var isRecording: Bool { activeRecorderID == recorderID }
+    private var settings: StageSettings { coordinator.settings }
+    private var id: String { (mouse ? "mouse-" : "key-") + action.rawValue }
+    private var recording: Bool { activeRecorderID == id }
+    private var keyboard: ShortcutBinding { settings.binding(for: action) }
+    private var button: MouseShortcut { settings.mouseBinding(for: action) }
+    private var unset: Bool { mouse ? button == .off : keyboard == .off }
 
-    private var displayLabel: String {
-        if isRecording {
-            return L10n.t("请按快捷键…", "Press Shortcut…")
+    private var label: String {
+        if recording {
+            if mouse { return L10n.t("请按鼠标键…", "Press a button…") }
+            if action == .quickQuit { return L10n.t("按一个字母", "Press a letter") }
+            if action == .numbers { return L10n.t("修饰键 + 数字", "Modifier + 1–9") }
+            return L10n.t("请按快捷键…", "Press shortcut…")
         }
-        return shortcut?.displayString ?? L10n.t("无", "None")
+        if !mouse { return keyboard.label }
+        if action == .split && button == .off && settings.radialTrigger != .disabled {
+            return L10n.t("环内左键", "Left-click in Loop")
+        }
+        if button == .chord && settings.radialTrigger == .middleClickDrag {
+            return L10n.t("中键 + 右键", "Middle + Right")
+        }
+        return button.label
+    }
+
+    private var warning: String? {
+        if let error { return error }
+        if !mouse, let system = systemConflict(keyboard) { return system }
+        if !mouse, let key = keyboard.combinations.first(where: coordinator.unavailableShortcuts.contains) {
+            return L10n.t("\(key.displayString) 注册失败，请换一组按键。", "Couldn’t register \(key.displayString). Try another shortcut.")
+        }
+        let other = mouse ? settings.mouseConflict(for: action, binding: button)
+                          : settings.conflict(for: action, binding: keyboard)
+        return other.map { conflictMessage($0) }
+    }
+
+    private func systemConflict(_ binding: ShortcutBinding) -> String? {
+        guard action != .quickQuit, let key = binding.combinations.first(where: systemShortcuts.contains) else { return nil }
+        return L10n.t("macOS 已使用 \(key.displayString)，请换一组按键。", "macOS uses \(key.displayString). Choose another shortcut.")
+    }
+
+    private func conflictMessage(_ other: ShortcutAction) -> String {
+        L10n.t("与「\(other.title)」冲突，请换一组按键。", "Already used by \(other.title). Choose another shortcut.")
     }
 
     var body: some View {
-        HStack(spacing: 6) {
-            Button {
-                if isRecording {
-                    stopRecording()
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Image(systemName: action.icon)
+                    .frame(width: 18)
+                    .foregroundStyle(.secondary)
+                Text(action.title)
+                Spacer(minLength: 4)
+                if action == .cursorDock && !settings.cursorIslandEnabled {
+                    Button(L10n.t("开启光标 Dock", "Enable Cursor Dock")) {
+                        coordinator.updateSettings { $0.cursorIslandEnabled = true }
+                    }
                 } else {
-                    startRecording()
-                }
-            } label: {
-                Text(displayLabel)
-                    .font(.system(.callout, design: .rounded).weight(.medium))
-                    .monospacedDigit()
-                    .foregroundStyle(isRecording ? Color.accentColor : (shortcut == nil ? Color.secondary : Color.primary))
+                    Button {
+                        if recording { stopRecording() } else { startRecording() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(label)
+                                .font(.system(size: 12, weight: .medium, design: .rounded))
+                                .frame(maxWidth: .infinity)
+                            Image(systemName: recording ? "xmark" : "pencil")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(recording ? Color.accentColor : .secondary)
+                        }
+                        .foregroundStyle(recording ? Color.accentColor : (unset ? .secondary : .primary))
+                        .padding(.horizontal, 9)
+                        .frame(width: 144, height: 25)
+                        .background((recording ? Color.accentColor : .secondary).opacity(recording ? 0.12 : 0.08),
+                                    in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7)
+                            .strokeBorder(recording ? Color.accentColor : .secondary.opacity(0.22), lineWidth: recording ? 1.2 : 0.6))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(recording ? L10n.t("按 Esc 取消", "Esc to cancel") : L10n.t("录制新按键", "Record new shortcut"))
+                    .accessibilityLabel(Text("\(action.title) · \(label)"))
+                    Menu {
+                        if mouse { mouseOptions } else { keyboardOptions }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 15))
+                            .foregroundStyle(.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
                     .fixedSize()
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(isRecording ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.12))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(
-                                isRecording ? Color.accentColor : Color.secondary.opacity(0.25),
-                                lineWidth: isRecording ? 1.2 : 0.75
-                            )
-                    )
-            }
-            .buttonStyle(.plain)
-
-            if isCustomized && !isRecording {
-                Button(action: onReset) {
-                    Image(systemName: defaultShortcut == nil ? "xmark.circle" : "arrow.counterclockwise")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    .disabled(recording)
+                    .accessibilityLabel(Text(L10n.t("\(action.title)选项", "\(action.title) options")))
                 }
-                .buttonStyle(.plain)
-                .help(
-                    defaultShortcut.map { L10n.t("恢复默认（\($0.displayString)）", "Reset to Default (\($0.displayString))") }
-                        ?? L10n.t("清除快捷键（设为无）", "Clear Shortcut (None)")
-                )
+            }
+            if let warning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .onChange(of: activeRecorderID) { _, newID in
-            if newID != recorderID {
-                cleanupMonitor()
-            }
+        .padding(.vertical, -2)
+        .onChange(of: activeRecorderID) { _, next in
+            if next != id { removeMonitor() }
+            if next != nil && next != id { error = nil }
         }
-        .onDisappear {
-            stopRecording()
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            if recording { stopRecording() }
+        }
+        .onDisappear { stopRecording() }
+    }
+
+    @ViewBuilder
+    private var keyboardOptions: some View {
+        if action == .loop || action == .split {
+            Menu(L10n.t("长按修饰键", "Hold Modifier")) {
+                ForEach(RadialModifierKey.allCases) { key in
+                    Button(key.label) { save(.hold(key)) }
+                }
+            }
+            Button("⌥ Tab") { save(.key(.optionTab)) }
+            Divider()
+        }
+        let original = StageSettings().binding(for: action)
+        Button(L10n.t("恢复默认（\(original.label)）", "Reset to Default (\(original.label))")) { save(original) }
+        if !unset {
+            Button(L10n.t("停用快捷键", "Disable Shortcut")) { save(.off) }
         }
     }
 
+    @ViewBuilder
+    private var mouseOptions: some View {
+        if action == .loop {
+            Button(MouseShortcut.middle.label) { saveMouse(.middle) }
+        } else if settings.supportsMouseChord {
+            Button(MouseShortcut.chord.label) { saveMouse(.chord) }
+        }
+        Button(MouseShortcut.optionMiddle.label) { saveMouse(.optionMiddle) }
+        Button(MouseShortcut.optionRight.label) { saveMouse(.optionRight) }
+        Divider()
+        Button(L10n.t("恢复默认", "Reset to Default")) {
+            saveMouse(StageSettings().mouseBinding(for: action))
+        }
+        Button(action == .split ? L10n.t("仅用环内左键", "Left-click in Loop Only") : L10n.t("停用鼠标按键", "Disable Mouse Button")) {
+            saveMouse(.off)
+        }
+    }
+
+    private func save(_ binding: ShortcutBinding) {
+        error = nil
+        if let other = settings.conflict(for: action, binding: binding) {
+            error = conflictMessage(other)
+            return
+        }
+        if let system = systemConflict(binding) {
+            error = system
+            return
+        }
+        let previous = settings
+        coordinator.updateSettings { $0.setBinding(binding, for: action) }
+        coordinator.setHotkeysSuspended(false)
+        if let key = binding.combinations.first(where: coordinator.unavailableShortcuts.contains) {
+            coordinator.updateSettings { $0 = previous }
+            error = L10n.t("\(key.displayString) 无法注册，已保留原设置。", "Couldn’t register \(key.displayString). Previous shortcut kept.")
+        }
+    }
+
+    private func saveMouse(_ binding: MouseShortcut) {
+        error = nil
+        if let other = settings.mouseConflict(for: action, binding: binding) {
+            error = conflictMessage(other)
+            return
+        }
+        if binding == .chord && !settings.supportsMouseChord {
+            error = L10n.t("请先为快捷圆环设置中键或侧键。", "Set Loop to the middle or a side button first.")
+            return
+        }
+        coordinator.updateSettings { $0.setMouseBinding(binding, for: action) }
+    }
+
     private func startRecording() {
-        cleanupMonitor()
-        activeRecorderID = recorderID
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        removeMonitor()
+        error = nil
+        activeRecorderID = id
+        let mask: NSEvent.EventTypeMask = mouse ? [.otherMouseDown, .rightMouseDown, .keyDown] : .keyDown
+        monitor = NSEvent.addLocalMonitorForEvents(matching: mask) { event in
             let mods = recorderPortableModifiers(from: event.modifierFlags)
-            if event.keyCode == 53 && mods == 0 {
+            if event.type == .keyDown && event.keyCode == 53 {
+                error = nil
                 stopRecording()
                 return nil
             }
-            let combo = CustomKeyCombo(keyCode: UInt32(event.keyCode), modifiers: mods)
-            guard combo.isValidShortcut else {
-                NSSound.beep()
-                return nil
-            }
-            onRecord(combo)
-            stopRecording()
-            return nil
-        }
-    }
-
-    private func cleanupMonitor() {
-        if let m = monitor {
-            NSEvent.removeMonitor(m)
-            monitor = nil
-        }
-    }
-
-    private func stopRecording() {
-        cleanupMonitor()
-        if activeRecorderID == recorderID {
-            activeRecorderID = nil
-        }
-    }
-}
-
-private struct MouseButtonRecorderPill: View {
-    let recorderID: String
-    @Binding var activeRecorderID: String?
-    let displayString: String
-    let onRecord: (Int, UInt32) -> Void
-
-    @State private var monitor: Any?
-
-    private var isRecording: Bool { activeRecorderID == recorderID }
-
-    var body: some View {
-        Button {
-            if isRecording {
-                stopRecording()
+            if mouse {
+                guard event.type != .keyDown else { return event }
+                guard event.buttonNumber != 1 || mods != 0 else {
+                    error = L10n.t("右键请搭配修饰键，保留系统菜单。", "Use a modifier with right-click to keep context menus.")
+                    return nil
+                }
+                saveMouse(.button(event.buttonNumber, mods))
             } else {
-                startRecording()
-            }
-        } label: {
-            Text(isRecording ? L10n.t("请按鼠标键…", "Press Button…") : displayString)
-                .font(.system(.callout, design: .rounded).weight(.medium))
-                .monospacedDigit()
-                .foregroundStyle(isRecording ? Color.accentColor : Color.primary)
-                .fixedSize()
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(isRecording ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.12))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(
-                            isRecording ? Color.accentColor : Color.secondary.opacity(0.25),
-                            lineWidth: isRecording ? 1.2 : 0.75
-                        )
-                )
-        }
-        .buttonStyle(.plain)
-        .onChange(of: activeRecorderID) { _, newID in
-            if newID != recorderID {
-                cleanupMonitor()
-            }
-        }
-        .onDisappear {
-            stopRecording()
-        }
-    }
-
-    private func startRecording() {
-        cleanupMonitor()
-        activeRecorderID = recorderID
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.otherMouseDown, .rightMouseDown, .keyDown]) { event in
-            if event.type == .keyDown {
-                if event.keyCode == 53 {
+                let combo = CustomKeyCombo(keyCode: UInt32(event.keyCode), modifiers: mods)
+                if action == .quickQuit {
+                    var candidate = settings
+                    guard candidate.setBinding(.key(combo), for: action) else {
+                        error = L10n.t("请单独按一个字母键。", "Press a single letter without modifiers.")
+                        return nil
+                    }
+                    save(.key(combo))
                     stopRecording()
                     return nil
                 }
-                return event
+                guard combo.isValidShortcut, mods != CustomKeyCombo.modShift || CustomKeyCombo.isFunctionKey(combo.keyCode) else {
+                    error = L10n.t("请搭配 ⌘、⌥ 或 ⌃，也可以用功能键。", "Use ⌘, ⌥, ⌃ or a function key.")
+                    return nil
+                }
+                if action == .numbers {
+                    guard CustomKeyCombo.numberKeyCodes.contains(combo.keyCode) else {
+                        error = L10n.t("按住修饰键，再按 1–9 中的任意数字。", "Hold a modifier and press a number from 1 to 9.")
+                        return nil
+                    }
+                    save(.numbers(mods))
+                } else {
+                    save(.key(combo))
+                }
             }
-            let btn = (event.type == .rightMouseDown) ? 1 : event.buttonNumber
-            let mods = recorderPortableModifiers(from: event.modifierFlags)
-            onRecord(btn, mods)
             stopRecording()
             return nil
         }
     }
 
-    private func cleanupMonitor() {
-        if let m = monitor {
-            NSEvent.removeMonitor(m)
-            monitor = nil
+    private func removeMonitor() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
         }
     }
 
     private func stopRecording() {
-        cleanupMonitor()
-        if activeRecorderID == recorderID {
-            activeRecorderID = nil
-        }
+        removeMonitor()
+        if recording { activeRecorderID = nil }
     }
 }
 
@@ -2103,7 +1589,7 @@ private struct LiquidGlassClarityRow: View {
                             .foregroundStyle(frostValue <= 0.15 ? Color.accentColor : .secondary)
                     }
                     .buttonStyle(.plain)
-                    .help(L10n.t("最清透（类似 Dock 栏）", "Crystal Clear (Like Dock)"))
+                    .help(L10n.t("清透（类似系统 Dock）", "Clear (Like macOS Dock)"))
 
                     Slider(
                         value: Binding(
@@ -2216,7 +1702,7 @@ private struct LiquidGlassClarityRow: View {
             VStack {
                 Spacer()
                 HStack {
-                    Text("iRing Dynamic Island")
+                    Text(L10n.t("边缘 Dock", "Edge Dock"))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.primary.opacity(0.82))
                     Spacer()
@@ -2335,8 +1821,8 @@ private extension SettingsView {
     var excludedAppsSection: some View {
         Section(L10n.t("在指定应用中停用", "Disable in Specific Apps")) {
             Text(L10n.t(
-                "切换到这些应用时暂时停用 iRing，避免影响画布中键、游戏或远程桌面。",
-                "Temporarily disable iRing in these apps (e.g., canvas middle-click, games, or remote desktop)."
+                "使用以下应用时暂停 iRing。",
+                "Pause iRing while using these apps."
             ))
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -2473,33 +1959,15 @@ private extension SettingsView {
         }
     }
 
-    @ViewBuilder
     var quickActionsSection: some View {
-        Section(L10n.t("快捷操作", "Quick Actions")) {
-            quickActionRow(
-                title: L10n.t("多窗切换", "Switch Windows"),
-                hint: L10n.t("停在浮岛图标上滚轮或双指滑动", "Scroll or swipe on Island icon")
-            )
-            quickActionRow(
-                title: L10n.t("快速退出", "Quick Quit"),
-                hint: L10n.t("圆环或浮岛悬停按 Q", "Hover in Ring or Island, press Q")
-            )
-        }
-    }
-
-    func quickActionRow(title: String, hint: String) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Text(hint)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: iRingDesignTokens.Radius.xs, style: .continuous)
-                        .fill(Color.secondary.opacity(0.12))
-                )
+        Section {
+            HStack {
+                Label(L10n.t("指向应用图标", "Point to an app"), systemImage: "cursorarrow")
+                Spacer()
+                Text(L10n.t("滚动或双指滑动切换窗口", "Scroll or swipe to switch windows"))
+                    .foregroundStyle(.secondary)
+            }
+            .font(.callout)
         }
     }
 
@@ -2528,14 +1996,14 @@ private extension SettingsView {
                     .font(.subheadline.weight(.medium))
                 Spacer()
                 if !coordinator.isAccessibilityTrusted {
-                    Button(L10n.t("前往授权", "Authorize")) {
+                    Button(L10n.t("打开系统设置", "Open System Settings")) {
                         coordinator.requestAccessibilityPermission()
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                 }
                 if !healthy {
-                    Button(L10n.t("重启生效", "Relaunch")) {
+                    Button(L10n.t("重启 iRing", "Relaunch iRing")) {
                         coordinator.relaunchSelf()
                     }
                     .buttonStyle(.bordered)
@@ -2552,8 +2020,8 @@ private extension SettingsView {
                         .fill(iRingDesignTokens.warnOrange(dark: true))
                         .frame(width: 8, height: 8)
                     Text(L10n.t(
-                        "当前处于密码输入保护状态，长按修饰键暂被系统暂停（离开密码框即恢复）",
-                        "Password input protection active; modifier-hold paused by macOS until leaving password field"
+                        "输入密码时长按快捷键暂停，离开密码框后恢复。",
+                        "Hold shortcuts resume when you leave the password field."
                     ))
                     .font(.caption)
                     .foregroundStyle(.secondary)

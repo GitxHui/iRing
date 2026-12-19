@@ -76,8 +76,8 @@ public enum DiagnosticReportBuilder {
             "Secure Event Input: \(snapshot.isSecureEventInputActive ? "Active (Modifier-hold paused by macOS)" : "Inactive")",
             "Loop Event Tap: \(snapshot.isLoopEventTapActive ? "Active" : "Inactive")",
             "Snap Event Tap: \(snapshot.isSnapEventTapActive ? "Active" : "Inactive")",
-            "Edge Island: \(snapshot.dockShape == .dynamicIsland ? "On" : "Off")",
-            "Cursor Island: \(snapshot.cursorIslandEnabled ? "On" : "Off")",
+            "Edge Dock: \(snapshot.dockShape == .dynamicIsland ? "On" : "Off")",
+            "Cursor Dock: \(snapshot.cursorIslandEnabled ? "On" : "Off")",
             "Disabled Apps Count: \(snapshot.excludedAppsCount)"
         ]
 

@@ -17,12 +17,31 @@ public final class GlobalHotkeyManager {
 
     private static let signature: OSType = 0x41495354 // "AIST"
 
+    public private(set) var unavailable: Set<CustomKeyCombo> = []
     private var eventHandlerRef: EventHandlerRef?
     private var hotKeyRefs: [UInt32: EventHotKeyRef] = [:]
     private var idToAction: [UInt32: Action] = [:]
     private var onAction: ((Action) -> Void)?
 
     public init() {}
+
+    /// macOS exposes enabled system shortcuts, but not other apps' private bindings.
+    @MainActor public static func systemShortcuts() -> Set<CustomKeyCombo> {
+        var values: Unmanaged<CFArray>?
+        guard CopySymbolicHotKeys(&values) == noErr,
+              let entries = values?.takeRetainedValue() as? [[String: NSNumber]] else { return [] }
+        return Set(entries.compactMap { entry -> CustomKeyCombo? in
+            guard entry[kHISymbolicHotKeyEnabled as String]?.boolValue == true,
+                  let key = entry[kHISymbolicHotKeyCode as String]?.uint32Value, key < 128,
+                  let flags = entry[kHISymbolicHotKeyModifiers as String]?.uint32Value else { return nil }
+            var mods: UInt32 = 0
+            if flags & UInt32(controlKey) != 0 { mods |= CustomKeyCombo.modControl }
+            if flags & UInt32(optionKey) != 0 { mods |= CustomKeyCombo.modOption }
+            if flags & UInt32(shiftKey) != 0 { mods |= CustomKeyCombo.modShift }
+            if flags & UInt32(cmdKey) != 0 { mods |= CustomKeyCombo.modCommand }
+            return CustomKeyCombo(keyCode: key, modifiers: mods)
+        })
+    }
 
     deinit {
         unregisterAll()
@@ -35,7 +54,7 @@ public final class GlobalHotkeyManager {
     public func configure(
         toggleShortcut: CustomKeyCombo?,
         cursorIslandShortcut: CustomKeyCombo? = nil,
-        moveScreenShortcut: CustomKeyCombo,
+        moveScreenShortcut: CustomKeyCombo?,
         radialShortcut: CustomKeyCombo?,
         splitRingShortcut: CustomKeyCombo? = nil,
         numberModifiers: UInt32?,
@@ -50,7 +69,7 @@ public final class GlobalHotkeyManager {
             register(
                 id: 100,
                 keyCode: toggle.keyCode,
-                modifiers: carbonModifiers(from: toggle.modifiers),
+                modifiers: toggle.modifiers,
                 action: .toggleStage
             )
         }
@@ -62,19 +81,19 @@ public final class GlobalHotkeyManager {
             register(
                 id: 104,
                 keyCode: cursorIsland.keyCode,
-                modifiers: carbonModifiers(from: cursorIsland.modifiers),
+                modifiers: cursorIsland.modifiers,
                 action: .cursorIslandToggle
             )
         }
 
         // 2. Move Stage to Next Screen
-        if moveScreenShortcut.isValidShortcut
+        if let moveScreenShortcut, moveScreenShortcut.isValidShortcut
             && moveScreenShortcut != toggleShortcut
             && moveScreenShortcut != cursorIslandShortcut {
             register(
                 id: 101,
                 keyCode: moveScreenShortcut.keyCode,
-                modifiers: carbonModifiers(from: moveScreenShortcut.modifiers),
+                modifiers: moveScreenShortcut.modifiers,
                 action: .moveToNextScreen
             )
         }
@@ -88,7 +107,7 @@ public final class GlobalHotkeyManager {
             register(
                 id: 102,
                 keyCode: radial.keyCode,
-                modifiers: carbonModifiers(from: radial.modifiers),
+                modifiers: radial.modifiers,
                 action: .radialTriggerPressed
             )
         }
@@ -103,22 +122,15 @@ public final class GlobalHotkeyManager {
             register(
                 id: 103,
                 keyCode: split.keyCode,
-                modifiers: carbonModifiers(from: split.modifiers),
+                modifiers: split.modifiers,
                 action: .splitRingPressed
             )
         }
 
         // 4. Number-key Quick Switch (1..9)
-        let numKeyCodes: [Int] = [
-            kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3,
-            kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6,
-            kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9
-        ]
-
         if let portableMods = numberModifiers, portableMods != 0 {
-            let mask = carbonModifiers(from: portableMods)
-            for (index, keyCode) in numKeyCodes.enumerated() {
-                let combo = CustomKeyCombo(keyCode: UInt32(keyCode), modifiers: portableMods)
+            for (index, keyCode) in CustomKeyCombo.numberKeyCodes.enumerated() {
+                let combo = CustomKeyCombo(keyCode: keyCode, modifiers: portableMods)
                 guard combo != toggleShortcut,
                       combo != cursorIslandShortcut,
                       combo != moveScreenShortcut,
@@ -127,8 +139,8 @@ public final class GlobalHotkeyManager {
                 else { continue }
                 register(
                     id: UInt32(200 + index),
-                    keyCode: UInt32(keyCode),
-                    modifiers: mask,
+                    keyCode: keyCode,
+                    modifiers: portableMods,
                     action: .switchToSlot(index)
                 )
             }
@@ -139,6 +151,7 @@ public final class GlobalHotkeyManager {
         for (_, ref) in hotKeyRefs {
             UnregisterEventHotKey(ref)
         }
+        unavailable.removeAll()
         hotKeyRefs.removeAll()
         idToAction.removeAll()
     }
@@ -231,7 +244,7 @@ public final class GlobalHotkeyManager {
         var ref: EventHotKeyRef?
         let status = RegisterEventHotKey(
             keyCode,
-            modifiers,
+            carbonModifiers(from: modifiers),
             hotKeyID,
             GetApplicationEventTarget(),
             0,
@@ -241,6 +254,7 @@ public final class GlobalHotkeyManager {
             hotKeyRefs[id] = ref
             idToAction[id] = action
         } else {
+            unavailable.insert(CustomKeyCombo(keyCode: keyCode, modifiers: modifiers))
             NSLog("[iRing] Hotkey registration failed for id=\(id) status=\(status)")
         }
     }

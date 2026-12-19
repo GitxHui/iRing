@@ -19,9 +19,9 @@ public enum OnboardingWindowPresentationMode: Equatable, Sendable {
         case .accessibilityGuide:
             return AccessibilityDragGuide.size
         case .floatingCoachCapsule:
-            return CGSize(width: 676, height: 174)
+            return CGSize(width: 422, height: 156)
         case .centeredFinaleCard:
-            return CGSize(width: 508, height: 376)
+            return CGSize(width: 444, height: 316)
         }
     }
 }
@@ -299,30 +299,19 @@ private final class LiveInputResonanceMonitor: ObservableObject {
 // MARK: - Flow Enums & Baselines
 
 private enum OnboardingStep: Int, CaseIterable {
-    case start = 0
-    case ringPractice = 1
-    case cursorIslandPractice = 2
-    case edgeIslandTour = 3
-    case dragSplitPractice = 4
-    case finale = 5
+    case start, ringPractice, cursorIslandPractice, splitPractice, dragSplitPractice, edgeIslandTour, finale
 
     var presentationMode: OnboardingWindowPresentationMode {
         switch self {
         case .start: return .centeredStartCard
         case .finale: return .centeredFinaleCard
-        case .ringPractice, .cursorIslandPractice, .edgeIslandTour, .dragSplitPractice:
+        case .ringPractice, .splitPractice, .cursorIslandPractice, .edgeIslandTour, .dragSplitPractice:
             return .floatingCoachCapsule
         }
     }
 
-    var coachIndex: Int {
-        switch self {
-        case .ringPractice: return 1
-        case .cursorIslandPractice: return 2
-        case .edgeIslandTour: return 3
-        case .dragSplitPractice: return 4
-        default: return 0
-        }
+    var progress: String {
+        "\(rawValue) / \(Self.finale.rawValue - 1)"
     }
 }
 
@@ -345,49 +334,34 @@ public struct OnboardingPermissionView: View {
     @StateObject private var inputMonitor = LiveInputResonanceMonitor()
 
     @State private var currentStep: OnboardingStep = .start
-    @State private var stepBlur: CGFloat = 0
-    @State private var navForward: Bool = true
-    @State private var stepEnteredAt: Date = Date()
-    @State private var secondsInStep: Int = 0
+    @State private var showDeviceSwitch = false
 
     @State private var guidePlacement: AccessibilityDragGuide.Placement?
     @State private var selectedDevice: OnboardingDevicePreset = .trackpad
     @State private var launchAtLoginEnabled: Bool = false
 
-    // Seed summary captured once at onboarding open
-    @State private var seededSummary: (islandCount: Int, ringCount: Int, didSeedIsland: Bool, didSeedRing: Bool) = (0, 0, false, false)
-
     // Baseline telemetry snapshots
-    @State private var baseAppRingSummon: Int = 0
     @State private var baseAppRingSwitch: Int = 0
-    @State private var baseSplitRingSummon: Int = 0
     @State private var baseSplitRingComplete: Int = 0
     @State private var baseCursorIslandSummon: Int = 0
     @State private var baseCursorIslandHover: Int = 0
     @State private var baseEdgeDragSnap: Int = 0
     @State private var baseSlotFill: Int = 0
-    @State private var baseTopBarSeen: Int = 0
 
     // Sub-check completion states
     @State private var doneAppRingSwitch: Bool = false
     @State private var doneSplitRingSnap: Bool = false
-    @State private var summonedAppRingHint: Bool = false
-    @State private var summonedSplitRingHint: Bool = false
+    @State private var didShowCursorDemo = false
     @State private var doneCursorIslandWake: Bool = false
-    @State private var triggeredCursorDemoInStep: Bool = false
+    @State private var showingTopGesture = false
+    @State private var dragReplay = 0
     @State private var doneDragEdgeSnap: Bool = false
     @State private var doneSlotFill: Bool = false
-    @State private var bonusTopBarTriggered: Bool = false
 
-    // Completion wave pulse, finale celebration & advance/demo guards
+    // Pending transitions and demos
     @State private var isViewAlive: Bool = false
-    @State private var stepCompletionWave: Bool = false
-    @State private var finaleAppeared: Bool = false
-    @State private var finaleHaloExpanded: Bool = false
     @State private var pendingAdvanceWork: DispatchWorkItem? = nil
     @State private var scheduledDemoWork: DispatchWorkItem? = nil
-    @State private var ringSummonFallbackWork: DispatchWorkItem? = nil
-    @State private var splitSummonFallbackWork: DispatchWorkItem? = nil
 
     public init(
         coordinator: StageCoordinator,
@@ -409,6 +383,7 @@ public struct OnboardingPermissionView: View {
         }
     }
 
+    private var practicingSplit: Bool { currentStep == .splitPractice }
     private var accentBlue: Color { OnboardingCraftTokens.accentBlue(dark: isDark) }
     private var successGreen: Color { OnboardingCraftTokens.successGreen(dark: isDark) }
     private var soundEnabled: Bool { coordinator.settings.cursorIslandSoundEffects }
@@ -431,12 +406,6 @@ public struct OnboardingPermissionView: View {
                         .strokeBorder(OnboardingCraftTokens.topCatchLight(dark: isDark), lineWidth: 1.0)
                 )
 
-            if stepCompletionWave {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(successGreen.opacity(0.75), lineWidth: 2.2)
-                    .transition(.opacity)
-            }
-
             ZStack {
                 switch currentStep {
                 case .start:
@@ -453,28 +422,30 @@ public struct OnboardingPermissionView: View {
                     } else {
                         accessibilityWelcome
                     }
-                case .ringPractice:
+                case .ringPractice, .splitPractice:
                     coachContainer(
-                        stepTitle: L10n.t("呼出快捷圆环，实战切窗与分屏", "Summon Loop Ring to Switch & Tile"),
-                        stageKind: .ring,
+                        stepTitle: practicingSplit ? L10n.t("用圆环分屏", "Tile a window") : L10n.t("快捷圆环", "Loop"),
+                        stageKind: practicingSplit ? .splitRing : .ring,
                         rightColumn: { ringPracticeColumn }
                     )
                 case .cursorIslandPractice:
                     coachContainer(
-                        stepTitle: L10n.t("把 Dock 原地召唤到指针旁", "Summon Cursor Island at Pointer"),
+                        stepTitle: L10n.t("光标 Dock", "Cursor Dock"),
                         stageKind: .cursorIsland,
                         rightColumn: { cursorIslandPracticeColumn }
                     )
                 case .edgeIslandTour:
                     coachContainer(
-                        stepTitle: L10n.t("可选：边缘灵动岛", "Optional: Edge Island"),
+                        stepTitle: L10n.t("边缘 Dock", "Edge Dock"),
                         stageKind: .edgeIsland,
                         rightColumn: { edgeIslandTourColumn }
                     )
                 case .dragSplitPractice:
                     coachContainer(
-                        stepTitle: L10n.t("拖窗贴边分屏，并点选补位卡槽", "Snap a Window & Fill Open Slot"),
-                        stageKind: .dragAndTopBar,
+                        stepTitle: doneDragEdgeSnap && coordinator.settings.splitAutoFillEnabled
+                            ? L10n.t("填满另一侧", "Fill the other half") : L10n.t("拖窗分屏", "Drag to Tile"),
+                        stageKind: showingTopGesture && !doneDragEdgeSnap ? .topBar :
+                            .drag(fill: coordinator.settings.splitAutoFillEnabled, snapped: doneDragEdgeSnap),
                         rightColumn: { dragSplitPracticeColumn }
                     )
                 case .finale:
@@ -482,27 +453,17 @@ public struct OnboardingPermissionView: View {
                 }
             }
             .id(currentStep)
-            .blur(radius: stepBlur)
-            .transition(
-                .asymmetric(
-                    insertion: .move(edge: navForward ? .trailing : .leading)
-                        .combined(with: .scale(scale: 0.96))
-                        .combined(with: .opacity),
-                    removal: .scale(scale: 0.96).combined(with: .opacity)
-                )
-            )
+            .transition(.opacity)
         }
         .frame(width: targetSize.width, height: targetSize.height)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: currentStep)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: currentStep)
         .preferredColorScheme(isDark ? .dark : .light)
         .onAppear {
             isViewAlive = true
-            selectedDevice = (coordinator.settings.inputControlMode == .mouse || coordinator.settings.radialTrigger == .middleClickDrag)
-                ? .mouse
-                : .trackpad
+            selectedDevice = coordinator.settings.inputControlMode == .mouse ? .mouse : .trackpad
             launchAtLoginEnabled = coordinator.settings.launchAtLogin
-            seededSummary = coordinator.bootstrapOnboardingAppsIfNeeded()
+            _ = coordinator.bootstrapOnboardingAppsIfNeeded()
             captureBaselines()
             if coordinator.isAccessibilityTrusted { inputMonitor.start() }
             onPresentationModeChange(currentStep.presentationMode)
@@ -514,13 +475,16 @@ public struct OnboardingPermissionView: View {
             coordinator.stopAllOnboardingShowcases()
         }
         .task(id: currentStep) {
-            stepEnteredAt = Date()
-            secondsInStep = 0
+            showDeviceSwitch = false
+            let offerSwitch = currentStep == .ringPractice || currentStep == .splitPractice || currentStep == .cursorIslandPractice
+            let hintTime = ProcessInfo.processInfo.systemUptime + 8
 
             // Recheck both grant and revocation while the walkthrough is visible.
             while !Task.isCancelled {
                 coordinator.refreshAccessibilityTrust()
-                secondsInStep = Int(Date().timeIntervalSince(stepEnteredAt))
+                if offerSwitch && !showDeviceSwitch && ProcessInfo.processInfo.systemUptime >= hintTime {
+                    showDeviceSwitch = true
+                }
                 try? await Task.sleep(for: .milliseconds(550))
             }
         }
@@ -537,6 +501,13 @@ public struct OnboardingPermissionView: View {
                 cancelAllScheduledOnboardingTasks()
                 coordinator.stopAllOnboardingShowcases()
                 if currentStep != .start {
+                    didShowCursorDemo = false
+                    doneAppRingSwitch = false
+                    doneSplitRingSnap = false
+                    doneCursorIslandWake = false
+                    showingTopGesture = false
+                    doneDragEdgeSnap = false
+                    doneSlotFill = false
                     currentStep = .start
                     onPresentationModeChange(.centeredStartCard)
                 }
@@ -544,50 +515,18 @@ public struct OnboardingPermissionView: View {
         }
         .onChange(of: coordinator.onboardingAppRingSwitchCount) { _, newVal in
             guard currentStep == .ringPractice, !doneAppRingSwitch, newVal > baseAppRingSwitch else { return }
-            ringSummonFallbackWork?.cancel()
-            ringSummonFallbackWork = nil
-            summonedAppRingHint = false
             markCheck { doneAppRingSwitch = true }
-            checkRingPracticeComplete()
-        }
-        .onChange(of: coordinator.onboardingAppRingSummonCount) { _, newVal in
-            guard currentStep == .ringPractice, !doneAppRingSwitch, newVal > baseAppRingSummon else { return }
-            withAnimation(.easeOut(duration: 0.18)) {
-                summonedAppRingHint = true
-            }
-            ringSummonFallbackWork?.cancel()
-            let fallback = DispatchWorkItem {
-                guard isViewAlive, currentStep == .ringPractice, !doneAppRingSwitch else { return }
-                summonedAppRingHint = false
-                markCheck { doneAppRingSwitch = true }
-                checkRingPracticeComplete()
-            }
-            ringSummonFallbackWork = fallback
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.8, execute: fallback)
+            scheduleAutoAdvance(delay: 0.55, from: .ringPractice)
         }
         .onChange(of: coordinator.onboardingSplitRingCompleteCount) { _, newVal in
-            guard currentStep == .ringPractice, !doneSplitRingSnap, newVal > baseSplitRingComplete else { return }
-            splitSummonFallbackWork?.cancel()
-            splitSummonFallbackWork = nil
-            summonedSplitRingHint = false
+            guard currentStep == .splitPractice, !doneSplitRingSnap, newVal > baseSplitRingComplete else { return }
             markCheck { doneSplitRingSnap = true }
-            checkRingPracticeComplete()
+            scheduleAutoAdvance(delay: 0.55, from: .splitPractice)
         }
-        .onChange(of: coordinator.onboardingSplitRingSummonCount) { _, newVal in
-            if currentStep == .ringPractice && !doneSplitRingSnap && newVal > baseSplitRingSummon {
-                withAnimation(.easeOut(duration: 0.18)) {
-                    summonedSplitRingHint = true
-                }
-                splitSummonFallbackWork?.cancel()
-                let fallback = DispatchWorkItem {
-                    guard isViewAlive, currentStep == .ringPractice, !doneSplitRingSnap else { return }
-                    summonedSplitRingHint = false
-                    markCheck { doneSplitRingSnap = true }
-                    checkRingPracticeComplete()
-                }
-                splitSummonFallbackWork = fallback
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: fallback)
-            }
+        .onChange(of: coordinator.onboardingCursorIslandSummonCount) { _, count in
+            guard currentStep == .cursorIslandPractice, count > baseCursorIslandSummon,
+                  !didShowCursorDemo, !reduceMotion, coordinator.isCursorIslandVisible else { return }
+            showCursorDemo()
         }
         .onChange(of: coordinator.onboardingCursorIslandHoverCount) { _, newVal in
             guard currentStep == .cursorIslandPractice,
@@ -596,19 +535,13 @@ public struct OnboardingPermissionView: View {
                   newVal > baseCursorIslandHover
             else { return }
             markCheck { doneCursorIslandWake = true }
-            let finishDelay: TimeInterval = (triggeredCursorDemoInStep || coordinator.onboardingCursorIslandShowcaseActive) ? 4.8 : 0.75
-            scheduleAutoAdvance(delay: finishDelay, from: .cursorIslandPractice)
+            if !coordinator.onboardingCursorIslandShowcaseActive {
+                scheduleAutoAdvance(delay: 0.8, from: .cursorIslandPractice)
+            }
         }
-        .onChange(of: coordinator.onboardingCursorIslandSummonCount) { _, newVal in
-            guard currentStep == .cursorIslandPractice, newVal > baseCursorIslandSummon else { return }
-            if !triggeredCursorDemoInStep {
-                triggeredCursorDemoInStep = true
-                coordinator.previewCursorIslandDemoForOnboarding(duration: 4.9)
-            }
-            if !doneCursorIslandWake && coordinator.onboardingCursorIslandHoverCount > baseCursorIslandHover {
-                markCheck { doneCursorIslandWake = true }
-                scheduleAutoAdvance(delay: 4.8, from: .cursorIslandPractice)
-            }
+        .onChange(of: coordinator.onboardingCursorIslandShowcaseActive) { _, playing in
+            guard currentStep == .cursorIslandPractice, !playing, doneCursorIslandWake else { return }
+            scheduleAutoAdvance(delay: 0.55, from: .cursorIslandPractice)
         }
         .onChange(of: coordinator.onboardingEdgeDragSnapCount) { _, newVal in
             guard currentStep == .dragSplitPractice, !doneDragEdgeSnap, newVal > baseEdgeDragSnap else { return }
@@ -619,13 +552,6 @@ public struct OnboardingPermissionView: View {
             guard currentStep == .dragSplitPractice, !doneSlotFill, newVal > baseSlotFill else { return }
             markCheck { doneDragEdgeSnap = true; doneSlotFill = true }
             checkDragSplitPracticeComplete()
-        }
-        .onChange(of: coordinator.onboardingTopBarSeenCount) { _, newVal in
-            guard currentStep == .dragSplitPractice, !bonusTopBarTriggered, newVal > baseTopBarSeen else { return }
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
-                bonusTopBarTriggered = true
-            }
-            OnboardingAudioFeedback.shared.playOptionSelect(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
         }
     }
 
@@ -658,8 +584,8 @@ public struct OnboardingPermissionView: View {
             Text(L10n.t("欢迎使用 iRing", "Welcome to iRing"))
                 .font(.system(size: 26, weight: .semibold))
                 .tracking(-0.6)
-            Text(L10n.t("在光标旁切换应用、移动窗口和分屏。\n请先在系统设置中允许 iRing 使用辅助功能。",
-                        "Switch apps and arrange windows at your cursor.\nAllow iRing to use Accessibility in System Settings."))
+            Text(L10n.t("开启辅助功能，让 iRing 切换应用、排列窗口。",
+                        "Allow Accessibility access to switch apps and arrange windows."))
                 .font(.system(size: 14))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -701,127 +627,56 @@ public struct OnboardingPermissionView: View {
     }
 
     private var startCardView: some View {
-        let seededText: String = {
-            if seededSummary.didSeedIsland || seededSummary.didSeedRing {
-                return L10n.t(
-                    "已从系统 Dock 同步 \(seededSummary.islandCount) 个应用，并按真实使用频次配好 \(seededSummary.ringCount) 个高频圆环扇区。",
-                    "Synced \(seededSummary.islandCount) apps from your Dock and preloaded your top \(seededSummary.ringCount) most-used apps into the Ring."
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(successGreen)
+                Text(L10n.t("辅助功能已开启", "Accessibility enabled")).foregroundStyle(.secondary)
+            }
+            .font(.system(size: 13, weight: .medium))
+
+            Text(L10n.t("你常用哪种设备？", "How do you use your Mac?"))
+                .font(.system(size: 25, weight: .semibold))
+                .padding(.top, 12)
+
+            HStack(spacing: 14) {
+                deviceChoiceCard(
+                    preset: .trackpad, icon: "laptopcomputer",
+                    title: L10n.t("键盘与触控板", "Keyboard & Trackpad"),
+                    detail: coordinator.settings.binding(for: .loop).label
+                )
+                deviceChoiceCard(
+                    preset: .mouse, icon: "computermouse",
+                    title: L10n.t("鼠标", "Mouse"),
+                    detail: coordinator.settings.hasCompletedOnboarding ? coordinator.settings.mouseBinding(for: .loop).label : L10n.t("按住鼠标中键", "Hold the middle button")
                 )
             }
-            return L10n.t(
-                "已保留你自定义的 \(seededSummary.islandCount) 个双岛与 \(seededSummary.ringCount) 个圆环应用，随时可在桌面直接演练。",
-                "Keeping your \(seededSummary.islandCount) Island apps and \(seededSummary.ringCount) Ring favorites ready for live practice."
-            )
-        }()
+            .padding(.top, 26)
 
-        return VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .center, spacing: 12) {
-                OnboardingAppLogoView()
-                    .frame(width: 44, height: 44)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.t("在光标处，掌控每一个窗口", "Every Window, Right at Your Cursor"))
-                        .font(.system(size: 20, weight: .semibold))
-                        .tracking(-0.4)
-                        .foregroundStyle(.primary)
-                    Text(L10n.t("45 秒真实桌面实战，用一次就记住", "45-second hands-on walkthrough on your live desktop"))
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                Button {
-                    finishOnboardingAndClose(openSettingsAfter: false)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 26, height: 26)
-                        .background(Color.primary.opacity(0.07), in: Circle())
-                }
-                .buttonStyle(OnboardingPressButtonStyle())
-                .help(L10n.t("跳过引导直接开始使用", "Skip walkthrough"))
-            }
-
-            // Live Dock & Frequency Seed Notice
-            HStack(spacing: 8) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(accentBlue)
-                Text(seededText)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(accentBlue.opacity(isDark ? 0.11 : 0.08), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-
-            Label(L10n.t("辅助功能已开启", "Accessibility enabled"), systemImage: "checkmark.circle.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(successGreen)
-                .padding(.vertical, 8)
-
-            // Primary Device Selector
-            VStack(alignment: .leading, spacing: 8) {
-                Text(L10n.t("选择常用的操作方式", "Choose your input device"))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
-
-                HStack(spacing: 10) {
-                    deviceChoiceCard(
-                        preset: .trackpad,
-                        icon: "laptopcomputer",
-                        title: L10n.t("触控板 + 键盘", "Trackpad + Keys"),
-                        detail: L10n.t("长按左 ⌥ 呼出圆环\n⌥ 空格唤出光标岛", "Hold left ⌥ for the Ring\n⌥ Space for Cursor Island")
-                    )
-                    deviceChoiceCard(
-                        preset: .mouse,
-                        icon: "computermouse.fill",
-                        title: L10n.t("鼠标为主", "Mouse Focused"),
-                        detail: L10n.t("长按中键呼出圆环\n轻点右键切换操作", "Hold middle for the Ring\nRight-click to switch actions")
-                    )
-                }
-            }
-
-            Spacer(minLength: 0)
-
-            HStack {
-                Button {
-                    finishOnboardingAndClose(openSettingsAfter: false)
-                } label: {
-                    Text(L10n.t("跳过引导", "Skip"))
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                }
-                .buttonStyle(OnboardingPressButtonStyle())
-
-                Spacer()
-
-                Button {
-                    applyDevicePreset(selectedDevice)
-                    advanceStep(fromAffirmedPractice: true)
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(L10n.t("开始练习", "Start Practice"))
-                            .font(.system(size: 13.5, weight: .semibold))
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 12, weight: .semibold))
-                    }
+            Button {
+                applyDevicePreset(selectedDevice)
+                advanceStep(fromAffirmedPractice: true)
+            } label: {
+                Text(L10n.t("开始练习", "Start Practice"))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 9)
+                    .padding(.horizontal, 26)
+                    .frame(height: 38)
                     .background(accentBlue, in: Capsule())
-                }
-                .buttonStyle(OnboardingPressButtonStyle())
             }
+            .buttonStyle(OnboardingPressButtonStyle())
+            .keyboardShortcut(.defaultAction)
+            .padding(.top, 30)
+
+            Button(L10n.t("跳过练习", "Skip Practice")) {
+                finishOnboardingAndClose(openSettingsAfter: false)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .padding(.top, 14)
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 20)
+        .padding(.horizontal, 40)
     }
 
     private func deviceChoiceCard(
@@ -830,70 +685,73 @@ public struct OnboardingPermissionView: View {
         title: String,
         detail: String
     ) -> some View {
-        let isSelected = (selectedDevice == preset)
+        let isSelected = selectedDevice == preset
         return Button {
             OnboardingAudioFeedback.shared.playOptionSelect(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
                 selectedDevice = preset
-                applyDevicePreset(preset)
             }
         } label: {
-            HStack(spacing: 10) {
+            VStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: 31, weight: .regular))
                     .foregroundStyle(isSelected ? accentBlue : .secondary)
-                    .frame(width: 24)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Text(detail)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.leading)
-                        .lineSpacing(3)
-                        .padding(.top, 4)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
+                    .frame(height: 40)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                Text(detail)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 17)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 134)
             .background(
-                isSelected ? accentBlue.opacity(isDark ? 0.14 : 0.08) : OnboardingCraftTokens.cardSurface(dark: isDark),
-                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                isSelected ? accentBlue.opacity(isDark ? 0.14 : 0.06) : OnboardingCraftTokens.cardSurface(dark: isDark),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(
-                        isSelected ? accentBlue : OnboardingCraftTokens.hairline(dark: isDark),
-                        lineWidth: isSelected ? 1.5 : 0.8
-                    )
-            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(isSelected ? accentBlue : OnboardingCraftTokens.hairline(dark: isDark),
+                                  lineWidth: isSelected ? 1.5 : 0.8)
+            }
+            .overlay(alignment: .topTrailing) {
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(accentBlue)
+                        .padding(12)
+                        .accessibilityHidden(true)
+                }
+            }
         }
         .buttonStyle(OnboardingPressButtonStyle())
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    // MARK: - Floating Coach Capsule Frame (Steps 2–5)
+    // MARK: - Practice panel
 
     private func coachContainer<RightContent: View>(
         stepTitle: String,
         stageKind: OnboardingMicroStageKind,
         @ViewBuilder rightColumn: () -> RightContent
     ) -> some View {
-        HStack(spacing: 14) {
-            // Left: Recessed Micro-Stage Canvas
-            OnboardingMicroStageView(
-                kind: stageKind,
-                device: selectedDevice,
-                isDark: isDark,
-                accentBlue: accentBlue,
-                successGreen: successGreen,
-                reduceMotion: reduceMotion
-            )
-            .frame(width: 176, height: 132)
+        HStack(spacing: 18) {
+            VStack(spacing: 0) {
+                OnboardingMicroStageView(
+                    kind: stageKind,
+                    edge: coordinator.settings.islandPosition,
+                    isDark: isDark,
+                    accentBlue: accentBlue,
+                    successGreen: successGreen,
+                    reduceMotion: reduceMotion
+                )
+                .id(stageKind)
+                .id(dragReplay)
+                .accessibilityHidden(true)
+
+                stageDemoButton
+                    .padding(.bottom, 10)
+            }
+            .frame(width: 152, height: 128)
             .background(
                 OnboardingCraftTokens.recessedStage(dark: isDark),
                 in: RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -903,263 +761,146 @@ public struct OnboardingPermissionView: View {
                     .strokeBorder(OnboardingCraftTokens.hairline(dark: isDark), lineWidth: 0.8)
             )
 
-            // Right: Live Practice Instructions, Keycaps, & Controls
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
-                    Text(String(format: "%02d / 04", currentStep.coachIndex))
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(accentBlue)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(accentBlue.opacity(0.13), in: Capsule())
-
                     Text(stepTitle)
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .tracking(-0.3)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-
+                        .font(.system(size: 17, weight: .semibold))
+                    Text(currentStep.progress)
+                        .font(.system(size: 12))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
                     Spacer(minLength: 4)
-
-                    // Progress dots
-                    HStack(spacing: 4) {
-                        ForEach(1...4, id: \.self) { idx in
-                            Capsule()
-                                .fill(idx <= currentStep.coachIndex ? accentBlue : Color.primary.opacity(0.15))
-                                .frame(width: idx == currentStep.coachIndex ? 14 : 5, height: 4)
-                                .animation(.spring(response: 0.3, dampingFraction: 0.78), value: currentStep)
-                        }
+                    Button(currentStep == .edgeIslandTour ? L10n.t("完成练习", "Finish") : L10n.t("下一步", "Next")) {
+                        advanceStep(fromAffirmedPractice: currentStep == .edgeIslandTour)
                     }
-
-                    Button {
-                        advanceStep(fromAffirmedPractice: false)
-                    } label: {
-                        Text(L10n.t("跳过", "Skip"))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3.5)
-                            .background(Color.primary.opacity(0.06), in: Capsule())
-                    }
-                    .buttonStyle(OnboardingPressButtonStyle())
+                    .buttonStyle(.plain)
+                    .foregroundStyle(accentBlue)
+                    .font(.system(size: 13, weight: .medium))
+                    .padding(.vertical, 5)
                 }
 
                 rightColumn()
+                if showDeviceSwitch {
+                    rescueDeviceSwitchChip
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 16)
+        .padding(.leading, 14)
+        .padding(.trailing, 18)
         .padding(.vertical, 14)
     }
 
-    // MARK: - Step 2: Loop Ring Live Practice
+    // MARK: - Practice instructions
 
     private var ringPracticeColumn: some View {
+        let split = practicingSplit
+        let completed = split ? doneSplitRingSnap : doneAppRingSwitch
+        let mouse = selectedDevice == .mouse
         let s = coordinator.settings
-        let primaryKeyLabel: String = {
-            if selectedDevice == .mouse {
-                return s.radialTrigger == .middleClickDrag ? L10n.t("长按鼠标中键", "Hold Middle") : shortMouseTriggerName(s)
-            }
-            switch s.radialKeyboardMode {
-            case .modifierHold: return L10n.t("长按 \(shortModifierName(s.radialModifierKey))", "Hold \(shortModifierName(s.radialModifierKey))")
-            case .keyCombo: return s.radialKeyboardShortcut.displayString
-            case .disabled: return L10n.t("长按左 ⌥", "Hold ⌥")
-            }
-        }()
-        let splitKeyLabel: String = {
-            if selectedDevice == .mouse {
-                return s.mouseChordAction == .splitRing
-                    ? L10n.t("Tab / 轻点右键", "Tab / Tap Right")
-                    : L10n.t("按 Tab 切分屏", "Press Tab")
-            }
-            return L10n.t("Tab / 轻点触控板", "Tab / Tap")
-        }()
+        let action: ShortcutAction = split ? .split : .loop
+        let directMouse = s.mouseBinding(for: action)
 
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                liveKeycapBadge(
-                    label: primaryKeyLabel,
-                    isPressed: selectedDevice == .mouse ? inputMonitor.middleMousePressed : inputMonitor.optionPressed
-                )
-                Text("+")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                liveKeycapBadge(
-                    label: splitKeyLabel,
-                    isPressed: selectedDevice == .mouse
-                        ? (s.mouseChordAction == .splitRing ? (inputMonitor.rightMousePressed || inputMonitor.tabPressed) : inputMonitor.tabPressed)
-                        : inputMonitor.tabPressed
-                )
-                Spacer(minLength: 0)
-                if secondsInStep >= 8 && !(doneAppRingSwitch && doneSplitRingSnap) {
-                    rescueDeviceSwitchChip
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                if mouse && directMouse != .off {
+                    Text(L10n.t("按住", "Hold"))
+                    liveKeycapBadge(label: directMouse.label, isPressed: inputMonitor.middleMousePressed)
+                } else if mouse && split && s.radialTrigger != .disabled {
+                    Text(L10n.t("按住", "Hold"))
+                    liveKeycapBadge(label: shortMouseTriggerName(s), isPressed: inputMonitor.middleMousePressed)
+                    Text(L10n.t("再按", "then"))
+                    liveKeycapBadge(label: "Tab", isPressed: inputMonitor.tabPressed)
+                } else {
+                    switch s.binding(for: action) {
+                    case .hold(let key):
+                        Text(L10n.t("按住", "Hold"))
+                        liveKeycapBadge(label: shortModifierName(key), isPressed: inputMonitor.optionPressed)
+                    case .key(.optionTab):
+                        Text(L10n.t("按住", "Hold"))
+                        liveKeycapBadge(label: "⌥", isPressed: inputMonitor.optionPressed)
+                        Text(L10n.t("再按", "then"))
+                        liveKeycapBadge(label: "Tab", isPressed: inputMonitor.tabPressed)
+                    case .key(let combo):
+                        Text(L10n.t("按住", "Hold"))
+                        liveKeycapBadge(label: combo.displayString, isPressed: false)
+                    case .off, .numbers:
+                        Text(L10n.t("未设置快捷键，可跳过。", "No shortcut set. You can skip."))
+                    }
                 }
             }
-
-            VStack(alignment: .leading, spacing: 4) {
-                practiceCheckRow(
-                    index: "1",
-                    text: summonedAppRingHint && !doneAppRingSwitch
-                        ? L10n.t("已打开圆环！指向任意应用松手即切换（可双指滑缩放）", "Ring open! Point to any app and release (scroll to resize)")
-                        : L10n.t("呼出圆环并指向松手，切换一个真实高频应用", "Summon the ring and release on a frequent app"),
-                    completed: doneAppRingSwitch
-                )
-                practiceCheckRow(
-                    index: "2",
-                    text: summonedSplitRingHint && !doneSplitRingSnap
-                        ? L10n.t("已进入分屏环！滑选左/右/四角松手即可分屏", "Split Ring open! Point left, right or corner and release")
-                        : L10n.t("圆环内切入分屏环，把当前真实窗口分屏一次（滚轮可 45%~100% 缩放）", "Enter Split Ring to tile your active window (scroll 45%–100% to resize)"),
-                    completed: doneSplitRingSnap
-                )
+            .font(.system(size: 14))
+            if completed {
+                Label(split ? L10n.t("已分屏", "Window tiled") : L10n.t("已切换应用", "App switched"),
+                      systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(successGreen)
+            } else {
+                Text(split
+                     ? L10n.t("指向一个布局，松开即可分屏。", "Point to a layout and release.")
+                     : L10n.t("指向一个应用，松开即可切换。", "Point to an app and release."))
+                    .foregroundStyle(.secondary)
             }
         }
+        .font(.system(size: 14))
     }
-
-    // MARK: - Step 3: Cursor Island Live Practice
 
     private var cursorIslandPracticeColumn: some View {
         let s = coordinator.settings
-        let primaryLabel: String = {
-            if selectedDevice == .mouse && s.mouseChordAction == .cursorIsland {
-                return L10n.t("长按中键 + 点右键", "Hold Mid + Tap Right")
-            }
-            return s.effectiveCursorIslandShortcut?.displayString ?? "⌥ Space"
-        }()
-
-        return VStack(alignment: .leading, spacing: 7) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                if selectedDevice == .mouse && s.mouseChordAction == .cursorIsland {
-                    liveKeycapBadge(label: L10n.t("中键", "Mid"), isPressed: inputMonitor.middleMousePressed)
-                    Text("+").font(.system(size: 11)).foregroundStyle(.secondary)
-                    liveKeycapBadge(label: L10n.t("轻点右键", "Right"), isPressed: inputMonitor.rightMousePressed)
+                if !s.cursorIslandEnabled {
+                    Text(L10n.t("光标 Dock 已关闭，可在「设置」里开启。", "Cursor Dock is off. Enable it in Settings."))
+                } else if selectedDevice == .mouse && s.mouseBinding(for: .cursorDock) == .chord {
+                    liveKeycapBadge(label: shortMouseTriggerName(s), isPressed: inputMonitor.middleMousePressed)
+                    Text("+")
+                    liveKeycapBadge(label: L10n.t("点按右键", "Right-click"), isPressed: inputMonitor.rightMousePressed)
+                } else if selectedDevice == .mouse && s.mouseBinding(for: .cursorDock) != .off {
+                    liveKeycapBadge(label: s.mouseBinding(for: .cursorDock).label, isPressed: false)
+                } else if let shortcut = s.effectiveCursorIslandShortcut {
+                    Text(L10n.t("按下", "Press"))
+                    if shortcut == .optionSpace {
+                        liveKeycapBadge(label: "⌥", isPressed: inputMonitor.optionPressed)
+                        Text("+")
+                        liveKeycapBadge(label: L10n.t("空格", "Space"), isPressed: inputMonitor.spacePressed)
+                    } else {
+                        liveKeycapBadge(label: shortcut.displayString, isPressed: false)
+                    }
                 } else {
-                    liveKeycapBadge(label: "⌥", isPressed: inputMonitor.optionPressed)
-                    Text("+").font(.system(size: 11)).foregroundStyle(.secondary)
-                    liveKeycapBadge(label: "Space", isPressed: inputMonitor.spacePressed)
-                    if !(primaryLabel.contains("⌥") && primaryLabel.contains("Space")) {
-                        liveKeycapBadge(label: primaryLabel, isPressed: false)
-                    }
-                }
-                Spacer(minLength: 0)
-                if secondsInStep >= 8 && !doneCursorIslandWake {
-                    rescueDeviceSwitchChip
+                    Text(L10n.t("从菜单栏打开光标 Dock。", "Open Cursor Dock from the menu bar."))
                 }
             }
-
-            practiceCheckRow(
-                index: "1",
-                text: (triggeredCursorDemoInStep && !doneCursorIslandWake)
-                    ? L10n.t("光标岛已弹出！请划过下排暗影图标并看桌面拖拽/Q退实机演示", "Cursor Island open! Hover dormant icons & watch live Drag/Q demo")
-                    : L10n.t("原地召唤双行光标岛，鼠标滑过下排暗影图标唤醒全彩", "Summon Cursor Island & hover dormant icons to light up full color"),
-                completed: doneCursorIslandWake
-            )
-
-            HStack(spacing: 6) {
-                Text(L10n.t("悬停按 Q 退出应用，设置可切单行模式", "Hover & press Q to quit; toggle 1-Row in Settings"))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-
-                Spacer(minLength: 4)
-
-                Button {
-                    OnboardingAudioFeedback.shared.playOptionSelect(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
-                    triggeredCursorDemoInStep = true
-                    coordinator.previewCursorIslandDemoForOnboarding(duration: 4.9)
-                } label: {
-                    let running = coordinator.onboardingCursorIslandShowcaseActive
-                    Label(
-                        running ? L10n.t("正在实机演示...", "Demo Running...") : L10n.t("演示拖拽与 Q 退", "Demo Drag & Q"),
-                        systemImage: running ? "dot.radiowaves.left.and.right" : "sparkles"
-                    )
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(accentBlue)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3.5)
-                    .background(accentBlue.opacity(running ? 0.18 : 0.11), in: Capsule())
-                }
-                .buttonStyle(OnboardingPressButtonStyle())
-
-                if doneCursorIslandWake {
-                    Button {
-                        advanceStep(fromAffirmedPractice: true)
-                    } label: {
-                        Text(L10n.t("下一步", "Next"))
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 3.5)
-                            .background(accentBlue, in: Capsule())
-                    }
-                    .buttonStyle(OnboardingPressButtonStyle())
-                }
-            }
-        }
-        .onDisappear {
-            coordinator.stopCursorIslandOnboardingShowcase()
-        }
-    }
-
-    // MARK: - Step 4: Optional Edge Dynamic Island Auto-Close Showcase
-
-    private var edgeIslandTourColumn: some View {
-        let showcaseRunning = coordinator.onboardingEdgeIslandHighlightActive
-
-        return VStack(alignment: .leading, spacing: 7) {
-            Text(
-                L10n.t(
-                    "边缘岛默认关闭，演示结束后会自动收起。平时收于屏幕顶边，需要时可在「设置 > 双岛」随时开启。",
-                    "Edge Island stays off by default and closes after this demo. Enable anytime in Settings > Islands."
-                )
-            )
-            .font(.system(size: 11.5))
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .lineLimit(3)
-
-            Spacer(minLength: 0)
 
             HStack(spacing: 8) {
-                Button {
-                    OnboardingAudioFeedback.shared.playOptionSelect(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
-                    coordinator.pulseEdgeIslandForOnboarding(duration: 5.4, closeEdgeIslandOnStop: true)
-                } label: {
-                    Label(
-                        showcaseRunning ? L10n.t("演示中...", "Showing...") : L10n.t("再看一遍", "Replay Demo"),
-                        systemImage: showcaseRunning ? "dot.radiowaves.left.and.right" : "sparkles"
-                    )
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(accentBlue)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5.5)
-                    .background(accentBlue.opacity(showcaseRunning ? 0.17 : 0.11), in: Capsule())
+                if coordinator.onboardingCursorIslandShowcaseActive {
+                    Text(s.quickQuitCode == nil ? L10n.t("拖出图标即可分屏", "Drag an icon to tile")
+                         : L10n.t("拖拽分屏 · \(s.quickQuitKey) 退出应用", "Drag to tile · \(s.quickQuitKey) to quit"))
+                        .foregroundStyle(.secondary)
+                } else if doneCursorIslandWake {
+                    Label(L10n.t("已选中应用", "App selected"), systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(successGreen)
+                } else if s.cursorIslandEnabled {
+                    Text(L10n.t("将指针移到应用图标上。", "Point to an app icon."))
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(OnboardingPressButtonStyle())
-
-                Spacer()
-
-                Button {
-                    advanceStep(fromAffirmedPractice: true)
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(L10n.t("下一步", "Next"))
-                            .font(.system(size: 12, weight: .semibold))
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 10.5, weight: .semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background(accentBlue, in: Capsule())
-                }
-                .buttonStyle(OnboardingPressButtonStyle())
             }
+        }
+        .font(.system(size: 14))
+        .onDisappear { coordinator.stopCursorIslandOnboardingShowcase() }
+    }
+
+    private var edgeIslandTourColumn: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            let side = coordinator.settings.islandPosition.label
+            Text(L10n.t("将指针移到屏幕\(side)即可展开。", "Move to the \(side.lowercased()) edge to reveal the Dock."))
+                .font(.system(size: 14))
+            Text(L10n.t("可在「设置」中开启或关闭。", "Turn it on or off in Settings."))
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
         }
         .onAppear {
             scheduleStepDemo(delay: 0.16) {
                 guard currentStep == .edgeIslandTour else { return }
-                coordinator.pulseEdgeIslandForOnboarding(duration: 5.4, closeEdgeIslandOnStop: true)
+                coordinator.pulseEdgeIslandForOnboarding()
             }
         }
         .onDisappear {
@@ -1169,141 +910,116 @@ public struct OnboardingPermissionView: View {
         }
     }
 
-    // MARK: - Step 5: Real Drag Snap + Open-Slot Fill + Live Top Snap Bar Showcase
-
     private var dragSplitPracticeColumn: some View {
-        let topBarRunning = coordinator.onboardingTopBarShowcaseActive
-
-        return VStack(alignment: .leading, spacing: 6) {
-            VStack(alignment: .leading, spacing: 4.5) {
-                practiceCheckRow(
-                    index: "1",
-                    text: L10n.t("拖动任意真实窗口靠左 / 右边缘松手，体验无按键二分屏", "Drag any live window to the left or right edge and release"),
-                    completed: doneDragEdgeSnap
-                )
-                practiceCheckRow(
-                    index: "2",
-                    text: L10n.t("点击对侧弹出的补位条应用，完成双窗补位", "Pick an app from Snap Assist to fill the open side"),
-                    completed: doneSlotFill
-                )
+        let s = coordinator.settings
+        return VStack(alignment: .leading, spacing: 12) {
+            if !s.windowDragSnapEnabled {
+                Text(L10n.t("拖窗分屏已关闭，可在「设置」里开启。", "Drag to Tile is off. Enable it in Settings."))
+            } else if doneSlotFill || (doneDragEdgeSnap && !s.splitAutoFillEnabled) {
+                Label(L10n.t("分屏完成", "Windows tiled"), systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(successGreen)
+            } else if doneDragEdgeSnap {
+                Text(L10n.t("在另一侧选一个应用，填满空位。", "Choose an app for the other half."))
+            } else if s.windowDragSnapTopBarEnabled {
+                dragHint("rectangle.lefthalf.filled", L10n.t("拖到侧边，松手占半屏", "Drag to a side to tile"), active: !showingTopGesture)
+                dragHint("menubar.arrow.up.rectangle", L10n.t("拖到顶部中央，选择布局", "Drag to the top for layouts"), active: showingTopGesture)
+            } else {
+                Text(L10n.t("拖住标题栏，贴到屏幕一侧松手。", "Drag the title bar to either side and release."))
             }
+        }
+        .font(.system(size: 14))
+        .task(id: dragReplay) {
+            guard !reduceMotion, s.windowDragSnapEnabled, s.windowDragSnapTopBarEnabled else { return }
+            do {
+                try await Task.sleep(for: .seconds(DragSnapDemo.edgeDuration))
+                guard canPreviewTopBar else { return }
+                showingTopGesture = true
+                try await Task.sleep(for: .seconds(DragSnapDemo.barDelay))
+                guard canPreviewTopBar else { return }
+                coordinator.previewTopSnapBarForOnboarding(duration: DragSnapDemo.barDuration)
+            } catch { return } // Leaving the step or replaying cancels both cues.
+        }
+        .onDisappear { coordinator.stopTopSnapBarOnboardingShowcase() }
+    }
 
-            HStack(spacing: 6) {
-                Image(systemName: bonusTopBarTriggered ? "checkmark.circle.fill" : "arrow.up.to.line")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(bonusTopBarTriggered ? successGreen : accentBlue)
-                Text(L10n.t("拖窗至顶边出分屏栏，全屏双击顶栏还原", "Drag to top edge for Snap Bar; double-click titlebar exits"))
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+    private var canPreviewTopBar: Bool {
+        isViewAlive && currentStep == .dragSplitPractice && !doneDragEdgeSnap
+            && coordinator.isAccessibilityTrusted && !coordinator.isExternalWindowDragActive
+            && coordinator.settings.windowDragSnapEnabled && coordinator.settings.windowDragSnapTopBarEnabled
+    }
 
-                Spacer(minLength: 4)
+    private func dragHint(_ icon: String, _ text: String, active: Bool) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .frame(width: 18)
+                .foregroundStyle(active ? accentBlue : Color.secondary)
+            Text(text).foregroundStyle(active ? Color.primary : Color.secondary)
+        }
+        .fontWeight(active ? .medium : .regular)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: active)
+    }
 
-                Button {
-                    OnboardingAudioFeedback.shared.playOptionSelect(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
-                    coordinator.previewTopSnapBarForOnboarding()
-                } label: {
-                    Label(
-                        topBarRunning ? L10n.t("顶栏演示中...", "Showing Bar...") : L10n.t("演示顶栏", "Demo Top Bar"),
-                        systemImage: topBarRunning ? "dot.radiowaves.left.and.right" : "menubar.dock.rectangle"
-                    )
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(accentBlue)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3.5)
-                    .background(accentBlue.opacity(topBarRunning ? 0.18 : 0.11), in: Capsule())
+    private func showCursorDemo() {
+        guard coordinator.isAccessibilityTrusted, coordinator.settings.cursorIslandEnabled else { return }
+        didShowCursorDemo = true
+        pendingAdvanceWork?.cancel()
+        coordinator.previewCursorIslandDemoForOnboarding(duration: coordinator.settings.quickQuitCode == nil ? 2.5 : 4.9)
+    }
+
+    @ViewBuilder
+    private var stageDemoButton: some View {
+        switch currentStep {
+        case .cursorIslandPractice where coordinator.settings.cursorIslandEnabled:
+            demoButton(didShowCursorDemo ? L10n.t("再看一遍", "Replay") : L10n.t("查看演示", "Watch Demo"),
+                       running: coordinator.onboardingCursorIslandShowcaseActive, action: showCursorDemo)
+        case .edgeIslandTour:
+            demoButton(L10n.t("再看一遍", "Replay"), running: coordinator.onboardingEdgeIslandHighlightActive) {
+                coordinator.pulseEdgeIslandForOnboarding()
+            }
+        case .dragSplitPractice where coordinator.settings.windowDragSnapEnabled && !doneDragEdgeSnap:
+            if !reduceMotion {
+                demoButton(L10n.t("再看一遍", "Replay"), running: false) {
+                    coordinator.stopTopSnapBarOnboardingShowcase()
+                    showingTopGesture = false
+                    dragReplay += 1
                 }
-                .buttonStyle(OnboardingPressButtonStyle())
+            } else if coordinator.settings.windowDragSnapTopBarEnabled {
+                demoButton(L10n.t("演示顶部布局栏", "Show Snap Bar"), running: coordinator.onboardingTopBarShowcaseActive) {
+                    guard canPreviewTopBar else { return }
+                    coordinator.previewTopSnapBarForOnboarding(duration: DragSnapDemo.barDuration)
+                }
             }
-        }
-        .onAppear {
-            scheduleStepDemo(delay: 0.24) {
-                guard currentStep == .dragSplitPractice, !doneDragEdgeSnap else { return }
-                coordinator.previewTopSnapBarForOnboarding(duration: 4.8)
-            }
-        }
-        .onDisappear {
-            scheduledDemoWork?.cancel()
-            scheduledDemoWork = nil
-            coordinator.stopTopSnapBarOnboardingShowcase()
+        default: EmptyView()
         }
     }
 
-    // MARK: - Finale Card
+    private func demoButton(_ title: String, running: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(running ? L10n.t("演示中", "Playing") : title, systemImage: running ? "play.fill" : "play.circle")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(accentBlue)
+                .frame(height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(running)
+    }
 
     private var finaleCardView: some View {
-        let pills: [(icon: String, label: String, active: Bool)] = [
-            ("circle.hexagongrid.fill", L10n.t("快捷圆环", "Loop Ring"), doneAppRingSwitch || doneSplitRingSnap),
-            ("capsule.fill", L10n.t("光标岛", "Cursor Island"), doneCursorIslandWake),
-            ("dock.rectangle", L10n.t("边缘灵动岛", "Edge Island"), true),
-            ("rectangle.split.2x1.fill", L10n.t("拖拽与补位", "Snap & Fill"), doneDragEdgeSnap || doneSlotFill)
-        ]
+        VStack(spacing: 0) {
+            OnboardingAppLogoView()
+                .frame(width: 68, height: 68)
+                .accessibilityHidden(true)
 
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .stroke(successGreen.opacity(finaleHaloExpanded ? 0.0 : 0.55), lineWidth: 2.5)
-                        .frame(width: finaleHaloExpanded ? 70 : 44, height: finaleHaloExpanded ? 70 : 44)
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.75), value: finaleHaloExpanded)
-
-                    Circle()
-                        .fill(successGreen.opacity(0.16))
-                        .frame(width: 44, height: 44)
-                    Image(systemName: "checkmark.seal.fill")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(successGreen)
-                }
-                .scaleEffect(finaleAppeared ? 1.0 : 0.58)
-                .animation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.62), value: finaleAppeared)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.t("上手完成", "You're All Set"))
-                        .font(.system(size: 19.5, weight: .semibold))
-                        .tracking(-0.4)
-                    Text(L10n.t("常用应用已就位，边缘岛已保持关闭", "Ready to go — Edge Island stays off by default"))
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            HStack(spacing: 8) {
-                ForEach(Array(pills.enumerated()), id: \.offset) { idx, item in
-                    unlockedSummaryPill(icon: item.icon, label: item.label, active: item.active)
-                        .opacity(finaleAppeared ? 1.0 : 0.0)
-                        .offset(y: finaleAppeared ? 0 : 8)
-                        .animation(
-                            reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.78).delay(Double(idx) * 0.055),
-                            value: finaleAppeared
-                        )
-                }
-            }
-            .onAppear {
-                finaleAppeared = false
-                finaleHaloExpanded = false
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
-                    finaleAppeared = true
-                    finaleHaloExpanded = true
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text(L10n.t("开箱已默认帮你：", "Configured out of the box:"))
-                    .font(.system(size: 12, weight: .semibold))
-                Text(L10n.t("1. 双岛与引导条已直接同步你的系统 Dock 应用，后续可在「设置 > 双岛」自由增删或切回单行 Dock。", "1. Edge Island and Cursor Island mirrored your macOS Dock; customize apps or toggle 2-Row / 1-Row anytime in Settings."))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                Text(L10n.t("2. 快捷圆环已按你本机真实使用频次筛选常用软件，也可随时在「设置 > 圆环」手动调整顺序与外观。", "2. Loop Ring ranked your real most-used apps automatically; reorder or restyle them anytime in Settings > Ring."))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(OnboardingCraftTokens.cardSurface(dark: isDark), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .strokeBorder(OnboardingCraftTokens.hairline(dark: isDark), lineWidth: 0.8)
-            )
+            Text(L10n.t("iRing 已就绪", "iRing is ready"))
+                .font(.system(size: 23, weight: .semibold))
+                .padding(.top, 12)
+            let s = coordinator.settings
+            let trigger = selectedDevice == .mouse ? s.mouseBinding(for: .loop).label : s.binding(for: .loop).label
+            Text(L10n.t("快捷圆环 · \(trigger)", "Loop · \(trigger)"))
+                .foregroundStyle(.secondary)
+                .font(.system(size: 14))
+                .padding(.top, 6)
 
             Toggle(isOn: Binding(
                 get: { launchAtLoginEnabled },
@@ -1312,55 +1028,41 @@ public struct OnboardingPermissionView: View {
                     coordinator.updateSettings { $0.launchAtLogin = enabled }
                 }
             )) {
-                Text(L10n.t("登录 Mac 时自动启动 iRing", "Launch iRing automatically at login"))
-                    .font(.system(size: 12.5, weight: .medium))
+                Text(L10n.t("登录时启动 iRing", "Open iRing at login"))
             }
             .toggleStyle(.switch)
             .controlSize(.small)
+            .padding(.top, 24)
 
-            Spacer(minLength: 0)
-
-            HStack {
-                Button {
+            HStack(spacing: 18) {
+                Button(L10n.t("打开设置", "Open Settings")) {
                     finishOnboardingAndClose(openSettingsAfter: true)
-                } label: {
-                    Text(L10n.t("打开偏好设置", "Open Settings"))
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(accentBlue)
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 8)
-                        .background(accentBlue.opacity(0.11), in: Capsule())
                 }
-                .buttonStyle(OnboardingPressButtonStyle())
-
+                .buttonStyle(.link)
                 Spacer()
-
                 Button {
                     finishOnboardingAndClose(openSettingsAfter: false)
                 } label: {
-                    HStack(spacing: 6) {
-                        Text(L10n.t("开始使用 iRing", "Start Using iRing"))
-                            .font(.system(size: 13.5, weight: .semibold))
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 9)
-                    .background(accentBlue, in: Capsule())
+                    Text(L10n.t("完成", "Done"))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 26)
+                        .frame(height: 36)
+                        .background(accentBlue, in: Capsule())
                 }
                 .buttonStyle(OnboardingPressButtonStyle())
+                .keyboardShortcut(.defaultAction)
             }
+            .padding(.top, 30)
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 20)
+        .padding(.horizontal, 32)
     }
 
     // MARK: - Small Reusable Coach Building Blocks
 
     private func liveKeycapBadge(label: String, isPressed: Bool) -> some View {
         Text(label)
-            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .font(.system(size: 13, weight: .semibold, design: .rounded))
             .foregroundStyle(isPressed ? accentBlue : .primary)
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
@@ -1379,33 +1081,6 @@ public struct OnboardingPermissionView: View {
             .animation(.easeOut(duration: 0.12), value: isPressed)
     }
 
-    private func practiceCheckRow(index: String, text: String, completed: Bool) -> some View {
-        HStack(spacing: 7) {
-            ZStack {
-                Circle()
-                    .fill(completed ? successGreen : Color.primary.opacity(0.10))
-                    .frame(width: 17, height: 17)
-                if completed {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.white)
-                        .transition(.scale(scale: 0.85).combined(with: .opacity))
-                } else {
-                    Text(index)
-                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Text(text)
-                .font(.system(size: 12, weight: completed ? .semibold : .medium))
-                .foregroundStyle(completed ? successGreen : .primary)
-                .lineLimit(1)
-        }
-        .animation(.spring(response: 0.30, dampingFraction: 0.76), value: completed)
-    }
-
     private var rescueDeviceSwitchChip: some View {
         Button {
             let next: OnboardingDevicePreset = (selectedDevice == .trackpad) ? .mouse : .trackpad
@@ -1415,8 +1090,8 @@ public struct OnboardingPermissionView: View {
         } label: {
             Text(
                 selectedDevice == .trackpad
-                    ? L10n.t("在用鼠标？切为鼠标提示", "Using mouse?")
-                    : L10n.t("在用触控板？切回键盘", "Using trackpad?")
+                    ? L10n.t("改用鼠标", "Use mouse")
+                    : L10n.t("改用触控板", "Use trackpad")
             )
             .font(.system(size: 10.5, weight: .medium))
             .foregroundStyle(accentBlue)
@@ -1428,52 +1103,24 @@ public struct OnboardingPermissionView: View {
         .transition(.opacity)
     }
 
-    private func unlockedSummaryPill(icon: String, label: String, active: Bool) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: icon)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(active ? successGreen : .secondary)
-            Text(label)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.primary)
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity)
-        .background(
-            (active ? successGreen : Color.primary).opacity(active ? 0.11 : 0.06),
-            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-        )
-    }
-
-    // MARK: - Actions & Progression Logic
-
     private func captureBaselines() {
-        baseAppRingSummon = coordinator.onboardingAppRingSummonCount
         baseAppRingSwitch = coordinator.onboardingAppRingSwitchCount
-        baseSplitRingSummon = coordinator.onboardingSplitRingSummonCount
         baseSplitRingComplete = coordinator.onboardingSplitRingCompleteCount
         baseCursorIslandSummon = coordinator.onboardingCursorIslandSummonCount
         baseCursorIslandHover = coordinator.onboardingCursorIslandHoverCount
         baseEdgeDragSnap = coordinator.onboardingEdgeDragSnapCount
         baseSlotFill = coordinator.onboardingSlotFillCount
-        baseTopBarSeen = coordinator.onboardingTopBarSeenCount
     }
 
     private func markCheck(_ update: () -> Void) {
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.75)) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
             update()
         }
         OnboardingAudioFeedback.shared.playStepCheck(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
     }
 
-    private func checkRingPracticeComplete() {
-        guard doneAppRingSwitch && doneSplitRingSnap else { return }
-        scheduleAutoAdvance(delay: 0.55, from: .ringPractice)
-    }
-
     private func checkDragSplitPracticeComplete() {
-        guard doneDragEdgeSnap && doneSlotFill else { return }
+        guard doneDragEdgeSnap && (doneSlotFill || !coordinator.settings.splitAutoFillEnabled) else { return }
         scheduleAutoAdvance(delay: 0.55, from: .dragSplitPractice)
     }
 
@@ -1482,10 +1129,6 @@ public struct OnboardingPermissionView: View {
         pendingAdvanceWork = nil
         scheduledDemoWork?.cancel()
         scheduledDemoWork = nil
-        ringSummonFallbackWork?.cancel()
-        ringSummonFallbackWork = nil
-        splitSummonFallbackWork?.cancel()
-        splitSummonFallbackWork = nil
     }
 
     private func scheduleStepDemo(delay: TimeInterval, action: @escaping () -> Void) {
@@ -1511,27 +1154,13 @@ public struct OnboardingPermissionView: View {
     private func advanceStep(fromAffirmedPractice: Bool) {
         cancelAllScheduledOnboardingTasks()
         coordinator.stopAllOnboardingShowcases()
-        summonedAppRingHint = false
-        summonedSplitRingHint = false
-        triggeredCursorDemoInStep = false
 
-        guard let next = OnboardingStep(rawValue: currentStep.rawValue + 1) else {
-            finishOnboardingAndClose(openSettingsAfter: false)
-            return
+        if currentStep == .cursorIslandPractice && coordinator.isCursorIslandVisible {
+            coordinator.onCursorIslandDismissRequested?()
         }
+        guard let next = OnboardingStep(rawValue: currentStep.rawValue + 1) else { return }
 
-        if fromAffirmedPractice {
-            if !reduceMotion {
-                withAnimation(.easeOut(duration: 0.16)) {
-                    stepCompletionWave = true
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) {
-                    withAnimation(.easeOut(duration: 0.20)) {
-                        stepCompletionWave = false
-                    }
-                }
-            }
-        } else {
+        if !fromAffirmedPractice {
             OnboardingAudioFeedback.shared.playSkip(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
         }
 
@@ -1542,27 +1171,14 @@ public struct OnboardingPermissionView: View {
             onPresentationModeChange(nextMode)
         }
 
-        if reduceMotion {
-            currentStep = next
-        } else {
-            withAnimation(.easeOut(duration: 0.11)) {
-                stepBlur = 2.0
-            }
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                navForward = true
-                currentStep = next
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                withAnimation(.easeOut(duration: 0.18)) {
-                    stepBlur = 0
-                }
-            }
-        }
+        showDeviceSwitch = false
+        currentStep = next
 
         if next == .finale {
             OnboardingAudioFeedback.shared.playFinale(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
             if !reduceMotion {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                    guard isViewAlive, currentStep == .finale else { return }
                     OnboardingFinaleRippleController.playAtCursor(accent: accentBlue)
                 }
             }
@@ -1573,14 +1189,9 @@ public struct OnboardingPermissionView: View {
         isViewAlive = false
         cancelAllScheduledOnboardingTasks()
         coordinator.stopAllOnboardingShowcases()
-        if coordinator.settings.dockShape != .radialOnly {
-            coordinator.setDockShape(.radialOnly)
-        }
         coordinator.updateSettings {
             $0.hasCompletedOnboarding = true
         }
-        OnboardingAudioFeedback.shared.playFinale(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
-        OnboardingFinaleRippleController.playAtCursor(accent: accentBlue)
         onDismiss()
         if openSettingsAfter {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
@@ -1591,38 +1202,17 @@ public struct OnboardingPermissionView: View {
 
     private func applyDevicePreset(_ preset: OnboardingDevicePreset) {
         coordinator.updateSettings { s in
-            switch preset {
-            case .trackpad:
-                s.applyInputControlMode(.trackpad)
-                s.radialTrigger = .optionRightDrag
-                s.splitMouseTrigger = .disabled
-                s.radialKeyboardMode = .modifierHold
-                s.radialModifierKey = .leftOption
-                s.splitKeyboardMode = .disabled
-                s.splitRingHotkeyEnabled = false
-                s.ringScrollResizeEnabled = true
-                s.radialHapticsEnabled = true
-                s.mouseChordAction = .cursorIsland
-                if s.optionKeyboardRole != .holdAppTabSplit && s.optionKeyboardRole != .holdSplitTabApp {
-                    s.applyOptionKeyboardRole(.holdAppTabSplit)
-                }
-            case .mouse:
-                s.applyInputControlMode(.mouse)
-                s.radialTrigger = .middleClickDrag
-                s.splitMouseTrigger = .disabled
-                s.mouseChordAction = .cursorIsland
-                s.radialKeyboardMode = .modifierHold
-                s.radialModifierKey = .leftOption
-                s.splitKeyboardMode = .disabled
-                s.splitRingHotkeyEnabled = false
-                s.ringScrollResizeEnabled = true
+            s.applyInputControlMode(preset == .trackpad ? .trackpad : .mouse)
+            // Revisiting the guide must never replace an existing shortcut.
+            if !s.hasCompletedOnboarding && (s.radialTrigger == .middleClickDrag || s.radialTrigger == .optionRightDrag) {
+                s.setMouseBinding(preset == .trackpad ? .optionRight : .middle, for: .loop)
             }
         }
     }
 
     private func shortModifierName(_ key: RadialModifierKey) -> String {
         switch key {
-        case .leftOption: return L10n.t("左 ⌥", "Left ⌥")
+        case .leftOption: return L10n.t("左侧 ⌥", "Left ⌥")
         case .leftControl: return L10n.t("左 ⌃", "Left ⌃")
         case .fnKey: return "Fn"
         case .rightOption: return L10n.t("右 ⌥", "Right ⌥")
@@ -1633,7 +1223,7 @@ public struct OnboardingPermissionView: View {
 
     private func shortMouseTriggerName(_ settings: StageSettings) -> String {
         switch settings.radialTrigger {
-        case .middleClickDrag: return L10n.t("鼠标中键", "Middle Click")
+        case .middleClickDrag: return L10n.t("鼠标中键", "Middle")
         case .optionMiddleClick: return L10n.t("⌥+中键", "⌥+Middle")
         case .optionRightDrag: return L10n.t("⌥+右键", "⌥+Right")
         case .customMouse: return settings.customMouseTriggerDisplayString
@@ -1680,36 +1270,60 @@ private struct OnboardingAppLogoView: View {
     }
 }
 
-// MARK: - 120Hz Pure SwiftUI Canvas Micro-Stage Illustrations
+// MARK: - Practice illustrations
 
-private enum OnboardingMicroStageKind {
-    case ring
+// The miniature and desktop overlays follow the same sequence.
+enum DragSnapDemo {
+    static let edgeDuration = 4.4
+    static let barDelay = 1.15
+    static let barDuration = 4.75
+    static let stages: [(delay: TimeInterval, zone: DisplayGeometry.WindowSnapZone)] = [
+        (0.55, .leftTwoThirds), (1.90, .fullScreen), (3.35, .topLeftQuarter)
+    ]
+}
+
+private enum OnboardingMicroStageKind: Hashable {
+    case ring, splitRing
     case cursorIsland
     case edgeIsland
-    case dragAndTopBar
+    case drag(fill: Bool, snapped: Bool), topBar
 }
 
 private struct OnboardingMicroStageView: View {
+    @State private var startDate = Date()
     let kind: OnboardingMicroStageKind
-    let device: OnboardingDevicePreset
+    let edge: DockEdgePosition
     let isDark: Bool
     let accentBlue: Color
     let successGreen: Color
     let reduceMotion: Bool
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { context in
-            let cycle = reduceMotion ? 1.4 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 4.5)
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { context in
+            let elapsed = max(0, context.date.timeIntervalSince(startDate))
+            let cycle = reduceMotion ? 1.4 : elapsed.truncatingRemainder(dividingBy: 4.5)
             Canvas { ctx, size in
                 switch kind {
-                case .ring:
+                case .ring, .splitRing:
                     drawRingStage(ctx: ctx, size: size, t: cycle)
                 case .cursorIsland:
                     drawCursorIslandStage(ctx: ctx, size: size, t: cycle)
                 case .edgeIsland:
-                    drawEdgeIslandStage(ctx: ctx, size: size, t: cycle)
-                case .dragAndTopBar:
-                    drawDragAndTopBarStage(ctx: ctx, size: size, t: cycle)
+                    var rotated = ctx
+                    let angle: Double
+                    switch edge {
+                    case .top: angle = 0
+                    case .bottom: angle = .pi
+                    case .left: angle = -.pi / 2
+                    case .right: angle = .pi / 2
+                    }
+                    let bounds = edge.isVertical ? CGSize(width: size.height, height: size.width) : size
+                    rotated.translateBy(x: size.width / 2, y: size.height / 2)
+                    rotated.rotate(by: .radians(angle))
+                    rotated.translateBy(x: -bounds.width / 2, y: -bounds.height / 2)
+                    drawEdgeIslandStage(ctx: rotated, size: bounds, t: cycle)
+                case .drag, .topBar:
+                    drawDragAndTopBarStage(ctx: ctx, size: size, t: elapsed)
                 }
             }
         }
@@ -1717,28 +1331,17 @@ private struct OnboardingMicroStageView: View {
 
     private func drawRingStage(ctx: GraphicsContext, size: CGSize, t: Double) {
         let center = CGPoint(x: size.width * 0.50, y: size.height * 0.50)
-        // Phase 0 (0..1.5s): App switcher ring with highlighted radial wedge
-        // Phase 1 (1.5..3.0s): Split ring left-half preview
-        // Phase 2 (3.0..4.5s): Continuous 55% -> 92% scroll resize wave
-        let phase = Int(t / 1.5) % 3
-        let localT = t.truncatingRemainder(dividingBy: 1.5)
+        let split = kind == .splitRing
+        let localT = t.truncatingRemainder(dividingBy: 2.25)
         let ringRadius: CGFloat = min(size.width, size.height) * 0.29
         let appear = min(1.0, localT / 0.25)
         let scale = 0.86 + 0.14 * (1.0 - pow(1.0 - appear, 3.0))
 
-        if phase == 1 {
+        if split {
             let desktop = CGRect(x: 10, y: 10, width: size.width - 20, height: size.height - 20)
             let half = CGRect(x: desktop.minX + 3, y: desktop.minY + 3, width: desktop.width * 0.48, height: desktop.height - 6)
             ctx.fill(RoundedRectangle(cornerRadius: 6).path(in: half), with: .color(accentBlue.opacity(0.22)))
             ctx.stroke(RoundedRectangle(cornerRadius: 6).path(in: half), with: .color(accentBlue.opacity(0.85)), lineWidth: 1.2)
-        } else if phase == 2 {
-            let resizeP = min(1.0, max(0.0, (localT - 0.15) / 1.05))
-            let ratio = 0.56 + 0.34 * CGFloat(0.5 - 0.5 * cos(resizeP * .pi))
-            let w = (size.width - 24) * ratio
-            let h = (size.height - 24) * ratio
-            let previewWin = CGRect(x: center.x - w * 0.5, y: center.y - h * 0.5, width: w, height: h)
-            ctx.fill(RoundedRectangle(cornerRadius: 7).path(in: previewWin), with: .color(accentBlue.opacity(0.18)))
-            ctx.stroke(RoundedRectangle(cornerRadius: 7).path(in: previewWin), with: .color(accentBlue.opacity(0.82)), lineWidth: 1.2)
         }
 
         // Base ring track
@@ -1755,7 +1358,7 @@ private struct OnboardingMicroStageView: View {
         )
 
         // Sweeping active wedge arc
-        let selectedIdx = phase == 1 ? 4 : (phase == 2 ? 2 : 1)
+        let selectedIdx = split ? 4 : 1
         let selAngle = -Double.pi / 2 + Double(selectedIdx) * (2.0 * .pi / 6.0)
         var wedge = Path()
         wedge.addArc(
@@ -1778,7 +1381,7 @@ private struct OnboardingMicroStageView: View {
             let nodeRect = CGRect(x: pt.x - dotR, y: pt.y - dotR, width: dotR * 2, height: dotR * 2)
             ctx.fill(
                 Circle().path(in: nodeRect),
-                with: .color(phase == 1 ? (isSel ? accentBlue : Color.gray.opacity(0.45)) : nodeColors[i].opacity(isSel ? 1.0 : 0.72))
+                with: .color(split ? (isSel ? accentBlue : Color.gray.opacity(0.45)) : nodeColors[i].opacity(isSel ? 1.0 : 0.72))
             )
             if isSel {
                 ctx.stroke(Circle().path(in: nodeRect.insetBy(dx: -2, dy: -2)), with: .color(.white.opacity(0.88)), lineWidth: 1.4)
@@ -1854,7 +1457,7 @@ private struct OnboardingMicroStageView: View {
 
         // Expanded Edge Island along top edge with unread badge dot
         let expand = min(1.0, max(0.0, t / 0.55))
-        let islandW: CGFloat = 58 + 58 * CGFloat(expand)
+        let islandW: CGFloat = 58 + (frame.width - 66) * CGFloat(expand)
         let islandRect = CGRect(x: frame.midX - islandW * 0.5, y: frame.minY + 3, width: islandW, height: 22)
         ctx.fill(Capsule().path(in: islandRect), with: .color(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.12)))
         ctx.stroke(Capsule().path(in: islandRect), with: .color(accentBlue.opacity(0.45 * expand)), lineWidth: 1.0)
@@ -1890,71 +1493,142 @@ private struct OnboardingMicroStageView: View {
     }
 
     private func drawDragAndTopBarStage(ctx: GraphicsContext, size: CGSize, t: Double) {
-        let frame = CGRect(x: 12, y: 12, width: size.width - 24, height: size.height - 24)
-        ctx.stroke(RoundedRectangle(cornerRadius: 10).path(in: frame), with: .color(Color.gray.opacity(0.30)), lineWidth: 1)
+        // A single desktop coordinate space keeps the pointer on the title bar while dragging.
+        var scene = ctx
+        scene.translateBy(x: (size.width - 136) / 2, y: (size.height - 80) / 2)
+        let desktop = CGRect(x: 0, y: 0, width: 136, height: 80)
+        let outline = RoundedRectangle(cornerRadius: 8).path(in: desktop)
+        scene.clip(to: outline)
+        scene.fill(outline, with: .linearGradient(
+            Gradient(colors: [accentBlue.opacity(0.16), Color.indigo.opacity(0.06)]),
+            startPoint: .zero, endPoint: CGPoint(x: 136, y: 80)
+        ))
+        let initial = CGRect(x: 36, y: 24, width: 64, height: 44)
+        let left = CGRect(x: 4, y: 4, width: 62, height: 72)
+        let right = left.offsetBy(dx: 66, dy: 0)
+        let neutral: Color = isDark ? .white : .black
 
-        // Phase 0..2.1s: Drag window to left edge & Snap Assist fills right
-        // Phase 2.1..4.5s: Push dragged window upward into menu bar -> 5-card Top Bar slides down -> Full Screen -> double-click titlebar pulse
-        if t < 2.1 {
-            let p = min(1.0, max(0.0, t / 0.85))
-            let leftHalf = CGRect(x: frame.minX + 4, y: frame.minY + 14, width: frame.width * 0.46, height: frame.height - 18)
-            ctx.fill(RoundedRectangle(cornerRadius: 6).path(in: leftHalf), with: .color(accentBlue.opacity(0.20 * p)))
-            ctx.stroke(RoundedRectangle(cornerRadius: 6).path(in: leftHalf), with: .color(accentBlue.opacity(0.82 * p)), lineWidth: 1.2)
-
-            if t >= 0.90 {
-                let assist = CGRect(x: frame.midX + 10, y: frame.midY - 8, width: 52, height: 20)
-                ctx.fill(Capsule().path(in: assist), with: .color(isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.10)))
-                let dotR = CGRect(x: assist.minX + 8, y: assist.minY + 4, width: 12, height: 12)
-                ctx.fill(RoundedRectangle(cornerRadius: 3).path(in: dotR), with: .color(.green))
-                let rightHalf = CGRect(x: frame.midX + 2, y: frame.minY + 14, width: frame.width * 0.46, height: frame.height - 18)
-                ctx.stroke(RoundedRectangle(cornerRadius: 6).path(in: rightHalf), with: .color(successGreen.opacity(0.75)), lineWidth: 1)
-                drawMiniPointer(ctx: ctx, at: CGPoint(x: dotR.midX, y: dotR.midY))
-            } else {
-                drawMiniPointer(ctx: ctx, at: CGPoint(x: frame.midX - CGFloat(p) * 58, y: frame.midY))
-            }
-        } else {
-            let localT = t - 2.1
-            let menuBar = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: 11)
-            ctx.fill(Path(menuBar), with: .color(Color.gray.opacity(0.20)))
-
-            let pushP = min(1.0, localT / 0.55)
-            let barSlide = min(1.0, max(0.0, (localT - 0.35) / 0.35))
-            let barY = frame.minY + 14 - 8 * (1.0 - CGFloat(barSlide))
-            let topBar = CGRect(x: frame.midX - 54, y: barY, width: 108, height: 22)
-
-            if barSlide > 0.02 {
-                ctx.fill(RoundedRectangle(cornerRadius: 8).path(in: topBar), with: .color(isDark ? Color.white.opacity(0.14 * barSlide) : Color.black.opacity(0.10 * barSlide)))
-                ctx.stroke(RoundedRectangle(cornerRadius: 8).path(in: topBar), with: .color(accentBlue.opacity(0.65 * barSlide)), lineWidth: 0.9)
-
-                for i in 0..<5 {
-                    let card = CGRect(x: topBar.minX + 6 + CGFloat(i) * 20, y: topBar.minY + 4, width: 16, height: 13)
-                    ctx.fill(
-                        RoundedRectangle(cornerRadius: 2.5).path(in: card),
-                        with: .color((i == 2 ? accentBlue : Color.gray.opacity(0.45)).opacity(barSlide))
-                    )
-                }
-            }
-
-            if localT >= 0.9 {
-                let isRestored = localT >= 1.85
-                let fullRect = isRestored
-                    ? CGRect(x: frame.midX - 42, y: frame.minY + 42, width: 84, height: 52)
-                    : CGRect(x: frame.minX + 3, y: frame.minY + 40, width: frame.width - 6, height: frame.height - 44)
-                ctx.fill(RoundedRectangle(cornerRadius: 6).path(in: fullRect), with: .color(accentBlue.opacity(isRestored ? 0.22 : 0.15)))
-                ctx.stroke(RoundedRectangle(cornerRadius: 6).path(in: fullRect), with: .color(accentBlue.opacity(0.75)), lineWidth: 1)
-
-                if localT >= 1.55 && localT <= 2.1 {
-                    let dbl = (localT - 1.55) / 0.55
-                    let pulseR = 4.0 + CGFloat(dbl) * 14.0
-                    let ringC = CGRect(x: fullRect.midX - pulseR, y: fullRect.minY + 5 - pulseR, width: pulseR * 2, height: pulseR * 2)
-                    ctx.stroke(Circle().path(in: ringC), with: .color(successGreen.opacity(1.0 - dbl)), lineWidth: 1.4)
-                }
-                drawMiniPointer(ctx: ctx, at: CGPoint(x: isRestored ? fullRect.midX : topBar.midX, y: isRestored ? (fullRect.minY + 5) : topBar.midY))
-            } else {
-                let ptrY = frame.midY + 12 - CGFloat(pushP) * (frame.midY + 12 - topBar.midY)
-                drawMiniPointer(ctx: ctx, at: CGPoint(x: topBar.midX, y: ptrY))
-            }
+        func ease(_ value: Double, _ start: Double, _ duration: Double) -> CGFloat {
+            let x = CGFloat(min(1, max(0, (value - start) / duration)))
+            return x * x * (3 - 2 * x)
         }
+        func blend(_ a: CGRect, _ b: CGRect, _ p: CGFloat) -> CGRect {
+            CGRect(x: a.minX + (b.minX - a.minX) * p, y: a.minY + (b.minY - a.minY) * p,
+                   width: a.width + (b.width - a.width) * p, height: a.height + (b.height - a.height) * p)
+        }
+        func box(_ rect: CGRect, _ color: Color, _ radius: CGFloat = 5) {
+            scene.fill(RoundedRectangle(cornerRadius: radius).path(in: rect), with: .color(color))
+        }
+        func window(_ rect: CGRect, _ tint: Color, opacity: Double = 1) {
+            guard opacity > 0 else { return }
+            scene.opacity = opacity
+            box(rect.offsetBy(dx: 0, dy: 1.5), .black.opacity(0.13))
+            box(rect, isDark ? Color(white: 0.21) : .white)
+            box(rect.insetBy(dx: 1, dy: 1), tint.opacity(isDark ? 0.28 : 0.13), 4)
+            box(CGRect(x: rect.minX + 1, y: rect.minY + 1, width: rect.width - 2, height: 9), tint.opacity(0.23), 3)
+            for (i, color) in [Color.red, .orange, .green].enumerated() {
+                box(CGRect(x: rect.minX + 4 + CGFloat(i) * 5, y: rect.minY + 4, width: 3, height: 3), color, 1.5)
+            }
+            box(CGRect(x: rect.minX + 6, y: rect.minY + 16, width: rect.width * 0.50, height: 3), tint.opacity(0.68))
+            if rect.height >= 28 {
+                box(CGRect(x: rect.minX + 6, y: rect.minY + 23, width: rect.width * 0.72, height: 2), neutral.opacity(0.14))
+            }
+            scene.opacity = 1
+        }
+        func preview(_ rect: CGRect, opacity: Double) {
+            let shape = RoundedRectangle(cornerRadius: 5).path(in: rect)
+            scene.fill(shape, with: .color(accentBlue.opacity(0.24 * opacity)))
+            scene.stroke(shape, with: .color(accentBlue.opacity(opacity)), lineWidth: 1.4)
+        }
+
+        var pointer = CGPoint(x: 68, y: 29)
+        var held = false
+        switch kind {
+        case .drag(let fill, let snapped):
+            let time = reduceMotion || snapped ? 2.25 : t
+            let drag = ease(time, 0.35, 0.95)
+            let release = ease(time, 1.60, 0.34)
+            let choose = ease(time, 2.88, 0.35)
+            let reset = ease(time, 3.88, DragSnapDemo.edgeDuration - 3.88)
+            pointer.x -= 64 * drag
+            held = time > 0.24 && time < 1.60
+            let dragged = initial.offsetBy(dx: -64 * drag, dy: 0)
+            let snap = blend(dragged, left, release)
+            preview(left, opacity: ease(time, 1.08, 0.22) * (1 - release))
+            window(blend(snap, initial, reset), accentBlue)
+            if fill {
+                let row = CGRect(x: 75, y: 30, width: 52, height: 20)
+                let reveal = ease(time, 1.93, 0.20) * (1 - choose)
+                box(row, (isDark ? Color(white: 0.23) : .white).opacity(reveal), 9)
+                for (index, color) in [Color.orange, .green, .indigo].enumerated() {
+                    box(CGRect(x: 80 + 15 * index, y: 34, width: 12, height: 12), color.opacity(reveal), 3)
+                }
+                pointer.x += 97 * ease(time, 2.07, 0.72)
+                pointer.y += 11 * ease(time, 2.26, 0.50)
+                held = held || (time > 2.78 && time < 2.92)
+                window(blend(row, right, choose), successGreen, opacity: choose * (1 - reset))
+            }
+            pointer.x += (68 - pointer.x) * reset
+            pointer.y += (29 - pointer.y) * reset
+
+        case .topBar:
+            let barTime = t - DragSnapDemo.barDelay
+            let drag = ease(t, 0.20, 0.95)
+            let release = ease(barTime, DragSnapDemo.barDuration - 0.2, 0.4)
+            held = drag > 0 && release == 0
+            pointer.y -= 26 * drag
+            let reveal = ease(barTime, 0, 0.24) * (1 - release)
+            let bar = CGRect(x: 5, y: 5 - 28 * (1 - reveal), width: 126, height: 24)
+            let cards = DisplayGeometry.topSnapBarCards
+            var target = initial
+            // Follow the very same tiles, in the same order, as the desktop overlay.
+            for cue in DragSnapDemo.stages {
+                guard let index = cards.firstIndex(where: { $0.tiles.contains { $0.zone == cue.zone } }),
+                      let tile = cards[index].tiles.first(where: { $0.zone == cue.zone }) else { continue }
+                let move = ease(barTime, cue.delay - 0.30, 0.30)
+                let rect = tile.normalizedRect
+                let x = bar.minX + 5 + CGFloat(index) * 24 + 20 * rect.midX
+                let y = 10 + 14 * rect.midY
+                pointer.x += (x - pointer.x) * move
+                pointer.y += (y - pointer.y) * move
+                if barTime >= cue.delay {
+                    target = CGRect(x: 4 + 128 * rect.minX, y: 4 + 72 * rect.minY,
+                                    width: 128 * rect.width, height: 72 * rect.height)
+                }
+            }
+            let active = DragSnapDemo.stages.last { barTime >= $0.delay }
+            if let active { preview(target, opacity: ease(barTime, active.delay, 0.18) * (1 - release)) }
+            window(blend(initial.offsetBy(dx: 0, dy: -26 * drag), target, release), accentBlue,
+                   opacity: 1 - 0.62 * reveal)
+            if reveal > 0 {
+                box(bar, isDark ? Color(white: 0.22) : .white, 7)
+                for (index, card) in cards.enumerated() {
+                    for tile in card.tiles {
+                        let n = tile.normalizedRect
+                        let rect = CGRect(x: bar.minX + 5 + CGFloat(index) * 24 + 20 * n.minX,
+                                          y: bar.minY + 5 + 14 * n.minY, width: 20 * n.width, height: 14 * n.height)
+                        box(rect.insetBy(dx: 0.55, dy: 0.55), tile.zone == active?.zone ? accentBlue : neutral.opacity(0.19), 1.5)
+                    }
+                }
+            }
+            pointer.x += (target.midX - pointer.x) * release
+            pointer.y += (target.minY + 5 - pointer.y) * release
+        default: return
+        }
+        scene.stroke(outline, with: .color(neutral.opacity(0.16)), lineWidth: 1.5)
+        if held {
+            scene.fill(Circle().path(in: CGRect(x: pointer.x - 8, y: pointer.y - 8, width: 16, height: 16)),
+                       with: .color(accentBlue.opacity(0.32)))
+        }
+        var arrow = Path()
+        arrow.move(to: .zero)
+        arrow.addLine(to: CGPoint(x: 1, y: 12))
+        arrow.addLine(to: CGPoint(x: 4.5, y: 8))
+        arrow.addLine(to: CGPoint(x: 10, y: 8))
+        arrow.closeSubpath()
+        scene.translateBy(x: pointer.x, y: pointer.y)
+        scene.stroke(arrow, with: .color(.white), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+        scene.fill(arrow, with: .color(.black))
     }
 
     private func drawMiniPointer(ctx: GraphicsContext, at pt: CGPoint) {

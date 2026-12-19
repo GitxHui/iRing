@@ -123,8 +123,8 @@ public struct AddAppSheetView: View {
                     .truncationMode(.tail)
             } else {
                 Text(L10n.t(
-                    "常驻 \(islandPinned.count) / 圆环 \(ringPinned.count)",
-                    "\(islandPinned.count) Pinned / \(ringPinned.count) Ring"
+                    "固定 \(islandPinned.count) / 圆环 \(ringPinned.count)",
+                    "\(islandPinned.count) Pinned / \(ringPinned.count) Loop"
                 ))
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
@@ -176,7 +176,7 @@ public struct AddAppSheetView: View {
 
 private func dockImportNoticeMessage(result: StageCoordinator.DockImportResult, replaceIslandList: Bool) -> String {
     if result.totalInDock == 0 {
-        return L10n.t("未读取到系统 Dock 常驻应用", "No pinned apps found in macOS Dock")
+        return L10n.t("系统 Dock 中没有固定的应用", "No pinned apps found in macOS Dock")
     } else if replaceIslandList {
         return L10n.t(
             "已镜像 \(result.totalInDock) 个 Dock 应用",
@@ -242,7 +242,7 @@ struct IslandsVisualAppsEditor: View {
                         Button {
                             performDockImport(replaceIslandList: false)
                         } label: {
-                            Label(L10n.t("导入系统 Dock", "Import Dock"), systemImage: "dock.arrow.down.rectangle")
+                            Label(L10n.t("导入系统 Dock", "Import macOS Dock"), systemImage: "dock.arrow.down.rectangle")
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
@@ -287,7 +287,7 @@ struct IslandsVisualAppsEditor: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(isHidden ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.accentColor))
 
-                    Text(L10n.t("边缘岛", "Edge Island"))
+                    Text(L10n.t("边缘 Dock", "Edge Dock"))
                         .font(.system(size: 13, weight: .semibold))
 
                     if isHidden {
@@ -350,7 +350,7 @@ struct IslandsVisualAppsEditor: View {
                         groups: groups,
                         style: .edgeDark,
                         emptyMessage: (!islandPinned.isEmpty && zones == [.pinnedStopped])
-                            ? L10n.t("常驻均已运行", "All Pinned Running")
+                            ? L10n.t("固定的应用均在运行", "All Pinned Running")
                             : L10n.t("点击 + 添加", "Click + to add"),
                         onAddTap: {
                             showingPickerSheet = true
@@ -374,7 +374,7 @@ struct IslandsVisualAppsEditor: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(Color.accentColor)
 
-                    Text(L10n.t("光标岛", "Cursor Island"))
+                    Text(L10n.t("光标 Dock", "Cursor Dock"))
                         .font(.system(size: 13, weight: .semibold))
 
                     Spacer(minLength: 4)
@@ -489,7 +489,7 @@ struct LoopRingVisualAppsEditor: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(themeColors.primary)
 
-                    Text(L10n.t("圆环应用", "Ring Apps"))
+                    Text(L10n.t("圆环应用", "Loop Apps"))
                         .font(.system(size: 13, weight: .semibold))
 
                     Text(countBadgeText)
@@ -703,7 +703,7 @@ private struct IslandCapsuleIconCell: View {
                     .offset(x: 3, y: -3)
                     .help(
                         isPinnedInIsland
-                            ? L10n.t("取消常驻", "Unpin from Island")
+                            ? L10n.t("取消固定", "Unpin")
                             : L10n.t("从列表隐藏", "Hide transient app")
                     )
                 }
@@ -732,7 +732,7 @@ private struct IslandCapsuleIconCell: View {
                 Button {
                     coordinator.addApp(item, pinInIsland: true, pinInRing: false)
                 } label: {
-                    Label(L10n.t("固定为常驻", "Pin to Island"), systemImage: "pin")
+                    Label(L10n.t("固定应用", "Pin App"), systemImage: "pin")
                 }
                 Button(role: .destructive) {
                     coordinator.ignoreRunningApp(bundleID: item.bundleIdentifier)
@@ -745,14 +745,14 @@ private struct IslandCapsuleIconCell: View {
                     coordinator.setPinState(for: item, inRing: !inRing)
                 } label: {
                     Label(
-                        inRing ? L10n.t("移出快捷圆环", "Remove from Loop Ring") : L10n.t("同时加入快捷圆环", "Also Pin to Loop Ring"),
+                        inRing ? L10n.t("移出快捷圆环", "Remove from Loop") : L10n.t("加入快捷圆环", "Add to Loop"),
                         systemImage: "circle.circle"
                     )
                 }
                 Button(role: .destructive) {
                     coordinator.setPinState(for: item, inIsland: false)
                 } label: {
-                    Label(L10n.t("取消常驻", "Unpin from Island"), systemImage: "pin.slash")
+                    Label(L10n.t("取消固定", "Unpin"), systemImage: "pin.slash")
                 }
             }
         }
@@ -826,7 +826,7 @@ private struct InteractiveRingStage: View {
                     VStack(spacing: 4) {
                         Image(systemName: "plus.circle.fill")
                             .font(.system(size: 22))
-                        Text(L10n.t("添加圆环应用", "Add Ring Apps"))
+                        Text(L10n.t("添加圆环应用", "Add Loop Apps"))
                             .font(.system(size: 11, weight: .semibold))
                     }
                     .foregroundStyle(themeColors.primary)
@@ -835,7 +835,7 @@ private struct InteractiveRingStage: View {
                     .overlay(Circle().strokeBorder(themeColors.primary.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
                 }
                 .buttonStyle(.plain)
-                .help(L10n.t("添加或管理圆环应用", "Add or manage Loop Ring apps"))
+                .help(L10n.t("添加或管理圆环应用", "Add or manage Loop apps"))
             } else {
                 Button(action: onAddTap) {
                     Image(systemName: "plus")
@@ -853,7 +853,7 @@ private struct InteractiveRingStage: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .help(L10n.t("添加或管理圆环应用", "Add or manage Loop Ring apps"))
+                .help(L10n.t("添加或管理圆环应用", "Add or manage Loop apps"))
             }
 
             // Orbital app icons
@@ -951,7 +951,7 @@ private struct RingOrbitIconCell: View {
                 }
                 .buttonStyle(.plain)
                 .offset(x: 4, y: -4)
-                .help(L10n.t("移出快捷圆环", "Remove from Loop Ring"))
+                .help(L10n.t("移出快捷圆环", "Remove from Loop"))
             }
         }
         .help(
@@ -968,14 +968,14 @@ private struct RingOrbitIconCell: View {
                 coordinator.setPinState(for: item, inIsland: !inIsland)
             } label: {
                 Label(
-                    inIsland ? L10n.t("移出灵动岛常驻", "Unpin from Island") : L10n.t("同时固定到灵动岛", "Also Pin to Island"),
+                    inIsland ? L10n.t("取消固定", "Unpin") : L10n.t("固定应用", "Pin App"),
                     systemImage: "dock.rectangle"
                 )
             }
             Button(role: .destructive) {
                 coordinator.setPinState(for: item, inRing: false)
             } label: {
-                Label(L10n.t("移出快捷圆环", "Remove from Loop Ring"), systemImage: "xmark.circle")
+                Label(L10n.t("移出快捷圆环", "Remove from Loop"), systemImage: "xmark.circle")
             }
         }
         .draggable("ring:\(item.bundleIdentifier)")
@@ -1014,9 +1014,9 @@ struct InstalledAppPickerSheet: View {
     private var searchPlaceholder: String {
         switch target {
         case .island:
-            return L10n.t("搜索应用添加到双岛…", "Search apps to add to Islands…")
+            return L10n.t("搜索要固定的应用…", "Search apps to pin…")
         case .ring:
-            return L10n.t("搜索应用添加到快捷圆环…", "Search apps to add to Loop Ring…")
+            return L10n.t("搜索应用添加到快捷圆环…", "Search apps to add to Loop…")
         case .both:
             return L10n.t("搜索本机已安装应用…", "Search installed apps…")
         }
@@ -1172,7 +1172,7 @@ struct InstalledAppPickerSheet: View {
                 }
             case .both:
                 pickerLayerPill(
-                    title: L10n.t("常驻 (岛)", "Island"),
+                    title: L10n.t("固定", "Pinned"),
                     systemImage: "dock.rectangle",
                     isActive: inIsland
                 ) {
@@ -1180,7 +1180,7 @@ struct InstalledAppPickerSheet: View {
                 }
 
                 pickerLayerPill(
-                    title: L10n.t("圆环", "Ring"),
+                    title: L10n.t("圆环", "Loop"),
                     systemImage: "circle.circle",
                     isActive: inRing
                 ) {

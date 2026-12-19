@@ -1006,7 +1006,7 @@ private struct WindowStripCardView: View {
                 }
                 .buttonStyle(.plain)
                 .padding(5)
-                .help(L10n.t("关闭此窗口 (Q)", "Close Window (Q)"))
+                .help(L10n.t("关闭此窗口", "Close Window"))
                 .transition(.opacity.combined(with: .scale(scale: 0.85)))
             }
         }

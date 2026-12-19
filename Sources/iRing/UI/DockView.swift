@@ -741,7 +741,7 @@ public struct DockView: View {
         Group {
             if groups.isEmpty && !coordinator.apps.isEmpty {
                 let message = coordinator.settings.edgeIslandZones == [.pinnedStopped]
-                    ? L10n.t("常驻均已运行", "All Pinned Running")
+                    ? L10n.t("固定的应用均在运行", "All Pinned Running")
                     : L10n.t("暂无显示应用", "No Apps Here")
                 if isExpandedVertical {
                     Image(systemName: "checkmark.circle")
@@ -996,13 +996,13 @@ public struct DockView: View {
     @ViewBuilder
     private var overflowMenuItems: some View {
         if coordinator.layoutMode == .split2 {
-            Button(L10n.t("退出双屏对比", "Exit Split View")) {
+            Button(L10n.t("退出分屏", "Exit Split View")) {
                 coordinator.exitSplitMode()
             }
         }
         Button(L10n.t("添加应用…", "Add Apps…"), action: onOpenAddApp)
         Divider()
-        Button(L10n.t("偏好设置…", "Settings…"), action: onOpenSettings)
+        Button(L10n.t("设置…", "Settings…"), action: onOpenSettings)
     }
 }
 
@@ -1083,9 +1083,9 @@ struct DockAppIconCell: View {
             parts.append(L10n.t("未读 \(badge)", "\(badge) unread"))
         }
         if isTransient {
-            parts.append(L10n.t("临时运行 / 拖入常驻区即可固定 / 拖出可分屏或退出", "Temporary / Drag into pinned zone to pin / Drag out to Split or Quit"))
+            parts.append(L10n.t("临时运行 / 拖入固定区即可固定 / 拖出可分屏或退出", "Temporary / Drag into pinned zone to pin / Drag out to Split or Quit"))
         } else {
-            parts.append(L10n.t("拖出可分屏、取消固定或退出 / ⌘+点击双屏", "Drag to Split, Unpin or Quit / ⌘+Click Split"))
+            parts.append(L10n.t("拖出可分屏、取消固定或退出 / ⌘+点击分屏", "Drag to Split, Unpin or Quit / ⌘+Click Split"))
         }
         return parts.joined(separator: " | ")
     }
@@ -1250,10 +1250,10 @@ struct DockAppIconCell: View {
             Button(L10n.t("切换到 \(item.displayName)", "Switch to \(item.displayName)")) { onClick(false, false) }
             Button(L10n.t("移到当前屏幕 (⌥+点击)", "Move to Current Display (⌥+Click)")) { onPullToCurrentScreen() }
             if !isPrimaryActive {
-                Button(L10n.t("与当前应用双屏对比 (⌘+点击)", "Split with Current App (⌘+Click)")) { onSplitWithCurrent() }
+                Button(L10n.t("与当前应用分屏（⌘+点击）", "Split with Current App (⌘+Click)")) { onSplitWithCurrent() }
             }
             if isSplitMode {
-                Button(L10n.t("退出双屏对比", "Exit Split View")) { onExitSplit() }
+                Button(L10n.t("退出分屏", "Exit Split View")) { onExitSplit() }
             }
             Divider()
             if runtime.isRunning {
@@ -1268,15 +1268,15 @@ struct DockAppIconCell: View {
             Divider()
             Button(
                 isPinnedInIsland
-                    ? L10n.t("从灵动岛取消固定", "Unpin from Dynamic Island")
-                    : L10n.t("固定到灵动岛（Dock 常驻）", "Pin to Dynamic Island")
+                    ? L10n.t("取消固定", "Unpin")
+                    : L10n.t("固定应用", "Pin App")
             ) {
                 onTogglePinIsland()
             }
             Button(
                 isPinnedInRing
-                    ? L10n.t("移出圆环高频", "Remove from Loop Ring")
-                    : L10n.t("加入圆环极高频", "Add to Loop Ring")
+                    ? L10n.t("移出快捷圆环", "Remove from Loop")
+                    : L10n.t("加入快捷圆环", "Add to Loop")
             ) {
                 onTogglePinRing()
             }
@@ -1852,7 +1852,7 @@ struct IslandSettingsButton: View {
             value: isHovered
         )
         .onHover { isHovered = $0 }
-        .help(L10n.t("偏好设置", "Settings"))
+        .help(L10n.t("设置", "Settings"))
     }
 }
 

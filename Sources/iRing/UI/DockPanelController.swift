@@ -489,7 +489,7 @@ public final class DockPanelController: NSObject {
 
         coordinator.onLanguageDidChange = { [weak self] in
             guard let self else { return }
-            self.settingsWindow?.title = L10n.t("iRing 偏好设置", "iRing Settings")
+            self.settingsWindow?.title = L10n.t("iRing 设置", "iRing Settings")
             self.addAppWindow?.title = L10n.t("应用分层管理", "Manage Apps")
             self.onboardingWindow?.title = L10n.t("欢迎使用 iRing", "Welcome to iRing")
         }
@@ -1291,7 +1291,7 @@ public final class DockPanelController: NSObject {
         let view = SettingsView(coordinator: coordinator)
         let hosting = NSHostingController(rootView: view)
         let win = NSWindow(contentViewController: hosting)
-        win.title = L10n.t("iRing 偏好设置", "iRing Settings")
+        win.title = L10n.t("iRing 设置", "iRing Settings")
         win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         win.setContentSize(NSSize(width: 720, height: 600))
         win.minSize = NSSize(width: 620, height: 500)
@@ -1819,7 +1819,7 @@ private struct OnboardingEdgeIslandLiveOverlayView: View {
                 .foregroundStyle(accentBlue)
 
             VStack(alignment: .leading, spacing: 1.5) {
-                Text(L10n.t("边缘灵动岛", "Edge Island"))
+                Text(L10n.t("边缘 Dock", "Edge Dock"))
                     .font(.system(size: 13, weight: .semibold))
                     .tracking(-0.3)
                     .foregroundStyle(spec.isDark ? Color.white : Color.primary)

@@ -42,8 +42,8 @@ public enum DockShapeMode: String, Codable, CaseIterable, Identifiable, Sendable
 
     public var label: String {
         switch self {
-        case .dynamicIsland: return L10n.t("边缘岛", "Edge Island")
-        case .radialOnly: return L10n.t("仅光标岛 + 圆环", "Cursor Island + Ring")
+        case .dynamicIsland: return L10n.t("边缘 Dock", "Edge Dock")
+        case .radialOnly: return L10n.t("光标 Dock 与快捷圆环", "Cursor Dock & Loop")
         }
     }
 
@@ -149,8 +149,8 @@ public enum AppListSourceMode: String, Codable, CaseIterable, Identifiable, Send
 
     public var label: String {
         switch self {
-        case .pinnedOnly: return L10n.t("仅常驻", "Pinned Only")
-        case .pinnedAndRunning: return L10n.t("常驻 + 临时运行", "Pinned + Live")
+        case .pinnedOnly: return L10n.t("仅固定", "Pinned Only")
+        case .pinnedAndRunning: return L10n.t("固定和运行中", "Pinned + Live")
         case .runningOnly: return L10n.t("仅运行中", "Running Only")
         }
     }
@@ -158,9 +158,9 @@ public enum AppListSourceMode: String, Codable, CaseIterable, Identifiable, Send
     public var detail: String {
         switch self {
         case .pinnedOnly:
-            return L10n.t("仅显示常用常驻列表中的应用，顺序绝对稳定。", "Shows only your pinned apps in fixed order.")
+            return L10n.t("仅显示固定的应用。", "Shows only your pinned apps in fixed order.")
         case .pinnedAndRunning:
-            return L10n.t("左侧按固定顺序显示常驻应用，右侧分隔线后自动补充临时运行的应用。", "Keeps pinned apps in fixed order on the left, with temporary live apps after a divider.")
+            return L10n.t("固定的应用在左，临时运行的应用在右。", "Keeps pinned apps in fixed order on the left, with temporary live apps after a divider.")
         case .runningOnly:
             return L10n.t("仅显示当前正在运行的应用，打开即出现、退出即消失。", "Shows only currently running apps; they appear on launch and vanish on quit.")
         }
@@ -185,8 +185,8 @@ public enum DockAppZone: String, Codable, CaseIterable, Identifiable, Sendable, 
         L10n.t(
             {
                 switch self {
-                case .pinnedStopped: return "未运行常驻应用"
-                case .pinnedRunning: return "已运行常驻应用"
+                case .pinnedStopped: return "未运行的固定应用"
+                case .pinnedRunning: return "运行中的固定应用"
                 case .transientRunning: return "临时运行应用"
                 }
             }(),
@@ -204,8 +204,8 @@ public enum DockAppZone: String, Codable, CaseIterable, Identifiable, Sendable, 
         L10n.t(
             {
                 switch self {
-                case .pinnedStopped: return "未运行常驻"
-                case .pinnedRunning: return "已运行常驻"
+                case .pinnedStopped: return "固定 · 未运行"
+                case .pinnedRunning: return "固定 · 运行中"
                 case .transientRunning: return "临时运行"
                 }
             }(),
@@ -223,9 +223,9 @@ public enum DockAppZone: String, Codable, CaseIterable, Identifiable, Sendable, 
         L10n.t(
             {
                 switch self {
-                case .pinnedStopped: return "已设为常驻、尚未启动的应用"
-                case .pinnedRunning: return "已设为常驻且正在运行的应用"
-                case .transientRunning: return "未设为常驻、临时打开的运行中应用"
+                case .pinnedStopped: return "已固定，尚未启动"
+                case .pinnedRunning: return "已固定，正在运行"
+                case .transientRunning: return "正在运行，未固定"
                 }
             }(),
             {
@@ -294,7 +294,7 @@ public enum RadialAppContentMode: String, Codable, CaseIterable, Identifiable, S
 
     public var label: String {
         switch self {
-        case .pinnedAll: return L10n.t("显示全部 DIY 应用", "All Ring Apps")
+        case .pinnedAll: return L10n.t("全部圆环应用", "All Loop Apps")
         case .pinnedRunning: return L10n.t("仅已启动", "Running Only")
         }
     }
@@ -302,9 +302,9 @@ public enum RadialAppContentMode: String, Codable, CaseIterable, Identifiable, S
     public var detail: String {
         switch self {
         case .pinnedAll:
-            return L10n.t("显示全部圆环高频 DIY 应用，未启动的应用也可一划即启。", "Shows all curated Ring apps; unlaunched apps open on flick.")
+            return L10n.t("显示快捷圆环中的所有应用。", "Show all apps in Loop.")
         case .pinnedRunning:
-            return L10n.t("仅显示圆环高频清单中已启动的应用（全部未启动时自动回退显示全部）。", "Shows only running Ring apps (falls back to all if none are running).")
+            return L10n.t("仅显示运行中的应用。若都未启动，则显示全部。", "Show running apps in Loop, or all apps if none are running.")
         }
     }
 
@@ -327,8 +327,8 @@ public enum AppManagerTab: String, CaseIterable, Identifiable, Sendable {
 
     public var label: String {
         switch self {
-        case .island: return L10n.t("灵动岛（Dock 常驻）", "Dynamic Island")
-        case .ring: return L10n.t("快捷圆环（极高频）", "Loop Ring")
+        case .island: return L10n.t("固定应用", "Pinned Apps")
+        case .ring: return L10n.t("快捷圆环", "Loop")
         }
     }
 }
@@ -456,6 +456,8 @@ public struct CustomKeyCombo: Codable, Equatable, Hashable, Sendable {
         self.modifiers = modifiers
     }
 
+    public static let optionTab = CustomKeyCombo(keyCode: 48, modifiers: modOption)
+    public static let numberKeyCodes: [UInt32] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
     public static let optionSpace = CustomKeyCombo(keyCode: 49, modifiers: modOption)
     public static let optionA = CustomKeyCombo(keyCode: 0, modifiers: modOption)
     public static let controlOptionSpace = CustomKeyCombo(keyCode: 49, modifiers: modControl | modOption)
@@ -711,7 +713,7 @@ public enum StageLayoutMode: String, Codable, CaseIterable, Identifiable, Sendab
     public var label: String {
         switch self {
         case .monocleStack: return L10n.t("同框叠放（零晃动）", "Stacked Stage (Zero Shake)")
-        case .split2: return L10n.t("双屏对比", "Side-by-Side Split")
+        case .split2: return L10n.t("分屏", "Side-by-Side Split")
         }
     }
 
@@ -967,6 +969,7 @@ public enum SplitMouseTriggerMode: String, Codable, CaseIterable, Identifiable, 
 
 /// What tapping Right-Click while holding Middle-Click (or a custom side button) triggers.
 public enum MouseChordAction: String, Codable, CaseIterable, Identifiable, Sendable {
+    case disabled
     case cursorIsland = "cursor_island"
     case splitRing = "split_ring"
 
@@ -974,7 +977,8 @@ public enum MouseChordAction: String, Codable, CaseIterable, Identifiable, Senda
 
     public var label: String {
         switch self {
-        case .cursorIsland: return L10n.t("光标岛", "Cursor Island")
+        case .disabled: return L10n.t("关闭", "Off")
+        case .cursorIsland: return L10n.t("光标 Dock", "Cursor Dock")
         case .splitRing: return L10n.t("分屏环", "Split Ring")
         }
     }
@@ -1007,6 +1011,7 @@ public enum InputControlMode: String, Codable, CaseIterable, Identifiable, Senda
 
 /// Role swap between long-pressing `⌥` vs `⌥ + Tab` on keyboard.
 public enum OptionKeyboardRole: String, Codable, CaseIterable, Identifiable, Sendable {
+    case disabled
     case holdAppTabSplit = "hold_app_tab_split"
     case holdSplitTabApp = "hold_split_tab_app"
 
@@ -1014,6 +1019,7 @@ public enum OptionKeyboardRole: String, Codable, CaseIterable, Identifiable, Sen
 
     public var label: String {
         switch self {
+        case .disabled: return L10n.t("关闭", "Off")
         case .holdAppTabSplit: return L10n.t("长按 ⌥ 切应用 / ⌥ Tab 分屏", "Hold ⌥ App / ⌥ Tab Split")
         case .holdSplitTabApp: return L10n.t("长按 ⌥ 分屏 / ⌥ Tab 切应用", "Hold ⌥ Split / ⌥ Tab App")
         }
@@ -1070,9 +1076,9 @@ public enum ModifierKeyConflict: Equatable, Sendable {
     public var message: String {
         switch self {
         case .appAndSplitSameKey:
-            return L10n.t("「切应用长按修饰键」与「分屏长按修饰键」冲突，请设为不同按键。", "App Ring hold key conflicts with Split Ring hold key.")
+            return L10n.t("「切应用长按修饰键」与「分屏长按修饰键」冲突，请设为不同按键。", "Loop hold key conflicts with Split Ring hold key.")
         case .appAndResizeSameKey:
-            return L10n.t("「切应用长按修饰键」与「缩放窗口修饰键」冲突，会导致呼出后直接进入缩放模式。", "App Ring hold key conflicts with Window Resize key.")
+            return L10n.t("「切应用长按修饰键」与「缩放窗口修饰键」冲突，会导致呼出后直接进入缩放模式。", "Loop hold key conflicts with Window Resize key.")
         case .splitAndResizeSameKey:
             return L10n.t("「分屏长按修饰键」与「缩放窗口修饰键」冲突，会导致呼出后直接进入缩放模式。", "Split Ring hold key conflicts with Window Resize key.")
         case .splitGestureAndResizeSameKey:
@@ -1087,23 +1093,25 @@ public enum AnimationSpeedPreset: String, Codable, CaseIterable, Identifiable, S
     case smooth = "smooth"
     case relaxed = "relaxed"
 
+    public static let speeds: [Self] = [.fast, .smooth, .relaxed]
+
     public var id: String { rawValue }
 
     public var shortLabel: String {
         switch self {
         case .instant: return L10n.t("即时", "Instant")
-        case .fast: return L10n.t("灵敏", "Fast")
-        case .smooth: return L10n.t("流畅", "Smooth")
-        case .relaxed: return L10n.t("优雅", "Relaxed")
+        case .fast: return L10n.t("快速", "Fast")
+        case .smooth: return L10n.t("标准", "Standard")
+        case .relaxed: return L10n.t("舒缓", "Relaxed")
         }
     }
 
     public var label: String {
         switch self {
         case .instant: return L10n.t("即时（无动画）", "Instant (No Animation)")
-        case .fast: return L10n.t("灵敏（推荐）", "Fast (Recommended)")
-        case .smooth: return L10n.t("流畅", "Smooth")
-        case .relaxed: return L10n.t("优雅舒缓", "Relaxed")
+        case .fast: return L10n.t("快速", "Fast")
+        case .smooth: return L10n.t("标准", "Standard")
+        case .relaxed: return L10n.t("舒缓", "Relaxed")
         }
     }
 
@@ -1170,12 +1178,7 @@ public enum AnimationSpeedPreset: String, Codable, CaseIterable, Identifiable, S
 
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
-        case "instant": self = .instant
-        case "smooth": self = .smooth
-        case "relaxed": self = .relaxed
-        default: self = .fast
-        }
+        self = Self(rawValue: raw) ?? .smooth
     }
 }
 
@@ -1200,7 +1203,7 @@ public enum ScrollWheelBehavior: String, Codable, CaseIterable, Identifiable, Se
 
     public var detail: String {
         switch self {
-        case .browse: return L10n.t("滚动浏览灵动岛里的 App，按住 ⌥ 再滚动才切换应用。", "Scroll to browse apps in the island; hold ⌥ while scrolling to switch apps.")
+        case .browse: return L10n.t("滚动浏览应用，按住 ⌥ 滚动切换应用。", "Scroll to browse apps. Hold ⌥ and scroll to switch.")
         case .switchApps: return L10n.t("滚动直接切换应用，按住 ⌥ 再滚动浏览图标。", "Scroll to switch apps directly; hold ⌥ while scrolling to browse icons.")
         case .browseOnly: return L10n.t("滚动只浏览图标，永远不会切换应用。", "Scroll only browses icons and never switches apps.")
         }
@@ -1278,7 +1281,7 @@ public enum MultiScreenAppPolicy: String, Codable, CaseIterable, Identifiable, S
         switch self {
         case .keepOriginalScreen: return L10n.t("仅聚焦，保留原窗口位置与尺寸（推荐）", "Focus Only — Keep Size & Position (Recommended)")
         case .smartKeepOtherScreen: return L10n.t("当前屏自动铺满，副屏保留原位", "Fit Current Screen, Keep Other Displays")
-        case .followDockScreen: return L10n.t("所有应用统一拉回灵动岛所在屏铺满", "Always Fit All Apps to Island Screen")
+        case .followDockScreen: return L10n.t("在边缘 Dock 所在屏幕铺满", "Fit Apps to the Edge Dock Display")
         }
     }
 
@@ -1286,18 +1289,18 @@ public enum MultiScreenAppPolicy: String, Codable, CaseIterable, Identifiable, S
         switch self {
         case .keepOriginalScreen:
             return L10n.t(
-                "在灵动岛或圆环切换应用时只激活窗口，绝不擅自改动窗口大小；仅分屏、圆环落点或 ⌥+点击时调整窗口。",
+                "切换应用时保留窗口大小。分屏、指定布局或按住 ⌥ 点击时调整窗口。",
                 "Switching apps focuses them without resizing or moving; windows are only resized on explicit split/tile actions or ⌥+Click."
             )
         case .smartKeepOtherScreen:
             return L10n.t(
                 "当前屏幕上的应用切换时自动铺满可用区域，已在其他显示器上的应用保留其原位和分屏。",
-                "Fits apps on the island's screen while keeping windows on other displays untouched."
+                "Fit apps on the Edge Dock display and keep other windows in place."
             )
         case .followDockScreen:
             return L10n.t(
-                "切换任意应用时都统一拉回并铺满灵动岛所在的屏幕。",
-                "Pulls and fits every switched app onto the screen hosting the Dynamic Island."
+                "切换应用时，将窗口移到边缘 Dock 所在的屏幕并铺满。",
+                "Fit apps to the display with Edge Dock."
             )
         }
     }
@@ -1419,9 +1422,10 @@ public struct StageSettings: Codable, Equatable, Sendable {
     public var smartZOrder: Bool = true
     public var launchAtLogin: Bool = false
     public var hideMenuBarIcon: Bool = false
-    public var animationSpeed: AnimationSpeedPreset = .fast
-    public var islandAnimationSpeed: AnimationSpeedPreset = .fast
-    public var ringAnimationSpeed: AnimationSpeedPreset = .fast
+    public var animationSpeed: AnimationSpeedPreset = .smooth
+    private var lastAnimationSpeed: AnimationSpeedPreset = .smooth
+    public var islandAnimationSpeed: AnimationSpeedPreset = .smooth
+    public var ringAnimationSpeed: AnimationSpeedPreset = .smooth
     public var appearAnimationStyle: AppearAnimationStyle = .roll
     public var smoothWindowTransitions: Bool = true
     public var includePadding: Bool = true
@@ -1433,11 +1437,20 @@ public struct StageSettings: Codable, Equatable, Sendable {
     public var pullCrossScreenAppsToIsland: Bool = false
     public var multiScreenAppPolicy: MultiScreenAppPolicy = .keepOriginalScreen
 
+    /// A letter used only over a selected app or window. An empty string disables it.
+    public var quickQuitKey: String = "Q"
     public var toggleHotkey: ToggleHotkeyPreset = .disabled
     public var customToggleShortcut: CustomKeyCombo? = nil
     public var cursorIslandEnabled: Bool = true
+    public var cursorShortcutEnabled: Bool = true
     public var cursorIslandShortcut: CustomKeyCombo? = .optionSpace
+    // Keep the original persisted key for existing configurations.
     public var cursorIslandSoundEffects: Bool = true
+    public var isMuted: Bool {
+        get { !cursorIslandSoundEffects }
+        set { cursorIslandSoundEffects = !newValue }
+    }
+    public var moveScreenShortcutEnabled: Bool = true
     public var customMoveScreenShortcut: CustomKeyCombo? = nil
     public var radialKeyboardMode: RadialKeyboardTriggerMode = .modifierHold
     public var radialKeyboardShortcut: CustomKeyCombo = .optionQ
@@ -1637,11 +1650,11 @@ public struct StageSettings: Codable, Equatable, Sendable {
     }
 
     public var effectiveCursorIslandShortcut: CustomKeyCombo? {
-        cursorIslandEnabled ? (cursorIslandShortcut ?? .optionSpace) : nil
+        cursorIslandEnabled && cursorShortcutEnabled ? (cursorIslandShortcut ?? .optionSpace) : nil
     }
 
-    public var effectiveMoveScreenShortcut: CustomKeyCombo {
-        customMoveScreenShortcut ?? .controlOptionRight
+    public var effectiveMoveScreenShortcut: CustomKeyCombo? {
+        moveScreenShortcutEnabled ? (customMoveScreenShortcut ?? .controlOptionRight) : nil
     }
 
     public var activeRadialKeyboardShortcut: CustomKeyCombo? {
@@ -1747,6 +1760,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
     public mutating func applyOptionKeyboardRole(_ role: OptionKeyboardRole) {
         optionKeyboardRole = role
         switch role {
+        case .disabled: break
         case .holdSplitTabApp:
             let chosenMod: RadialModifierKey = (radialKeyboardMode == .modifierHold
                 && (radialModifierKey == .leftOption || radialModifierKey == .rightOption))
@@ -2239,7 +2253,16 @@ public struct StageSettings: Codable, Equatable, Sendable {
             && cursorIslandSoundEffects
     }
 
+    public var preferredAnimationSpeed: AnimationSpeedPreset {
+        animationSpeed.isInstant ? lastAnimationSpeed : animationSpeed
+    }
+
+    public mutating func setAnimationsEnabled(_ enabled: Bool) {
+        setUnifiedAnimationSpeed(enabled ? preferredAnimationSpeed : .instant)
+    }
+
     public mutating func setUnifiedAnimationSpeed(_ speed: AnimationSpeedPreset) {
+        if speed.isInstant { lastAnimationSpeed = preferredAnimationSpeed }
         animationSpeed = speed
         islandAnimationSpeed = speed
         ringAnimationSpeed = speed
@@ -2253,9 +2276,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
         appearAnimationStyle = .flash
         smoothWindowTransitions = false
         cursorIslandSoundEffects = false
-        animationSpeed = .fast
-        islandAnimationSpeed = .fast
-        ringAnimationSpeed = .fast
+        setUnifiedAnimationSpeed(.fast)
     }
 
     public mutating func applyCleanModePreset() {
@@ -2270,9 +2291,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
         appearAnimationStyle = .roll
         smoothWindowTransitions = true
         cursorIslandSoundEffects = true
-        animationSpeed = .fast
-        islandAnimationSpeed = .fast
-        ringAnimationSpeed = .fast
+        setUnifiedAnimationSpeed(.smooth)
     }
 
     public var effectiveIndicatorSize: Double {
@@ -2385,8 +2404,10 @@ public struct StageSettings: Codable, Equatable, Sendable {
         self.smartZOrder = try c.decodeIfPresent(Bool.self, forKey: .smartZOrder) ?? true
         self.launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
         self.hideMenuBarIcon = try c.decodeIfPresent(Bool.self, forKey: .hideMenuBarIcon) ?? false
-        let legacySpeed = try c.decodeIfPresent(AnimationSpeedPreset.self, forKey: .animationSpeed) ?? .fast
+        let legacySpeed = try c.decodeIfPresent(AnimationSpeedPreset.self, forKey: .animationSpeed) ?? .smooth
         self.animationSpeed = legacySpeed
+        let savedSpeed = try c.decodeIfPresent(AnimationSpeedPreset.self, forKey: .lastAnimationSpeed) ?? .smooth
+        self.lastAnimationSpeed = savedSpeed.isInstant ? .smooth : savedSpeed
         self.islandAnimationSpeed = try c.decodeIfPresent(AnimationSpeedPreset.self, forKey: .islandAnimationSpeed) ?? legacySpeed
         self.ringAnimationSpeed = try c.decodeIfPresent(AnimationSpeedPreset.self, forKey: .ringAnimationSpeed) ?? legacySpeed
         self.appearAnimationStyle = try c.decodeIfPresent(AppearAnimationStyle.self, forKey: .appearAnimationStyle) ?? .roll
@@ -2402,12 +2423,15 @@ public struct StageSettings: Codable, Equatable, Sendable {
             ?? (decodedLegacyPolicy != .keepOriginalScreen)
         self.pullCrossScreenAppsToIsland = try c.decodeIfPresent(Bool.self, forKey: .pullCrossScreenAppsToIsland)
             ?? (decodedLegacyPolicy == .followDockScreen)
+        self.quickQuitKey = try c.decodeIfPresent(String.self, forKey: .quickQuitKey) ?? "Q"
         self.toggleHotkey = try c.decodeIfPresent(ToggleHotkeyPreset.self, forKey: .toggleHotkey)
             ?? (decodedVersion >= 4 ? .disabled : .optionSpace)
         self.customToggleShortcut = try c.decodeIfPresent(CustomKeyCombo.self, forKey: .customToggleShortcut)
         self.cursorIslandEnabled = try c.decodeIfPresent(Bool.self, forKey: .cursorIslandEnabled) ?? true
+        self.cursorShortcutEnabled = try c.decodeIfPresent(Bool.self, forKey: .cursorShortcutEnabled) ?? true
         self.cursorIslandShortcut = try c.decodeIfPresent(CustomKeyCombo.self, forKey: .cursorIslandShortcut) ?? .optionSpace
         self.cursorIslandSoundEffects = try c.decodeIfPresent(Bool.self, forKey: .cursorIslandSoundEffects) ?? true
+        self.moveScreenShortcutEnabled = try c.decodeIfPresent(Bool.self, forKey: .moveScreenShortcutEnabled) ?? true
         self.customMoveScreenShortcut = try c.decodeIfPresent(CustomKeyCombo.self, forKey: .customMoveScreenShortcut)
         self.radialKeyboardMode = try c.decodeIfPresent(RadialKeyboardTriggerMode.self, forKey: .radialKeyboardMode) ?? .modifierHold
         self.radialKeyboardShortcut = try c.decodeIfPresent(CustomKeyCombo.self, forKey: .radialKeyboardShortcut) ?? .optionQ

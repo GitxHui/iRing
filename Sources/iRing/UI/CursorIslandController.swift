@@ -512,7 +512,8 @@ public final class CursorIslandController: NSObject {
                   self.dismissGeneration == currentGen,
                   self.coordinator.isCursorIslandVisible
             else { return }
-            self.coordinator.refreshRuntimeInfo()
+            self.coordinator.refreshAccessibilityTrust()
+            guard self.coordinator.isAccessibilityTrusted else { return }
             let targets: [(bundleID: String, pid: pid_t)] = self.coordinator.cursorIslandDisplayedApps.compactMap { app in
                 guard let info = self.coordinator.runtimeInfo[app.bundleIdentifier],
                       info.isRunning,
@@ -981,7 +982,7 @@ public final class CursorIslandController: NSObject {
             }
             return true
 
-        case 12: // Q -> close hovered/selected window in strip, or quit whole app on main island
+        case _ where keyCode == coordinator.settings.quickQuitCode:
             guard stdMods.isEmpty else { return false }
             if coordinator.onboardingCursorIslandShowcaseActive {
                 coordinator.stopCursorIslandOnboardingShowcase()
@@ -1355,6 +1356,7 @@ public final class CursorIslandController: NSObject {
             dragAppIcon: dragIcon,
             dragAppName: dragName,
             quitAppName: quitName,
+            quitKey: coordinator.settings.quickQuitKey,
             startDate: Date()
         )
 
@@ -1391,6 +1393,7 @@ private struct OnboardingCursorIslandShowcaseSpec {
     let dragAppIcon: NSImage
     let dragAppName: String
     let quitAppName: String
+    let quitKey: String
     let startDate: Date
 }
 
@@ -1426,7 +1429,7 @@ private struct OnboardingCursorIslandLiveOverlayView: View {
             let dragAlpha = dragPreviewIn * dragPreviewOut
 
             // Phase 2: Highlight running icon + tactile Q press + poof ring (2.30s .. 4.30s)
-            let qPhaseActive = elapsed >= 2.28 && elapsed <= 4.35
+            let qPhaseActive = !spec.quitKey.isEmpty && elapsed >= 2.28 && elapsed <= 4.35
             let qEnter = easeOutCubic(min(1.0, max(0.0, (elapsed - 2.28) / 0.28)))
             let qPress = (elapsed >= 2.95 && elapsed <= 3.35)
             let qPoofP = min(1.0, max(0.0, (elapsed - 3.12) / 0.75))
@@ -1517,7 +1520,7 @@ private struct OnboardingCursorIslandLiveOverlayView: View {
                     .position(quitTarget)
 
                     HStack(spacing: 8) {
-                        Text("Q")
+                        Text(spec.quitKey)
                             .font(.system(size: 15, weight: .bold, design: .rounded))
                             .foregroundStyle(qPress ? .white : .primary)
                             .frame(width: 28, height: 28)
@@ -1532,7 +1535,7 @@ private struct OnboardingCursorIslandLiveOverlayView: View {
                             .scaleEffect(qPress ? 0.88 : 1.0)
                             .animation(.easeOut(duration: 0.12), value: qPress)
 
-                        Text(L10n.t("按 Q 退出 \(spec.quitAppName)", "Press Q to quit \(spec.quitAppName)"))
+                        Text(L10n.t("按 \(spec.quitKey) 退出 \(spec.quitAppName)", "Press \(spec.quitKey) to quit \(spec.quitAppName)"))
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(spec.isDark ? Color.white : Color.primary)
                     }
@@ -1569,7 +1572,7 @@ private struct OnboardingCursorIslandLiveOverlayView: View {
                 .foregroundStyle(isQPhase ? warnOrange : accentBlue)
             Text(
                 isQPhase
-                    ? L10n.t("悬停按 Q 退出应用", "Hover & press Q to quit")
+                    ? L10n.t("悬停按 \(spec.quitKey) 退出应用", "Hover & press \(spec.quitKey) to quit")
                     : L10n.t("拖出图标即可分屏", "Drag icon to split")
             )
             .font(.system(size: 12.5, weight: .semibold))

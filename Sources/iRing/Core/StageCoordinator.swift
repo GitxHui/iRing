@@ -30,6 +30,7 @@ public final class StageCoordinator: ObservableObject {
             guard oldValue != isAccessibilityTrusted else { return }
             if !isAccessibilityTrusted {
                 hotkeyManager.unregisterAll()
+                unavailableShortcuts = []
                 cachedAXBadgeSnapshot = AXWindowController.DockBadgeSnapshot()
                 setLoopEventTapActive(false)
                 setSnapEventTapActive(false)
@@ -413,6 +414,7 @@ public final class StageCoordinator: ObservableObject {
     public let discovery = AppDiscoveryService()
     private let frameAnimator = WindowFrameAnimator()
     private let persistence: PersistenceStore
+    @Published public private(set) var unavailableShortcuts: Set<CustomKeyCombo> = []
     private let hotkeyManager = GlobalHotkeyManager()
 
     private var dragStartDockOriginQuartz: CGPoint = .zero
@@ -1927,7 +1929,9 @@ public final class StageCoordinator: ObservableObject {
         onboardingEdgeShowcaseWorkItem?.cancel()
         onboardingEdgeShowcaseWorkItem = nil
 
-        onboardingShouldCloseEdgeIslandOnStop = closeEdgeIslandOnStop
+        if !onboardingEdgeIslandHighlightActive {
+            onboardingShouldCloseEdgeIslandOnStop = closeEdgeIslandOnStop && settings.dockShape == .radialOnly
+        }
 
         if settings.dockShape == .radialOnly {
             settings.dockShape = .dynamicIsland
@@ -1968,6 +1972,7 @@ public final class StageCoordinator: ObservableObject {
 
         if onboardingShouldCloseEdgeIslandOnStop {
             onboardingShouldCloseEdgeIslandOnStop = false
+            if onboardingDidTemporarilyUnhideStage { isStageHidden = true }
             onboardingDidTemporarilyUnhideStage = false
             isDynamicIslandExpanded = false
             settings.dockShape = .radialOnly
@@ -2206,18 +2211,7 @@ public final class StageCoordinator: ObservableObject {
     }
 
     public func updateSettings(_ mutate: (inout StageSettings) -> Void) {
-        let oldHotkey = settings.toggleHotkey
-        let oldCustomToggle = settings.customToggleShortcut
-        let oldCursorIslandEnabled = settings.cursorIslandEnabled
-        let oldCursorIslandShortcut = settings.cursorIslandShortcut
-        let oldCustomMoveScreen = settings.customMoveScreenShortcut
-        let oldRadialKbMode = settings.radialKeyboardMode
-        let oldRadialKbShortcut = settings.radialKeyboardShortcut
-        let oldSplitKbMode = settings.splitKeyboardMode
-        let oldSplitRingEnabled = settings.splitRingHotkeyEnabled
-        let oldSplitRingShortcut = settings.splitRingShortcut
-        let oldNumMod = settings.numberSwitchModifier
-        let oldCustomNumMods = settings.customNumberSwitchModifiers
+        let previous = settings
         let oldLanguage = settings.language
         let oldAppearance = settings.appearanceMode
         let oldIconSize = settings.iconSize
@@ -2268,18 +2262,12 @@ public final class StageCoordinator: ObservableObject {
             onAppearanceDidChange?(settings.appearanceMode)
         }
 
-        if oldHotkey != settings.toggleHotkey
-            || oldCustomToggle != settings.customToggleShortcut
-            || oldCursorIslandEnabled != settings.cursorIslandEnabled
-            || oldCursorIslandShortcut != settings.cursorIslandShortcut
-            || oldCustomMoveScreen != settings.customMoveScreenShortcut
-            || oldRadialKbMode != settings.radialKeyboardMode
-            || oldRadialKbShortcut != settings.radialKeyboardShortcut
-            || oldSplitKbMode != settings.splitKeyboardMode
-            || oldSplitRingEnabled != settings.splitRingHotkeyEnabled
-            || oldSplitRingShortcut != settings.splitRingShortcut
-            || oldNumMod != settings.numberSwitchModifier
-            || oldCustomNumMods != settings.customNumberSwitchModifiers {
+        if previous.effectiveToggleShortcut != settings.effectiveToggleShortcut
+            || previous.effectiveCursorIslandShortcut != settings.effectiveCursorIslandShortcut
+            || previous.effectiveMoveScreenShortcut != settings.effectiveMoveScreenShortcut
+            || previous.activeRadialKeyboardShortcut != settings.activeRadialKeyboardShortcut
+            || previous.activeSplitRingShortcut != settings.activeSplitRingShortcut
+            || previous.effectiveNumberSwitchModifiers != settings.effectiveNumberSwitchModifiers {
             applyHotkeys()
         }
         if oldShape != settings.dockShape || oldIslandPos != settings.islandPosition {
@@ -3282,8 +3270,10 @@ public final class StageCoordinator: ObservableObject {
     }
 
     public func setHotkeysSuspended(_ suspended: Bool) {
+        guard suspended != isHotkeysSuspended else { return }
         isHotkeysSuspended = suspended
         if suspended {
+            onRadialCancelPendingSession?()
             hotkeyManager.unregisterAll()
         } else {
             applyHotkeys()
@@ -3305,7 +3295,12 @@ public final class StageCoordinator: ObservableObject {
                 switch action {
                 case .toggleStage:
                     self.onRadialCancelPendingSession?()
-                    self.toggleStageVisibility()
+                    if self.settings.dockShape == .radialOnly {
+                        self.isStageHidden = false
+                        self.setDockShape(.dynamicIsland)
+                    } else {
+                        self.toggleStageVisibility()
+                    }
                 case .cursorIslandToggle:
                     self.onRadialCancelPendingSession?()
                     let mods = NSEvent.modifierFlags.intersection([.control, .option, .shift, .command])
@@ -3327,6 +3322,7 @@ public final class StageCoordinator: ObservableObject {
                 }
             }
         }
+        unavailableShortcuts = hotkeyManager.unavailable
     }
 
     nonisolated public static func shouldRunPeriodicRuntimePolling(

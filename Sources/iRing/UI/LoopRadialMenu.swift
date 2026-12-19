@@ -1,8 +1,10 @@
 import iRingCore
 import AppKit
+import Combine
 import CoreGraphics
 import SwiftUI
 import Vortex
+import os
 
 // MARK: - Full-Saturation Loop Theme Palette
 
@@ -253,9 +255,13 @@ public final class LoopRadialController {
     nonisolated(unsafe) private var localMonitor: Any?
     nonisolated(unsafe) private var globalMonitor: Any?
     private let eventTap = SessionEventTap()
+    private let capture = OSAllocatedUnfairLock(initialState: (visible: false, button: -1, dockKey: Int64(-1), optionTab: false))
+    private var visibilityObserver: AnyCancellable?
     private var cgEventTap: CFMachPort? { eventTap.port }
 
-    private var triggerSource: ActiveTriggerSource = .none
+    private var triggerSource: ActiveTriggerSource = .none {
+        didSet { updateCapturedButton(visible: state.isVisible) }
+    }
     private var isHoldingTrigger = false
     private var isKeyboardLatched = false
     private var isResizeModifierHeld = false
@@ -269,7 +275,6 @@ public final class LoopRadialController {
     private var activeButtonNumber: Int = -1
     private var downMouseAppKit: CGPoint = .zero
     private var swallowNextRightMouseUp = false
-    private var swallowRightMouseUpDeadline: TimeInterval = 0
     private var ringCenterAppKit: CGPoint = .zero
     private var holdTimer: DispatchWorkItem?
     private var sessionGeneration: UInt64 = 0
@@ -319,6 +324,17 @@ public final class LoopRadialController {
             self?.handleSplitHotkeyReleased()
         }
 
+        let keys = coordinator.$settings.map { ($0.effectiveCursorIslandShortcut?.keyCode, $0.optionTabAction != nil) }
+            .removeDuplicates { $0 == $1 }
+        visibilityObserver = state.$isVisible.combineLatest(coordinator.$isCursorIslandVisible, keys)
+            .sink { [weak self] ring, dock, key in
+                self?.capture.withLock {
+                    $0.visible = ring || dock
+                    $0.dockKey = key.0.map(Int64.init) ?? -1
+                    $0.optionTab = key.1
+                }
+                self?.updateCapturedButton(visible: ring)
+            }
         refreshEventTapIfTrusted()
     }
 
@@ -394,9 +410,16 @@ public final class LoopRadialController {
     private func resetInputSession() {
         cancelSessionIfNeeded()
         swallowNextRightMouseUp = false
-        swallowRightMouseUpDeadline = 0
         splitDoubleTapArmedKeyCode = nil
         lastSplitTapUpUptime = 0
+    }
+
+    private func updateCapturedButton(visible: Bool) {
+        if visible, case .mouse(let button) = triggerSource {
+            capture.withLock { $0.button = button }
+        } else {
+            capture.withLock { $0.button = -1 }
+        }
     }
 
     public func refreshEventTapIfTrusted() {
@@ -408,205 +431,124 @@ public final class LoopRadialController {
         ]
         let mask: CGEventMask = eventTypes.reduce(0) { $0 | (1 << $1.rawValue) }
 
-        let refcon = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: mask,
-            callback: { _, type, event, refcon -> Unmanaged<CGEvent>? in
-                guard let refcon else { return Unmanaged.passUnretained(event) }
-                let controller = Unmanaged<LoopRadialController>.fromOpaque(refcon).takeUnretainedValue()
-
-                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                    MainActor.assumeIsolated {
-                        controller.eventTap.disabled(
-                            type, coordinator: controller.coordinator,
-                            setActive: controller.coordinator.setLoopEventTapActive
-                        )
-                        controller.resetInputSession()
-                    }
-                    return Unmanaged.passUnretained(event)
-                }
-                guard MainActor.assumeIsolated({ controller.coordinator.isAccessibilityTrusted }) else {
-                    return Unmanaged.passUnretained(event)
-                }
-
-                switch type {
-                case .otherMouseDown:
-                    let btn = Int(event.getIntegerValueField(.mouseEventButtonNumber))
-                    if btn >= 2 {
-                        let nsFlags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
-                        MainActor.assumeIsolated {
-                            controller.handleTapOtherMouseDown(buttonNumber: btn, flags: nsFlags)
-                        }
-                    }
-                    return Unmanaged.passUnretained(event)
-
-                case .otherMouseDragged:
-                    let btn = Int(event.getIntegerValueField(.mouseEventButtonNumber))
-                    let quartz = event.location
-                    let capture = MainActor.assumeIsolated { () -> (shouldHandle: Bool, shouldSwallow: Bool, generation: UInt64) in
-                        let res = controller.tapCaptureOtherMouseDragged(buttonNumber: btn)
-                        if res.shouldHandle {
-                            controller.handlePointerMoved(quartzLocation: quartz, expectedGeneration: res.generation)
-                        }
-                        return res
-                    }
-                    return capture.shouldSwallow ? nil : Unmanaged.passUnretained(event)
-
-                case .mouseMoved:
-                    let quartz = event.location
-                    MainActor.assumeIsolated {
-                        if controller.isHoldingTrigger || controller.isKeyboardLatched {
-                            controller.handlePointerMoved(quartzLocation: quartz, expectedGeneration: controller.sessionGeneration)
-                        }
-                    }
-                    return Unmanaged.passUnretained(event)
-
-                case .otherMouseUp:
-                    let btn = Int(event.getIntegerValueField(.mouseEventButtonNumber))
-                    if btn >= 2 {
-                        let quartz = event.location
-                        let nsFlags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
-                        MainActor.assumeIsolated {
-                            controller.handleTapOtherMouseUp(buttonNumber: btn, quartzLocation: quartz, flags: nsFlags)
-                        }
-                    }
-                    // Never swallow the button-up: eating the up leaves NSEvent.pressedMouseButtons
-                    // stuck and blocks island auto-collapse.
-                    return Unmanaged.passUnretained(event)
-
-                case .rightMouseDown:
-                    let nsFlags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
-                    let swallow = MainActor.assumeIsolated {
-                        controller.handleTapRightMouseDown(flags: nsFlags)
-                    }
-                    return swallow ? nil : Unmanaged.passUnretained(event)
-
-                case .rightMouseDragged:
-                    let quartz = event.location
-                    let swallow = MainActor.assumeIsolated {
-                        controller.handleTapRightMouseDragged(quartzLocation: quartz)
-                    }
-                    return swallow ? nil : Unmanaged.passUnretained(event)
-
-                case .rightMouseUp:
-                    let quartz = event.location
-                    let nsFlags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
-                    let swallow = MainActor.assumeIsolated {
-                        controller.handleTapRightMouseUp(quartzLocation: quartz, flags: nsFlags)
-                    }
-                    return swallow ? nil : Unmanaged.passUnretained(event)
-
-                case .leftMouseDown:
-                    if controller.tapShouldConsumeLeftClick() {
-                        DispatchQueue.main.async { controller.handleLatchedLeftClick() }
-                        return nil
-                    }
-                    _ = controller.tapCancelPendingModifierHoldIfNeeded()
-                    return Unmanaged.passUnretained(event)
-
-                case .flagsChanged:
-                    let nsFlags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
-                    let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
-                    MainActor.assumeIsolated {
-                        controller.handleModifierFlagsChanged(flags: nsFlags, keyCode: keyCode)
-                    }
-                    return Unmanaged.passUnretained(event)
-
-                case .scrollWheel:
-                    let nsFlags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
-                    let scrollInfo = LoopRadialController.extractScrollEventComponents(from: event)
-                    if controller.tapHandleCursorIslandScroll(
-                        rawDX: scrollInfo.rawDX,
-                        rawDY: scrollInfo.rawDY,
-                        precise: scrollInfo.precise,
-                        isDirectionInverted: scrollInfo.isDirectionInverted,
-                        isMomentum: scrollInfo.isMomentum,
-                        isBegan: scrollInfo.isBegan,
-                        flags: nsFlags
-                    ) {
-                        return nil
-                    }
-                    if controller.tapSessionActive() {
-                        DispatchQueue.main.async {
-                            controller.handleRingScrollComponents(
-                                rawDX: scrollInfo.rawDX,
-                                rawDY: scrollInfo.rawDY,
-                                precise: scrollInfo.precise,
-                                isDirectionInverted: scrollInfo.isDirectionInverted,
-                                isMomentum: scrollInfo.isMomentum,
-                                isBegan: scrollInfo.isBegan,
-                                flags: nsFlags
-                            )
-                        }
-                        return nil
-                    } else if controller.tapShouldStartOptionScrollSplit(flags: nsFlags) {
-                        let (delta, precise) = LoopRadialController.extractScrollDelta(from: event)
-                        DispatchQueue.main.async {
-                            controller.beginOptionScrollSplitSession(delta: delta, precise: precise)
-                        }
-                        return nil
-                    }
-                    _ = controller.tapCancelPendingModifierHoldIfNeeded()
-                    return Unmanaged.passUnretained(event)
-
-                case .keyDown:
-                    let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
-                    let isAutoRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-                    let nsFlags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
-                    if controller.tapHandleCursorIslandKeyDown(code: code, isAutoRepeat: isAutoRepeat, flags: nsFlags) {
-                        return nil
-                    }
-                    if controller.tapSessionActive() {
-                        let handledKeys = [12, 48, 53, 36, 49, 123, 124, 125, 126]
-                        guard handledKeys.contains(code) else {
-                            return Unmanaged.passUnretained(event)
-                        }
-                        if code == 12 {
-                            let mods = nsFlags.intersection([.control, .option, .command])
-                            guard mods.isEmpty, controller.tapShouldConsumeQuickQuitKey() else {
-                                return Unmanaged.passUnretained(event)
-                            }
-                            if isAutoRepeat { return nil }
-                            DispatchQueue.main.async { controller.handleKey(code) }
-                            return nil
-                        }
-                        if code == 48 && isAutoRepeat {
-                            return nil
-                        }
-                        DispatchQueue.main.async { controller.handleKey(code) }
-                        return nil
-                    } else if controller.tapShouldPromotePendingHoldWithTab(keyCode: code, flags: nsFlags) {
-                        if !isAutoRepeat {
-                            MainActor.assumeIsolated { controller.promotePendingModifierHoldWithTab() }
-                        }
-                        return nil
-                    } else if controller.tapShouldPromotePendingHoldToCursorIsland(keyCode: code, isAutoRepeat: isAutoRepeat, flags: nsFlags) {
-                        return nil
-                    } else if !isAutoRepeat && controller.tapShouldStartOptionTabSplit(keyCode: code, flags: nsFlags) {
-                        MainActor.assumeIsolated { controller.beginOptionTabSession() }
-                        return nil
-                    } else if controller.tapCancelPendingModifierHoldIfNeeded() {
-                        return Unmanaged.passUnretained(event)
-                    }
-                    return Unmanaged.passUnretained(event)
-
-                default:
-                    return Unmanaged.passUnretained(event)
-                }
-            },
-            userInfo: refcon
-        ) else {
+        guard eventTap.install(mask: mask, route: { [capture] type, event in
+            let snapshot = capture.withLock { $0 }
+            switch type {
+            case .rightMouseDown: return .decide
+            case .keyDown:
+                let code = event.getIntegerValueField(.keyboardEventKeycode)
+                let optionTab = snapshot.optionTab && code == 48 && event.flags.contains(.maskAlternate)
+                return snapshot.visible || optionTab || code == snapshot.dockKey ? .decide : .observe
+            case .leftMouseDown, .scrollWheel:
+                return snapshot.visible ? .decide : .observe
+            case .otherMouseDragged, .rightMouseDragged:
+                let button = Int(event.getIntegerValueField(.mouseEventButtonNumber))
+                return snapshot.button == button ? .consume : .observe
+            default: return .observe
+            }
+        }, reset: { [weak self] in self?.resetInputSession() }, handler: { [weak self] type, event, decision in
+            self?.processTapEvent(type, event, decision) ?? false
+        }) else {
             coordinator.setLoopEventTapActive(false)
             coordinator.recordDiagnosticEvent(category: "loop_tap", detail: "CGEventTap unavailable")
             installMonitors()
             return
         }
-
-        eventTap.install(tap)
         coordinator.setLoopEventTapActive(true)
+    }
+
+    private func processTapEvent(_ type: CGEventType, _ event: CGEvent, _ decision: TapDecision?) -> Bool {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            eventTap.disabled(type, coordinator: coordinator, setActive: coordinator.setLoopEventTapActive)
+            resetInputSession()
+            return false
+        }
+        guard coordinator.isAccessibilityTrusted else { return false }
+        let flags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
+        switch type {
+        case .otherMouseDown:
+            let button = Int(event.getIntegerValueField(.mouseEventButtonNumber))
+            if button >= 2 { handleTapOtherMouseDown(buttonNumber: button, flags: flags) }
+        case .otherMouseDragged:
+            let button = Int(event.getIntegerValueField(.mouseEventButtonNumber))
+            if isHoldingTrigger, triggerSource == .mouse(buttonNumber: button) {
+                handlePointerMoved(quartzLocation: event.location, expectedGeneration: sessionGeneration)
+            }
+        case .mouseMoved:
+            if isHoldingTrigger || isKeyboardLatched {
+                handlePointerMoved(quartzLocation: event.location, expectedGeneration: sessionGeneration)
+            }
+        case .otherMouseUp:
+            // Always pass button-up so NSEvent.pressedMouseButtons cannot get stuck.
+            let button = Int(event.getIntegerValueField(.mouseEventButtonNumber))
+            if button >= 2 { handleTapOtherMouseUp(buttonNumber: button, quartzLocation: event.location, flags: flags) }
+        case .rightMouseDown:
+            return handleTapRightMouseDown(flags: flags, decision: decision)
+        case .rightMouseDragged:
+            handleTapRightMouseDragged(quartzLocation: event.location)
+        case .rightMouseUp:
+            handleTapRightMouseUp(quartzLocation: event.location, flags: flags)
+        case .leftMouseDown:
+            if tapShouldConsumeLeftClick(), decision?.resolve(true) == true {
+                handleLatchedLeftClick()
+            } else {
+                _ = tapCancelPendingModifierHoldIfNeeded()
+            }
+        case .flagsChanged:
+            handleModifierFlagsChanged(flags: flags, keyCode: UInt16(event.getIntegerValueField(.keyboardEventKeycode)))
+        case .scrollWheel:
+            guard let decision else {
+                _ = tapCancelPendingModifierHoldIfNeeded()
+                return false
+            }
+            let scroll = Self.extractScrollEventComponents(from: event)
+            if tapHandleCursorIslandScroll(
+                rawDX: scroll.rawDX, rawDY: scroll.rawDY, precise: scroll.precise,
+                isDirectionInverted: scroll.isDirectionInverted, isMomentum: scroll.isMomentum,
+                isBegan: scroll.isBegan, flags: flags
+            ) { return true }
+            if tapSessionActive(), decision.resolve(true) {
+                handleRingScrollComponents(
+                    rawDX: scroll.rawDX, rawDY: scroll.rawDY, precise: scroll.precise,
+                    isDirectionInverted: scroll.isDirectionInverted, isMomentum: scroll.isMomentum,
+                    isBegan: scroll.isBegan, flags: flags
+                )
+            } else if tapShouldStartOptionScrollSplit(flags: flags), decision.resolve(true) {
+                let (delta, precise) = Self.extractScrollDelta(from: event)
+                beginOptionScrollSplitSession(delta: delta, precise: precise)
+            } else {
+                _ = tapCancelPendingModifierHoldIfNeeded()
+            }
+        case .keyDown:
+            let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
+            let repeated = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            guard let decision else {
+                _ = tapCancelPendingModifierHoldIfNeeded()
+                return false
+            }
+            if tapHandleCursorIslandKeyDown(code: code, isAutoRepeat: repeated, flags: flags, decision: decision) {
+                return true
+            }
+            if tapSessionActive() {
+                guard code == coordinator.settings.quickQuitCode || [48, 53, 36, 49, 123, 124, 125, 126].contains(code) else { return false }
+                if code == coordinator.settings.quickQuitCode {
+                    guard flags.intersection([.control, .option, .command]).isEmpty,
+                          tapShouldConsumeQuickQuitKey() else { return false }
+                }
+                guard decision.resolve(true), !(repeated && (code == coordinator.settings.quickQuitCode || code == 48)) else { return false }
+                handleKey(code)
+            } else if tapShouldPromotePendingHoldWithTab(keyCode: code, flags: flags) {
+                if decision.resolve(true), !repeated { promotePendingModifierHoldWithTab() }
+            } else if tapShouldPromotePendingHoldToCursorIsland(keyCode: code, isAutoRepeat: repeated, flags: flags, decision: decision) {
+                return true
+            } else if !repeated && tapShouldStartOptionTabSplit(keyCode: code, flags: flags) {
+                if decision.resolve(true) { beginOptionTabSession() }
+            } else {
+                _ = tapCancelPendingModifierHoldIfNeeded()
+            }
+        default: break
+        }
+        return false
     }
 
     private func tapShouldStartOtherMouseDown(buttonNumber: Int, flags: NSEvent.ModifierFlags) -> TriggerStartKind {
@@ -757,20 +699,21 @@ public final class LoopRadialController {
         }
     }
 
-    private func handleTapRightMouseDown(flags: NSEvent.ModifierFlags) -> Bool {
+    private func handleTapRightMouseDown(flags: NSEvent.ModifierFlags, decision: TapDecision?) -> Bool {
         // Ergonomic two-finger mouse chord: while holding Middle-Click or a side button for the Ring,
         // tapping Right-Click triggers the configured chord action (Cursor Island or Split Ring) cleanly.
-        if case .mouse(let activeBtn) = triggerSource, activeBtn != 1, isHoldingTrigger {
+        if case .mouse(let activeBtn) = triggerSource, activeBtn != 1, isHoldingTrigger,
+           coordinator.settings.mouseChordAction != .disabled {
+            guard decision?.resolve(true) == true else { return false }
             swallowNextRightMouseUp = true
-            swallowRightMouseUpDeadline = ProcessInfo.processInfo.systemUptime + 5.0
             handleMouseChordRightClick()
             return true
         }
 
         switch tapShouldStartRightMouseDown(flags: flags) {
         case .splitLayout(let b):
+            guard decision?.resolve(true) == true else { return false }
             swallowNextRightMouseUp = true
-            swallowRightMouseUpDeadline = ProcessInfo.processInfo.systemUptime + 5.0
             if case .modifierHold(_, isSplit: false) = triggerSource, state.isVisible, state.mode == .appSwitcher {
                 switchVisibleRingToSplitMode()
             } else {
@@ -779,12 +722,13 @@ public final class LoopRadialController {
             }
             return true
         case .appSwitcher(let b):
+            decision?.resolve(false)
             preemptPendingModifierHoldForMouseTrigger()
             beginTriggerSession(buttonNumber: b)
             return false
         case .cursorIsland:
+            guard decision?.resolve(true) == true else { return false }
             swallowNextRightMouseUp = true
-            swallowRightMouseUpDeadline = ProcessInfo.processInfo.systemUptime + 5.0
             preemptPendingModifierHoldForMouseTrigger()
             coordinator.onCursorIslandSummonRequested?(nil)
             return true
@@ -794,37 +738,19 @@ public final class LoopRadialController {
         }
     }
 
-    private func handleTapRightMouseDragged(quartzLocation: CGPoint) -> Bool {
+    private func handleTapRightMouseDragged(quartzLocation: CGPoint) {
         let activeSession = (isHoldingTrigger || isKeyboardLatched) && triggerSource != .none
         if activeSession && (swallowNextRightMouseUp || (state.isVisible && triggerSource == .mouse(buttonNumber: 1))) {
             handlePointerMoved(quartzLocation: quartzLocation, expectedGeneration: sessionGeneration)
-            return true
         }
-        return swallowNextRightMouseUp
     }
 
-    private func handleTapRightMouseUp(quartzLocation: CGPoint, flags: NSEvent.ModifierFlags) -> Bool {
+    private func handleTapRightMouseUp(quartzLocation: CGPoint, flags: NSEvent.ModifierFlags) {
         if triggerSource == .mouse(buttonNumber: 1), !isResizeModifierLatched {
             lastPointerAppKit = appKitPoint(fromQuartz: quartzLocation)
             handleMouseTriggerUp(flags: flags)
         }
-        if swallowNextRightMouseUp {
-            let withinDeadline = ProcessInfo.processInfo.systemUptime <= swallowRightMouseUpDeadline
-            swallowNextRightMouseUp = false
-            swallowRightMouseUpDeadline = 0
-            return withinDeadline
-        }
-        return false
-    }
-
-    private func tapCaptureOtherMouseDragged(buttonNumber: Int) -> (shouldHandle: Bool, shouldSwallow: Bool, generation: UInt64) {
-        guard isHoldingTrigger,
-              case .mouse(let activeBtn) = triggerSource,
-              activeBtn == buttonNumber
-        else {
-            return (false, false, 0)
-        }
-        return (true, state.isVisible, sessionGeneration)
+        swallowNextRightMouseUp = false
     }
 
     private func handleTapOtherMouseUp(buttonNumber: Int, quartzLocation: CGPoint, flags: NSEvent.ModifierFlags) {
@@ -846,27 +772,21 @@ public final class LoopRadialController {
         }
     }
 
-    private func isOptionTabAlreadyBoundByCustomHotkey() -> Bool {
-        let optionTab = CustomKeyCombo(keyCode: 48, modifiers: CustomKeyCombo.modOption)
-        return coordinator.settings.effectiveToggleShortcut == optionTab
-            || coordinator.settings.effectiveCursorIslandShortcut == optionTab
-            || coordinator.settings.activeRadialKeyboardShortcut == optionTab
-            || coordinator.settings.activeSplitRingShortcut == optionTab
-    }
-
-    private nonisolated func tapHandleCursorIslandKeyDown(code: Int, isAutoRepeat: Bool, flags: NSEvent.ModifierFlags) -> Bool {
+    private nonisolated func tapHandleCursorIslandKeyDown(code: Int, isAutoRepeat: Bool, flags: NSEvent.ModifierFlags, decision: TapDecision? = nil) -> Bool {
         MainActor.assumeIsolated {
-            guard coordinator.isCursorIslandVisible else { return false }
+            guard coordinator.isCursorIslandVisible, !coordinator.isHotkeysSuspended else { return false }
             if let shortcut = coordinator.settings.effectiveCursorIslandShortcut,
                UInt32(code) == shortcut.keyCode,
                portableModifiers(from: flags) == shortcut.modifiers {
-                if !isAutoRepeat {
-                    DispatchQueue.main.async {
-                        self.coordinator.onCursorIslandSummonRequested?(nil)
-                    }
-                }
+                guard decision?.resolve(true) != false else { return false }
+                if !isAutoRepeat { coordinator.onCursorIslandSummonRequested?(nil) }
                 return true
             }
+            // These commands always consume the key, even if focusing or closing a window takes time.
+            if [36, 53, 123, 124].contains(code) || (code == coordinator.settings.quickQuitCode && flags.intersection([.control, .option, .command]).isEmpty) {
+                guard decision?.resolve(true) != false else { return false }
+            }
+            if isAutoRepeat && code == coordinator.settings.quickQuitCode { return false }
             if coordinator.onCursorIslandKeyEvent?(code, flags) == true {
                 return true
             }
@@ -903,7 +823,7 @@ public final class LoopRadialController {
         }
     }
 
-    private nonisolated func tapShouldPromotePendingHoldToCursorIsland(keyCode: Int, isAutoRepeat: Bool, flags: NSEvent.ModifierFlags) -> Bool {
+    private nonisolated func tapShouldPromotePendingHoldToCursorIsland(keyCode: Int, isAutoRepeat: Bool, flags: NSEvent.ModifierFlags, decision: TapDecision? = nil) -> Bool {
         MainActor.assumeIsolated {
             guard !state.isVisible,
                   !coordinator.isGlobalInterceptionPaused,
@@ -912,6 +832,7 @@ public final class LoopRadialController {
                   UInt32(keyCode) == shortcut.keyCode,
                   portableModifiers(from: flags) == shortcut.modifiers
             else { return false }
+            guard decision?.resolve(true) != false else { return false }
             if !isAutoRepeat {
                 let holdFlags = flags.intersection([.control, .option, .shift, .command])
                 endTriggerSession(commit: false)
@@ -926,7 +847,7 @@ public final class LoopRadialController {
             guard keyCode == 48,
                   !state.isVisible,
                   !coordinator.isGlobalInterceptionPaused,
-                  !isOptionTabAlreadyBoundByCustomHotkey(),
+                  coordinator.settings.optionTabAction != nil,
                   flags.intersection([.control, .option, .shift, .command]) == .option
             else { return false }
             // Promote Option hold + Tab into its complementary role (App Ring <-> Split Ring).
@@ -943,7 +864,7 @@ public final class LoopRadialController {
                   !state.isVisible,
                   triggerSource == .none,
                   !coordinator.isGlobalInterceptionPaused,
-                  !isOptionTabAlreadyBoundByCustomHotkey(),
+                  coordinator.settings.optionTabAction != nil,
                   flags.intersection([.control, .option, .shift, .command]) == .option
             else { return false }
             return true
@@ -1192,7 +1113,7 @@ public final class LoopRadialController {
                 return
             }
             if state.isVisible && (isHoldingTrigger || isKeyboardLatched) {
-                if code == 12 {
+                if code == coordinator.settings.quickQuitCode {
                     let mods = event.modifierFlags.intersection([.control, .option, .command])
                     if mods.isEmpty && !event.isARepeat && tapShouldConsumeQuickQuitKey() {
                         handleKey(code)
@@ -1350,7 +1271,7 @@ public final class LoopRadialController {
         isKeyboardLatched = false
         activeButtonNumber = -1
         prepareTriggerSnapshot()
-        if coordinator.settings.optionKeyboardRole == .holdSplitTabApp {
+        if coordinator.settings.optionTabAction == .loop {
             state.mode = .appSwitcher
             revealRing(centeredNear: downMouseAppKit)
         } else {
@@ -1503,11 +1424,6 @@ public final class LoopRadialController {
         }
         updateSplitSelection(for: lastPointerAppKit ?? NSEvent.mouseLocation)
         performHaptic(.generic)
-        let gen = sessionGeneration
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
-            guard let self, self.sessionGeneration == gen, self.state.isVisible else { return }
-            self.coordinator.refreshRuntimeInfo()
-        }
     }
 
     private func toggleSplitRingMode() {
@@ -1756,8 +1672,9 @@ public final class LoopRadialController {
         lastResizePointerAppKit = resizeActive ? (lastPointerAppKit ?? NSEvent.mouseLocation) : nil
         performHaptic(.generic)
         let gen = sessionGeneration
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
-            guard let self, self.sessionGeneration == gen, self.state.isVisible else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            guard let self, self.sessionGeneration == gen, self.state.isVisible,
+                  self.state.mode == .appSwitcher else { return }
             self.coordinator.refreshRuntimeInfo()
         }
     }
@@ -1847,15 +1764,10 @@ public final class LoopRadialController {
             }
             performHaptic(.alignment)
         }
-        if speed.isInstant {
-            state.selectedIndex = result.index
-        } else {
-            withAnimation(.interactiveSpring(response: springResp, dampingFraction: 0.90)) {
-                state.selectedIndex = result.index
-            }
-        }
+        // Animate the wedge and affected icons, not the entire preview hierarchy.
+        state.selectedIndex = result.index
         clearRingWindowSelection(hideSpotlight: true)
-        preloadSelectedAppWindowsIfMultiWindow()
+        // Hover uses the cached count. Read full AX window details only on scroll.
         updatePreview()
     }
 
@@ -1912,8 +1824,8 @@ public final class LoopRadialController {
         inspectedRingBundleID = nil
         ringWindowScrollAccumulator = 0
         lastRingWindowScrollUptime = 0
-        state.selectedAppWindows = []
-        state.selectedAppWindowIndex = nil
+        if !state.selectedAppWindows.isEmpty { state.selectedAppWindows = [] }
+        if state.selectedAppWindowIndex != nil { state.selectedAppWindowIndex = nil }
         if hideSpotlight {
             windowSpotlight.hide(animated: true)
         }
@@ -1924,13 +1836,6 @@ public final class LoopRadialController {
         let apps = state.sessionApps.isEmpty ? coordinator.radialDisplayedApps : state.sessionApps
         guard idx >= 0, idx < apps.count else { return nil }
         return apps[idx]
-    }
-
-    private func preloadSelectedAppWindowsIfMultiWindow() {
-        guard let item = selectedAppForRing() else { return }
-        let knownCount = coordinator.runtimeInfo[item.bundleIdentifier]?.windowCount ?? 0
-        guard knownCount >= 2 else { return }
-        _ = ensureSelectedAppWindowsLoaded(for: item)
     }
 
     @discardableResult
@@ -2110,7 +2015,7 @@ public final class LoopRadialController {
     func handleKey(_ keyCode: Int) {
         guard (isHoldingTrigger || isKeyboardLatched), triggerSource != .none, state.isVisible else { return }
         switch keyCode {
-        case 12: // Q -> quick quit currently selected running app on Ring
+        case _ where keyCode == coordinator.settings.quickQuitCode:
             guard state.mode == .appSwitcher, let idx = state.selectedIndex else { break }
             let apps = state.sessionApps.isEmpty ? coordinator.radialDisplayedApps : state.sessionApps
             guard idx >= 0, idx < apps.count else { break }
@@ -2422,6 +2327,7 @@ public final class LoopRadialController {
         let speed = coordinator.settings.ringAnimationSpeed
 
         let needsPanelSetup = !state.previewVisible || !previewPanel.isVisible || state.previewScreenFrameAppKit != screenAppKit
+        guard needsPanelSetup || state.previewTargetRectLocal != localRect else { return }
         if needsPanelSetup {
             state.previewScreenFrameAppKit = screenAppKit
             previewPanel.setFrame(screenAppKit, display: true)
@@ -2450,7 +2356,7 @@ public final class LoopRadialController {
                 state.previewTargetRectLocal = localRect
             }
         }
-        ringPanel.orderFrontRegardless()
+        if needsPanelSetup { ringPanel.orderFrontRegardless() }
     }
 
     private func hidePreview() {
@@ -3252,7 +3158,6 @@ public struct LoopRadialArtwork: View {
                 }
                 .shadow(color: .black.opacity(0.24), radius: 6, y: 2)
                 .transition(.scale(scale: 0.72).combined(with: .opacity))
-                .id(picked.id)
         } else if items.isEmpty {
             VStack(spacing: 3) {
                 Image(systemName: "plus")
@@ -4872,7 +4777,8 @@ private struct LoopArtworkSatellite: View {
                 isCommitted: isCommitted
             ))
             .animation(showAnimation, value: isShown)
-            .animation(hoverAnimation, value: selectedIndex)
+            .animation(hoverAnimation, value: isSelected)
+            .animation(hoverAnimation, value: anySelected)
     }
 }
 
@@ -4966,29 +4872,10 @@ private struct LoopPreviewView: View {
             let isDark = (colorScheme == .dark)
             if targetRect.width > 12, targetRect.height > 12 {
                 ZStack {
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .fill(previewMaterial)
-                        .overlay(
-                            Group {
-                                if isDark {
-                                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                                        .fill(Color.black.opacity(0.32))
-                                }
-                            }
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [
-                                            palette.primary.opacity(isDark ? 0.14 : 0.12),
-                                            palette.secondary.opacity(isDark ? 0.07 : 0.06)
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                        )
+                    // This surface can fill the display and changes size on every spring tick.
+                    let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    shape.fill(previewMaterial)
+                    shape.fill(palette.primary.opacity(isDark ? 0.14 : 0.10))
 
                     if let item = activeItem {
                         let isRunning = coordinator.runtimeInfo[item.bundleIdentifier]?.isRunning == true
@@ -5052,23 +4939,8 @@ private struct LoopPreviewView: View {
                         }
                     }
 
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(.white.opacity(isDark ? 0.14 : 0.26), lineWidth: 1)
-
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: coordinator.settings.radialTheme == .appleGlass
-                                    ? [Color.white.opacity(isDark ? 0.58 : 0.90), palette.secondary.opacity(isDark ? 0.65 : 0.80)]
-                                    : [palette.primary, palette.secondary],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: borderW
-                        )
-                        .shadow(color: palette.primary.opacity(isDark ? 0.22 : 0.32), radius: 14)
+                    shape.strokeBorder(palette.primary.opacity(isDark ? 0.85 : 0.75), lineWidth: borderW)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
                 .frame(width: targetRect.width, height: targetRect.height)
                 .position(x: targetRect.midX, y: targetRect.midY)
                 .opacity(state.previewVisible ? 1 : 0)

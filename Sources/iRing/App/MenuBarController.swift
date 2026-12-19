@@ -39,7 +39,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             button.toolTip = L10n.t("iRing — 当前应用已停用（\(front.name)）", "iRing — Disabled in \(front.name)")
         } else {
             button.appearsDisabled = false
-            button.toolTip = L10n.t("iRing — 快捷圆环与光标浮岛", "iRing — Radial Ring & Cursor Island")
+            button.toolTip = L10n.t("iRing — 快捷圆环与光标 Dock", "iRing — Loop & Cursor Dock")
         }
     }
 
@@ -49,7 +49,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
         // 1. Core Island & Screen Controls
         if coordinator.settings.cursorIslandEnabled {
-            let baseCursorTitle = L10n.t("光标处召唤浮岛", "Summon Cursor Island")
+            let baseCursorTitle = L10n.t("打开光标 Dock", "Open Cursor Dock")
             let cursorTitle = coordinator.settings.effectiveCursorIslandShortcut
                 .map { "\(baseCursorTitle)  (\($0.displayString))" }
                 ?? baseCursorTitle
@@ -64,8 +64,8 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
         if coordinator.settings.dockShape == .dynamicIsland {
             let toggleBase = coordinator.isStageHidden
-                ? L10n.t("显示边缘岛", "Show Edge Island")
-                : L10n.t("隐藏边缘岛", "Hide Edge Island")
+                ? L10n.t("显示边缘 Dock", "Show Edge Dock")
+                : L10n.t("隐藏边缘 Dock", "Hide Edge Dock")
             let toggleTitle = coordinator.settings.effectiveToggleShortcut.map { "\(toggleBase)  (\($0.displayString))" } ?? toggleBase
             let toggleItem = NSMenuItem(
                 title: toggleTitle,
@@ -76,7 +76,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             menu.addItem(toggleItem)
 
             let pinItem = NSMenuItem(
-                title: L10n.t("固定展开边缘岛", "Keep Edge Island Expanded"),
+                title: L10n.t("固定展开边缘 Dock", "Keep Edge Dock Expanded"),
                 action: #selector(handleTogglePinned),
                 keyEquivalent: ""
             )
@@ -85,7 +85,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             menu.addItem(pinItem)
         } else {
             let showEdgeItem = NSMenuItem(
-                title: L10n.t("显示边缘岛", "Show Edge Island"),
+                title: L10n.t("显示边缘 Dock", "Show Edge Dock"),
                 action: #selector(handleEnableEdgeIsland),
                 keyEquivalent: ""
             )
@@ -94,9 +94,9 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         }
 
         if NSScreen.screens.count > 1 && coordinator.settings.dockShape == .dynamicIsland {
-            let moveShortcut = coordinator.settings.effectiveMoveScreenShortcut.displayString
+            let title = L10n.t("移到下一块显示器", "Move to Next Display")
             let moveScreen = NSMenuItem(
-                title: L10n.t("移到下一块显示器  (\(moveShortcut))", "Move to Next Display  (\(moveShortcut))"),
+                title: coordinator.settings.effectiveMoveScreenShortcut.map { "\(title)  (\($0.displayString))" } ?? title,
                 action: #selector(handleMoveNextScreen),
                 keyEquivalent: ""
             )
@@ -106,7 +106,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
         if coordinator.layoutMode == .split2 {
             let exitSplit = NSMenuItem(
-                title: L10n.t("退出双屏对比", "Exit Split View"),
+                title: L10n.t("退出分屏", "Exit Split View"),
                 action: #selector(handleExitSplit),
                 keyEquivalent: ""
             )
@@ -121,7 +121,12 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         addItem.target = self
         menu.addItem(addItem)
 
-        let prefsItem = NSMenuItem(title: L10n.t("偏好设置…", "Settings…"), action: #selector(handleSettings), keyEquivalent: ",")
+        let muteItem = NSMenuItem(title: L10n.t("静音", "Mute"), action: #selector(handleToggleMute), keyEquivalent: "")
+        muteItem.target = self
+        muteItem.state = coordinator.settings.isMuted ? .on : .off
+        menu.addItem(muteItem)
+
+        let prefsItem = NSMenuItem(title: L10n.t("设置…", "Settings…"), action: #selector(handleSettings), keyEquivalent: ",")
         prefsItem.target = self
         menu.addItem(prefsItem)
 
@@ -152,7 +157,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         if !coordinator.isAccessibilityTrusted {
             menu.addItem(.separator())
             let permItem = NSMenuItem(
-                title: L10n.t("授权辅助功能权限…", "Grant Accessibility Permission…"),
+                title: L10n.t("开启辅助功能…", "Enable Accessibility…"),
                 action: #selector(handleRequestPermission),
                 keyEquivalent: ""
             )
@@ -253,6 +258,10 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleSettings() {
         dockController.showSettingsWindow()
+    }
+
+    @objc private func handleToggleMute() {
+        coordinator.updateSettings { $0.isMuted.toggle() }
     }
 
     @objc private func handleReplayOnboarding() {
