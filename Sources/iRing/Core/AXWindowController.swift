@@ -25,33 +25,10 @@ public final class AXWindowController {
     // MARK: - Trust
 
     public static func isAccessibilityTrusted(promptIfNeeded: Bool = false) -> Bool {
-        if promptIfNeeded {
-            let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-            let options = [key: true] as CFDictionary
-            if AXIsProcessTrustedWithOptions(options) {
-                return true
-            }
-        } else if AXIsProcessTrusted() {
-            return true
-        }
-
-        // Fallback real probe: on some macOS builds AXIsProcessTrusted() caches stale false
-        // briefly after toggling System Settings; verify with a harmless read-only AX query.
-        let probeCandidates = NSWorkspace.shared.runningApplications.filter {
-            $0.activationPolicy == .regular && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
-        }
-        for app in probeCandidates.prefix(3) {
-            let axApp = AXUIElementCreateApplication(app.processIdentifier)
-            var val: CFTypeRef?
-            let err = AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &val)
-            if err == .success {
-                return true
-            }
-            if err == .apiDisabled {
-                return false
-            }
-        }
-        return false
+        // A denied preflight must not trigger synchronous window queries into other apps.
+        guard promptIfNeeded else { return AXIsProcessTrusted() }
+        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        return AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
     }
 
     // MARK: - macOS Dock Unread Notification Badges (AXStatusLabel)
@@ -302,8 +279,15 @@ public final class AXWindowController {
 
     // MARK: - Window Inspection & Control
 
+    // Bound each synchronous request on interactive paths, including the returned window proxies.
+    static func applicationElement(for pid: pid_t, timeout: Float = 0.04) -> AXUIElement {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, timeout)
+        return app
+    }
+
     public static func primaryWindow(for pid: pid_t) -> AXUIElement? {
-        let axApp = AXUIElementCreateApplication(pid)
+        let axApp = applicationElement(for: pid)
 
         // 1. Prefer focused or main window if it looks like a real standard window (and isn't fullscreen/minimized)
         for attr in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
@@ -345,8 +329,7 @@ public final class AXWindowController {
     }
 
     public static func focusedOrMatchingWindow(for pid: pid_t, matchingFrameQuartz expectedFrame: CGRect?) -> AXUIElement? {
-        let axApp = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(axApp, 0.04)
+        let axApp = applicationElement(for: pid)
         if let focused = copyElementAttribute(axApp, kAXFocusedWindowAttribute as CFString),
            !isMinimized(focused),
            isCandidateMainWindow(focused) {
@@ -367,7 +350,7 @@ public final class AXWindowController {
 
     public static func window(for pid: pid_t, matchingFrameQuartz expectedFrame: CGRect?) -> AXUIElement? {
         guard let expectedFrame else { return primaryWindow(for: pid) }
-        let axApp = AXUIElementCreateApplication(pid)
+        let axApp = applicationElement(for: pid)
         guard let windows = copyWindows(axApp), !windows.isEmpty else {
             return primaryWindow(for: pid)
         }
@@ -404,7 +387,9 @@ public final class AXWindowController {
         var sizeRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &posRef) == .success,
               AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeRef) == .success,
-              let posVal = posRef, let sizeVal = sizeRef
+              let posVal = posRef, let sizeVal = sizeRef,
+              CFGetTypeID(posVal) == AXValueGetTypeID(),
+              CFGetTypeID(sizeVal) == AXValueGetTypeID()
         else { return nil }
 
         var pt = CGPoint.zero
@@ -494,7 +479,7 @@ public final class AXWindowController {
         var axApp: AXUIElement?
         var wasEnhanced = false
         if let pid = pid {
-            let appEl = AXUIElementCreateApplication(pid)
+            let appEl = applicationElement(for: pid)
             var enhancedRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, &enhancedRef) == .success,
                let enabled = enhancedRef as? Bool, enabled {
@@ -580,6 +565,41 @@ public final class AXWindowController {
         AXUIElementPerformAction(window, kAXRaiseAction as CFString)
     }
 
+    /// Activate an application while bringing ONLY the specified window to the front (prevents `.activateAllWindows`
+    /// from re-raising an older window on top in multi-window / Electron apps).
+    @MainActor
+    public static func focusSpecificWindow(_ window: AXUIElement, app: NSRunningApplication) {
+        if app.isHidden {
+            app.unhide()
+        }
+        unminimizeIfNeeded(window)
+        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        raise(window)
+
+        let axApp = applicationElement(for: app.processIdentifier)
+        AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        NSApplication.shared.yieldActivation(to: app)
+        app.activate(options: [])
+
+        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        raise(window)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+            AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+            raise(window)
+        }
+    }
+
+    @discardableResult
+    public static func closeSpecificWindow(_ window: AXUIElement) -> Bool {
+        var btnRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &btnRef) == .success,
+              let btn = btnRef,
+              CFGetTypeID(btn) == AXUIElementGetTypeID()
+        else { return false }
+        return AXUIElementPerformAction(btn as! AXUIElement, kAXPressAction as CFString) == .success
+    }
+
     /// Reliably bring a target application and its primary window to the foreground on macOS 14–26.
     @MainActor
     public static func activateApplication(_ app: NSRunningApplication, window: AXUIElement? = nil, appURL: URL? = nil) {
@@ -590,7 +610,7 @@ public final class AXWindowController {
             unminimizeIfNeeded(window)
             raise(window)
         }
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        let axApp = applicationElement(for: app.processIdentifier)
         let axErr = AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
 
         NSApplication.shared.yieldActivation(to: app)
@@ -1757,8 +1777,7 @@ public final class AXWindowController {
         let pid = front.processIdentifier
         guard pid != ownPID else { return nil }
 
-        let axApp = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(axApp, 0.03)
+        let axApp = applicationElement(for: pid, timeout: 0.03)
         var candidates: [AXUIElement] = []
         for attr in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
             if let win = copyElementAttribute(axApp, attr as CFString) {
@@ -2209,6 +2228,262 @@ public final class AXWindowController {
         return results
     }
 
+    // MARK: - Multi-Window App Inspection
+
+    public struct InspectedAppWindow {
+        public let item: AppWindowItem
+        public let axElement: AXUIElement
+
+        public init(item: AppWindowItem, axElement: AXUIElement) {
+            self.item = item
+            self.axElement = axElement
+        }
+    }
+
+    public static func visibleStandardWindowCountsByPID() -> [pid_t: Int] {
+        guard let list = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return [:]
+        }
+
+        let screens = DisplayGeometry.allScreens()
+        var counts: [pid_t: Int] = [:]
+        var finderPIDs: Set<pid_t> = []
+        for app in NSWorkspace.shared.runningApplications where app.bundleIdentifier == "com.apple.finder" {
+            finderPIDs.insert(app.processIdentifier)
+        }
+
+        for info in list {
+            guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
+                  let pidVal = info[kCGWindowOwnerPID as String] as? Int32
+            else { continue }
+            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha <= 0.01 {
+                continue
+            }
+            guard let bounds = info[kCGWindowBounds as String] as? [String: Any],
+                  let x = bounds["X"] as? Double,
+                  let y = bounds["Y"] as? Double,
+                  let w = bounds["Width"] as? Double,
+                  let h = bounds["Height"] as? Double,
+                  w >= 200 && h >= 140
+            else { continue }
+
+            if finderPIDs.contains(pidVal) {
+                let rect = CGRect(x: x, y: y, width: w, height: h)
+                let mid = CGPoint(x: rect.midX, y: rect.midY)
+                if let scr = DisplayGeometry.screen(containingQuartzPoint: mid, screens: screens),
+                   rect.width >= scr.frameQuartz.width - 2 && rect.height >= scr.frameQuartz.height - 2 {
+                    continue
+                }
+            }
+
+            counts[pidVal, default: 0] += 1
+        }
+        return counts
+    }
+
+    public static func standardWindowCountViaAX(for pid: pid_t, bundleID: String) -> Int {
+        let axApp = applicationElement(for: pid, timeout: 0.03)
+        guard let windows = copyWindows(axApp), !windows.isEmpty else {
+            return 0
+        }
+        let screens = DisplayGeometry.allScreens()
+        var count = 0
+        for win in windows where isInspectableStandardWindow(win, bundleID: bundleID, screens: screens) {
+            count += 1
+        }
+        return count
+    }
+
+    public static func listAppWindows(for pid: pid_t, bundleID: String, appName: String) -> [InspectedAppWindow] {
+        let axApp = applicationElement(for: pid)
+        guard let rawWindows = copyWindows(axApp), !rawWindows.isEmpty else {
+            return []
+        }
+
+        let screens = DisplayGeometry.allScreens()
+        let focusedWin = copyElementAttribute(axApp, kAXFocusedWindowAttribute as CFString)
+        let mainWin = copyElementAttribute(axApp, kAXMainWindowAttribute as CFString)
+        let isAppFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+
+        // Gather on-screen CGWindowList z-order for matching PID
+        var cgEntries: [(windowNumber: CGWindowID, frame: CGRect, rank: Int)] = []
+        if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+            var rank = 0
+            for info in list {
+                guard let ownerPID = info[kCGWindowOwnerPID as String] as? Int32,
+                      ownerPID == pid,
+                      let layer = info[kCGWindowLayer as String] as? Int,
+                      layer == 0,
+                      let winNum = info[kCGWindowNumber as String] as? CGWindowID,
+                      let bounds = info[kCGWindowBounds as String] as? [String: Any],
+                      let x = bounds["X"] as? Double,
+                      let y = bounds["Y"] as? Double,
+                      let w = bounds["Width"] as? Double,
+                      let h = bounds["Height"] as? Double,
+                      w >= 140 && h >= 100
+                else { continue }
+                if let alpha = info[kCGWindowAlpha as String] as? Double, alpha <= 0.01 {
+                    continue
+                }
+                let rect = CGRect(x: x, y: y, width: w, height: h)
+                if bundleID == "com.apple.finder" {
+                    let mid = CGPoint(x: rect.midX, y: rect.midY)
+                    if let scr = DisplayGeometry.screen(containingQuartzPoint: mid, screens: screens),
+                       rect.width >= scr.frameQuartz.width - 2 && rect.height >= scr.frameQuartz.height - 2 {
+                        continue
+                    }
+                }
+                cgEntries.append((windowNumber: winNum, frame: rect, rank: rank))
+                rank += 1
+            }
+        }
+
+        struct CandidateRecord {
+            let axElement: AXUIElement
+            let item: AppWindowItem
+            let zOrderRank: Int
+        }
+
+        var usedCGIndices = Set<Int>()
+        var records: [CandidateRecord] = []
+
+        for (axIdx, win) in rawWindows.enumerated() {
+            guard isInspectableStandardWindow(win, bundleID: bundleID, screens: screens) else { continue }
+            let minimized = isMinimized(win)
+            let fullScreen = isFullScreen(win)
+            let frameQuartz = frame(of: win) ?? .zero
+            let rawTitle = windowTitle(of: win)
+
+            var matchedWindowNumber: CGWindowID? = nil
+            var zRank = Int.max
+            if !minimized && !frameQuartz.isEmpty {
+                var bestIdx: Int?
+                var bestScore = CGFloat.greatestFiniteMagnitude
+                for (cgIdx, entry) in cgEntries.enumerated() where !usedCGIndices.contains(cgIdx) {
+                    let score = abs(entry.frame.origin.x - frameQuartz.origin.x)
+                        + abs(entry.frame.origin.y - frameQuartz.origin.y)
+                        + abs(entry.frame.width - frameQuartz.width)
+                        + abs(entry.frame.height - frameQuartz.height)
+                    if score <= 40 && score < bestScore {
+                        bestScore = score
+                        bestIdx = cgIdx
+                    }
+                }
+                if let bestIdx {
+                    usedCGIndices.insert(bestIdx)
+                    matchedWindowNumber = cgEntries[bestIdx].windowNumber
+                    zRank = cgEntries[bestIdx].rank
+                }
+            }
+
+            let isFocusedByAX = (focusedWin != nil && CFEqual(win, focusedWin!))
+                || (mainWin != nil && CFEqual(win, mainWin!))
+            let isFocused = !minimized && (isFocusedByAX || (isAppFrontmost && zRank == 0))
+
+            let matchedScreen: DisplayGeometry.ScreenInfo? = {
+                guard !frameQuartz.isEmpty else { return nil }
+                return DisplayGeometry.screen(containingQuartzRect: frameQuartz, screens: screens)
+                    ?? DisplayGeometry.screen(containingQuartzPoint: CGPoint(x: frameQuartz.midX, y: frameQuartz.midY), screens: screens)
+            }()
+            let isSecondary: Bool = {
+                guard screens.count > 1, let matchedScreen,
+                      let idx = screens.firstIndex(where: { $0.id == matchedScreen.id })
+                else { return false }
+                return idx > 0
+            }()
+
+            let displayTitle = AppWindowInspector.cleanWindowTitle(rawTitle, appName: appName, fallbackIndex: records.count)
+            let normalizedRect = AppWindowInspector.normalizedWindowRect(
+                frameQuartz: frameQuartz,
+                on: matchedScreen,
+                isFullScreen: fullScreen
+            )
+            let statusTag = AppWindowInspector.spatialStatusTag(
+                frameQuartz: frameQuartz,
+                screen: matchedScreen,
+                allScreens: screens,
+                isMinimized: minimized,
+                isFullScreen: fullScreen,
+                isFocused: isFocused
+            )
+            let stableID = matchedWindowNumber.map { "cg-\($0)" } ?? "ax-\(pid)-\(axIdx)"
+
+            let item = AppWindowItem(
+                id: stableID,
+                pid: pid,
+                bundleID: bundleID,
+                appName: appName,
+                rawTitle: rawTitle,
+                displayTitle: displayTitle,
+                subtitleTag: statusTag,
+                frameQuartz: frameQuartz,
+                normalizedRect: normalizedRect,
+                screenID: matchedScreen?.id,
+                isSecondaryScreen: isSecondary,
+                isMinimized: minimized,
+                isFullScreen: fullScreen,
+                isFocused: isFocused,
+                windowNumber: matchedWindowNumber,
+                axIndex: axIdx
+            )
+            records.append(CandidateRecord(axElement: win, item: item, zOrderRank: zRank))
+        }
+
+        records.sort { lhs, rhs in
+            if lhs.item.isFocused != rhs.item.isFocused {
+                return lhs.item.isFocused && !rhs.item.isFocused
+            }
+            if lhs.item.isMinimized != rhs.item.isMinimized {
+                return !lhs.item.isMinimized && rhs.item.isMinimized
+            }
+            if lhs.zOrderRank != rhs.zOrderRank {
+                return lhs.zOrderRank < rhs.zOrderRank
+            }
+            return lhs.item.axIndex < rhs.item.axIndex
+        }
+
+        let disambiguated = AppWindowInspector.disambiguateTitles(records.map(\.item))
+        return zip(records, disambiguated).map { record, updatedItem in
+            InspectedAppWindow(item: updatedItem, axElement: record.axElement)
+        }
+    }
+
+    private static func isInspectableStandardWindow(
+        _ window: AXUIElement,
+        bundleID: String,
+        screens: [DisplayGeometry.ScreenInfo]
+    ) -> Bool {
+        var roleRef: CFTypeRef?
+        var subroleRef: CFTypeRef?
+        AXUIElementCopyAttributeValue(window, kAXRoleAttribute as CFString, &roleRef)
+        AXUIElementCopyAttributeValue(window, kAXSubroleAttribute as CFString, &subroleRef)
+
+        let role = roleRef as? String ?? ""
+        let subrole = subroleRef as? String ?? ""
+        guard role == kAXWindowRole as String else { return false }
+        if !subrole.isEmpty && subrole != kAXStandardWindowSubrole as String {
+            return false
+        }
+
+        if isMinimized(window) {
+            return true
+        }
+        guard let f = frame(of: window), f.width >= 200, f.height >= 140 else {
+            return false
+        }
+        if bundleID == "com.apple.finder" {
+            let mid = CGPoint(x: f.midX, y: f.midY)
+            if let scr = DisplayGeometry.screen(containingQuartzPoint: mid, screens: screens),
+               f.width >= scr.frameQuartz.width - 2 && f.height >= scr.frameQuartz.height - 2 {
+                return false
+            }
+        }
+        return true
+    }
+
     // MARK: - AXObserver (Bidirectional Sync)
 
     public func observe(pid: pid_t, window: AXUIElement, handler: @escaping (ObservedWindowEvent) -> Void) {
@@ -2272,9 +2547,11 @@ public final class AXWindowController {
     private static func copyElementAttribute(_ element: AXUIElement, _ attribute: CFString) -> AXUIElement? {
         var val: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute, &val) == .success,
-              let unwrapped = val
+              let unwrapped = val, CFGetTypeID(unwrapped) == AXUIElementGetTypeID()
         else { return nil }
-        return (unwrapped as! AXUIElement)
+        let window = unwrapped as! AXUIElement
+        AXUIElementSetMessagingTimeout(window, 0.04)
+        return window
     }
 
     private static func copyWindows(_ appElement: AXUIElement) -> [AXUIElement]? {
@@ -2282,6 +2559,7 @@ public final class AXWindowController {
         guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &val) == .success,
               let wins = val as? [AXUIElement]
         else { return nil }
+        for window in wins { AXUIElementSetMessagingTimeout(window, 0.04) }
         return wins
     }
 

@@ -70,8 +70,9 @@ public final class WindowDragSnapController {
     private let dividerHandlePanel: WindowDragOverlayPanel
     private let dividerGuidePanel: WindowDragOverlayPanel
 
-    private var cgEventTap: CFMachPort?
-    private var cgRunLoopSource: CFRunLoopSource?
+    private let eventTap = SessionEventTap()
+    private var inputGeneration: UInt64 = 0
+    private var cgEventTap: CFMachPort? { eventTap.port }
     private var localMonitor: Any?
     private var globalMonitor: Any?
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -151,6 +152,7 @@ public final class WindowDragSnapController {
     private var activeSplitPair: SplitWindowPair? = nil
     private var lastDividerValidationUptime: TimeInterval = 0
     private var lastAutoPairScanUptime: TimeInterval = 0
+    private var pendingDividerProbe: CGPoint?
     private var isDraggingDivider: Bool = false
     private var dividerDragStartRatio: CGFloat = 0.5
     private var dividerLeftAXWindow: AXUIElement? = nil
@@ -175,6 +177,13 @@ public final class WindowDragSnapController {
     private var topBarPendingDelay: TimeInterval = .infinity
     private var topBarShownUptime: TimeInterval = 0
     private var lastDragQuartz: CGPoint = .zero
+    private var isSnapSuppressedForCurrentDrag: Bool = false
+    private var swallowNextRightMouseUp: Bool = false
+    private var edgeSnapShowWork: DispatchWorkItem?
+    private var edgeSnapPendingScreenID: String? = nil
+    private var edgeSnapPendingIsLeft: Bool? = nil
+    private var edgeSnapPendingDelay: TimeInterval = .infinity
+    private var edgeSnapPendingAnchorQuartz: CGPoint = .zero
     private var topBarHideWork: DispatchWorkItem?
     private var snapAssistHideWork: DispatchWorkItem?
     private var dividerHideWork: DispatchWorkItem?
@@ -265,6 +274,7 @@ public final class WindowDragSnapController {
         coordinator.onSplitLayoutAutoFilled = { [weak self] screenID, dividerXQuartz in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
                 guard let self,
+                      self.coordinator.isAccessibilityTrusted,
                       !self.isDraggingWindow,
                       !self.isDraggingDivider,
                       let screen = DisplayGeometry.allScreens().first(where: { $0.id == screenID })
@@ -283,7 +293,6 @@ public final class WindowDragSnapController {
             }
         }
 
-        installFallbackMonitors()
         let wsCenter = NSWorkspace.shared.notificationCenter
         let onActivate = wsCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
@@ -318,12 +327,6 @@ public final class WindowDragSnapController {
         for obs in workspaceObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
         }
-        if let tap = cgEventTap {
-            CGEvent.tapEnable(tap: tap, enable: false)
-        }
-        if let source = cgRunLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-        }
     }
 
     private static func makeHost<V: View>(_ view: V) -> NSView {
@@ -336,11 +339,43 @@ public final class WindowDragSnapController {
         return hosting
     }
 
+    func stopInputMonitoring() {
+        eventTap.invalidate()
+        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+        if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
+        localMonitor = nil
+        globalMonitor = nil
+        coordinator.setSnapEventTapActive(false)
+        resetInputSession()
+    }
+
+    private func resetInputSession() {
+        inputGeneration &+= 1
+        isDraggingWindow = false
+        pendingDividerProbe = nil
+        coordinator.isExternalWindowDragActive = false
+        needsLazyDragCandidateLookup = false
+        candidateWindowNumber = 0
+        candidatePID = 0
+        activeZone = nil
+        activeScreen = nil
+        swallowNextLeftMouseUp = false
+        swallowNextRightMouseUp = false
+        doubleClickReassertWork?.cancel()
+        doubleClickReassertWork = nil
+        pendingDoubleClickFill = nil
+        dividerLeftAXWindow = nil
+        dividerRightAXWindow = nil
+        resetDragPreviewVisuals()
+        hideSnapAssist()
+        clearActiveSplitPair()
+    }
+
     public func refreshEventTapIfTrusted() {
-        guard cgEventTap == nil, AXWindowController.isAccessibilityTrusted(promptIfNeeded: false) else { return }
+        guard coordinator.isAccessibilityTrusted, cgEventTap == nil, localMonitor == nil else { return }
         let eventTypes: [CGEventType] = [
             .leftMouseDown, .leftMouseDragged, .leftMouseUp,
-            .rightMouseDown, .mouseMoved, .scrollWheel, .keyDown
+            .rightMouseDown, .rightMouseUp, .mouseMoved, .scrollWheel, .keyDown
         ]
         let mask: CGEventMask = eventTypes.reduce(0) { $0 | (1 << $1.rawValue) }
         let refcon = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
@@ -355,9 +390,16 @@ public final class WindowDragSnapController {
                 let controller = Unmanaged<WindowDragSnapController>.fromOpaque(refcon).takeUnretainedValue()
 
                 if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                    if let tap = controller.cgEventTap {
-                        CGEvent.tapEnable(tap: tap, enable: true)
+                    MainActor.assumeIsolated {
+                        controller.eventTap.disabled(
+                            type, coordinator: controller.coordinator,
+                            setActive: controller.coordinator.setSnapEventTapActive
+                        )
+                        controller.resetInputSession()
                     }
+                    return Unmanaged.passUnretained(event)
+                }
+                guard MainActor.assumeIsolated({ controller.coordinator.isAccessibilityTrusted }) else {
                     return Unmanaged.passUnretained(event)
                 }
 
@@ -390,13 +432,23 @@ public final class WindowDragSnapController {
                     }
                 case .rightMouseDown:
                     let quartz = event.location
-                    MainActor.assumeIsolated {
-                        controller.handleOtherMouseOrEscapeForAssist(quartzPoint: quartz)
+                    let shouldSwallow = MainActor.assumeIsolated {
+                        controller.handleRightMouseDown(quartzPoint: quartz)
+                    }
+                    if shouldSwallow {
+                        return nil
+                    }
+                case .rightMouseUp:
+                    let shouldSwallow = MainActor.assumeIsolated {
+                        controller.consumeSwallowNextRightMouseUp()
+                    }
+                    if shouldSwallow {
+                        return nil
                     }
                 case .mouseMoved:
                     let quartz = event.location
                     MainActor.assumeIsolated {
-                        controller.handlePassiveMouseMoved(quartzPoint: quartz)
+                        controller.scheduleDividerProbe(at: quartz)
                     }
                 case .scrollWheel:
                     let delta = event.getDoubleValueField(.scrollWheelEventDeltaAxis1)
@@ -410,8 +462,11 @@ public final class WindowDragSnapController {
                 case .keyDown:
                     let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
                     if code == 53 {
-                        MainActor.assumeIsolated {
+                        let shouldSwallow = MainActor.assumeIsolated {
                             controller.handleEscapeKey()
+                        }
+                        if shouldSwallow {
+                            return nil
                         }
                     }
                 default:
@@ -421,18 +476,18 @@ public final class WindowDragSnapController {
             },
             userInfo: refcon
         ) else {
+            coordinator.setSnapEventTapActive(false)
+            coordinator.recordDiagnosticEvent(category: "snap_tap", detail: "CGEventTap unavailable")
+            installFallbackMonitors()
             return
         }
 
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
-        self.cgEventTap = tap
-        self.cgRunLoopSource = source
+        eventTap.install(tap)
+        coordinator.setSnapEventTapActive(true)
     }
 
     private func installFallbackMonitors() {
-        let mask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+        let mask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .keyDown]
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
             self?.handleFallbackNSEvent(event)
             return event
@@ -451,9 +506,7 @@ public final class WindowDragSnapController {
     }
 
     private func handleFallbackNSEvent(_ event: NSEvent) {
-        if cgEventTap != nil { return }
-        refreshEventTapIfTrusted()
-        guard cgEventTap == nil else { return }
+        guard coordinator.isAccessibilityTrusted, cgEventTap == nil else { return }
 
         let appKit = NSEvent.mouseLocation
         let quartz = CGPoint(x: appKit.x, y: DisplayGeometry.primaryScreenHeight() - appKit.y)
@@ -464,6 +517,12 @@ public final class WindowDragSnapController {
             handleLeftMouseDragged(quartzPoint: quartz)
         case .leftMouseUp:
             handleLeftMouseUp(quartzPoint: quartz, clickCount: event.clickCount)
+        case .rightMouseDown:
+            _ = handleRightMouseDown(quartzPoint: quartz)
+        case .keyDown:
+            if event.keyCode == 53 {
+                _ = handleEscapeKey()
+            }
         default:
             break
         }
@@ -483,10 +542,52 @@ public final class WindowDragSnapController {
         }
     }
 
-    private func handleEscapeKey() {
+    private func suppressSnapForCurrentDrag() {
+        let hadVisibleOrActive = (activeZone != nil || barScreen != nil || state.previewVisible || state.barVisible)
+        isSnapSuppressedForCurrentDrag = true
+        cancelPendingEdgeSnapShow()
+        cancelPendingTopBarShow()
+        activeZone = nil
+        activeScreen = nil
+        state.activeZone = nil
+        resetDragPreviewVisuals()
+        if hadVisibleOrActive {
+            performHaptic(.alignment)
+        }
+    }
+
+    private func consumeSwallowNextRightMouseUp() -> Bool {
+        let value = swallowNextRightMouseUp
+        swallowNextRightMouseUp = false
+        return value
+    }
+
+    @discardableResult
+    private func handleRightMouseDown(quartzPoint: CGPoint) -> Bool {
+        if isDraggingWindow {
+            suppressSnapForCurrentDrag()
+            swallowNextRightMouseUp = true
+            return true
+        }
+        handleOtherMouseOrEscapeForAssist(quartzPoint: quartzPoint)
+        return false
+    }
+
+    @discardableResult
+    private func handleEscapeKey() -> Bool {
+        if isDraggingWindow {
+            let shouldSwallow = !isSnapSuppressedForCurrentDrag
+                || activeZone != nil
+                || barScreen != nil
+                || edgeSnapShowWork != nil
+                || topBarShowWork != nil
+            suppressSnapForCurrentDrag()
+            return shouldSwallow
+        }
         if state.snapAssistVisible {
             hideSnapAssist()
         }
+        return false
     }
 
     private func handleScrollWhileDragging(delta: Double) {
@@ -539,7 +640,10 @@ public final class WindowDragSnapController {
         }
 
         hideDividerHandle()
+        cancelPendingEdgeSnapShow()
         resetDragPreviewVisuals()
+        isSnapSuppressedForCurrentDrag = false
+        swallowNextRightMouseUp = false
         candidateWindowNumber = 0
         candidatePID = 0
         candidateInitialFrame = .zero
@@ -556,7 +660,7 @@ public final class WindowDragSnapController {
 
         guard (coordinator.settings.windowDragSnapEnabled || coordinator.settings.splitAutoFillEnabled),
               coordinator.isAccessibilityTrusted,
-              !coordinator.isHotkeysSuspended
+              !coordinator.isGlobalInterceptionPaused
         else { return false }
 
         if clickCount == 2,
@@ -622,7 +726,7 @@ public final class WindowDragSnapController {
     private func handleLeftMouseDragged(quartzPoint: CGPoint) {
         guard (candidateWindowNumber != 0 || needsLazyDragCandidateLookup),
               coordinator.settings.windowDragSnapEnabled,
-              !coordinator.isHotkeysSuspended,
+              !coordinator.isGlobalInterceptionPaused,
               !isDraggingDivider
         else { return }
 
@@ -689,6 +793,19 @@ public final class WindowDragSnapController {
 
         let screens = cachedScreens.isEmpty ? DisplayGeometry.allScreens() : cachedScreens
         lastDragQuartz = quartzPoint
+
+        if isSnapSuppressedForCurrentDrag {
+            cancelPendingTopBarShow()
+            cancelPendingEdgeSnapShow()
+            if activeZone != nil || barScreen != nil {
+                activeZone = nil
+                activeScreen = nil
+                state.activeZone = nil
+                resetDragPreviewVisuals()
+            }
+            return
+        }
+
         guard let cursorScreen = DisplayGeometry.screen(containingQuartzPoint: quartzPoint, screens: screens) else {
             return
         }
@@ -714,6 +831,7 @@ public final class WindowDragSnapController {
                         let work = DispatchWorkItem { [weak self] in
                             guard let self,
                                   self.isDraggingWindow,
+                                  !self.isSnapSuppressedForCurrentDrag,
                                   self.barScreen == nil,
                                   self.coordinator.settings.windowDragSnapTopBarEnabled,
                                   DisplayGeometry.topSnapBarTriggerContains(quartzPoint: self.lastDragQuartz, on: targetScreen)
@@ -730,10 +848,10 @@ public final class WindowDragSnapController {
 
             if let activeBarScreen = barScreen {
                 let keepAliveExpanded = CGRect(
-                    x: barFrameQuartz.minX - 60,
+                    x: barFrameQuartz.minX - 28,
                     y: activeBarScreen.frameQuartz.minY,
-                    width: barFrameQuartz.width + 120,
-                    height: (barFrameQuartz.maxY - activeBarScreen.frameQuartz.minY) + 52
+                    width: barFrameQuartz.width + 56,
+                    height: (barFrameQuartz.maxY - activeBarScreen.frameQuartz.minY) + 24
                 )
                 if keepAliveExpanded.contains(quartzPoint) {
                     let elapsedSinceShow = ProcessInfo.processInfo.systemUptime - topBarShownUptime
@@ -756,25 +874,102 @@ public final class WindowDragSnapController {
             state.hoveredBarZone = barZone
         }
 
-        // Resolve final snap zone (Top Bar tile takes precedence over edge strip)
-        let projectedWindow = candidateInitialFrame.offsetBy(
-            dx: quartzPoint.x - downQuartz.x,
-            dy: quartzPoint.y - downQuartz.y
-        )
+        // Resolve final snap zone (Top Bar takes precedence over Cursor-Only 200pt edge strip)
+        func isLeftEdgeZone(_ zone: DisplayGeometry.WindowSnapZone) -> Bool {
+            zone.isLeftSide || zone == .topLeftQuarter || zone == .bottomLeftQuarter
+        }
+
         let resolvedZone: DisplayGeometry.WindowSnapZone?
         let resolvedScreen: DisplayGeometry.ScreenInfo?
         if let barZone, let barTargetScreen {
+            cancelPendingEdgeSnapShow()
             resolvedZone = barZone
             resolvedScreen = barTargetScreen
-        } else if let edgeZone = DisplayGeometry.windowDragEdgeSnapZone(
+        } else if barScreen != nil {
+            cancelPendingEdgeSnapShow()
+            resolvedZone = nil
+            resolvedScreen = nil
+        } else if let rawEdgeZone = DisplayGeometry.windowDragEdgeSnapZone(
             atQuartzPoint: quartzPoint,
             on: cursorScreen,
-            currentZone: activeZone,
-            windowFrameQuartz: projectedWindow
+            currentZone: activeZone
         ) {
-            resolvedZone = edgeZone
-            resolvedScreen = cursorScreen
+            let rawIsLeft = isLeftEdgeZone(rawEdgeZone)
+            let sameArmedSide: Bool = {
+                guard let activeZone, activeScreen?.id == cursorScreen.id else {
+                    return false
+                }
+                return isLeftEdgeZone(activeZone) == rawIsLeft
+            }()
+
+            if sameArmedSide {
+                cancelPendingEdgeSnapShow()
+                resolvedZone = rawEdgeZone
+                resolvedScreen = cursorScreen
+            } else {
+                resolvedZone = nil
+                resolvedScreen = nil
+                if let requiredDelay = DisplayGeometry.windowDragEdgeSnapTriggerDelay(
+                    atQuartzPoint: quartzPoint,
+                    dragStartQuartz: downQuartz,
+                    on: cursorScreen,
+                    allScreens: screens,
+                    edgeZone: rawEdgeZone
+                ) {
+                    let driftedWhileDwelling = requiredDelay >= 0.15
+                        && hypot(
+                            quartzPoint.x - edgeSnapPendingAnchorQuartz.x,
+                            quartzPoint.y - edgeSnapPendingAnchorQuartz.y
+                        ) > 28
+                    if edgeSnapShowWork == nil
+                        || edgeSnapPendingScreenID != cursorScreen.id
+                        || edgeSnapPendingIsLeft != rawIsLeft
+                        || requiredDelay + 0.005 < edgeSnapPendingDelay
+                        || driftedWhileDwelling {
+                        cancelPendingEdgeSnapShow()
+                        edgeSnapPendingScreenID = cursorScreen.id
+                        edgeSnapPendingIsLeft = rawIsLeft
+                        edgeSnapPendingDelay = requiredDelay
+                        edgeSnapPendingAnchorQuartz = quartzPoint
+                        let targetScreen = cursorScreen
+                        let work = DispatchWorkItem { [weak self] in
+                            guard let self,
+                                  self.isDraggingWindow,
+                                  !self.isSnapSuppressedForCurrentDrag,
+                                  self.barScreen == nil,
+                                  self.coordinator.settings.windowDragSnapEnabled
+                            else { return }
+                            let liveScreens = self.cachedScreens.isEmpty ? DisplayGeometry.allScreens() : self.cachedScreens
+                            guard DisplayGeometry.screen(containingQuartzPoint: self.lastDragQuartz, screens: liveScreens)?.id == targetScreen.id,
+                                  let confirmedZone = DisplayGeometry.windowDragEdgeSnapZone(
+                                      atQuartzPoint: self.lastDragQuartz,
+                                      on: targetScreen,
+                                      currentZone: self.activeZone
+                                  ),
+                                  isLeftEdgeZone(confirmedZone) == rawIsLeft
+                            else { return }
+                            self.cancelPendingEdgeSnapShow()
+                            self.activeZone = confirmedZone
+                            self.activeScreen = targetScreen
+                            self.state.activeZone = confirmedZone
+                            let targetFrame = DisplayGeometry.windowSnapFrameQuartz(
+                                for: confirmedZone,
+                                on: targetScreen,
+                                outerMargin: self.snapOuterMargin,
+                                splitGap: self.snapSplitGap
+                            )
+                            self.updatePreview(targetFrameQuartz: targetFrame, on: targetScreen)
+                            self.performHaptic(.alignment)
+                        }
+                        edgeSnapShowWork = work
+                        DispatchQueue.main.asyncAfter(deadline: .now() + requiredDelay, execute: work)
+                    }
+                } else {
+                    cancelPendingEdgeSnapShow()
+                }
+            }
         } else {
+            cancelPendingEdgeSnapShow()
             resolvedZone = nil
             resolvedScreen = nil
         }
@@ -804,17 +999,20 @@ public final class WindowDragSnapController {
     }
 
     private func executeDoubleClickFullScreenRestore(_ target: AXWindowController.FullScreenDoubleClickTarget) {
+        guard coordinator.isAccessibilityTrusted else { return }
         _ = AXWindowController.setFullScreen(false, of: target.window)
         performHaptic(.generic)
 
         let savedSize = (target.windowNumber != 0 ? fullScreenRestoreSizesByWindow.removeValue(forKey: target.windowNumber) : nil)
             ?? fullScreenRestoreSizesByPID.removeValue(forKey: target.pid)
 
+        let generation = inputGeneration
         let box = FullScreenRestoreBox()
         let delays: [TimeInterval] = [0.32, 0.52, 0.78, 1.05]
         for delay in delays {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                guard !box.didRestore, !AXWindowController.isFullScreen(target.window) else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.inputGeneration == generation, self.coordinator.isAccessibilityTrusted,
+                      !box.didRestore, !AXWindowController.isFullScreen(target.window) else { return }
                 box.didRestore = true
                 let vis = target.screen.visibleFrameQuartz
                 if let savedSize {
@@ -838,6 +1036,7 @@ public final class WindowDragSnapController {
     }
 
     private func executeDoubleClickComplementaryFill(_ dcFill: PendingDoubleClickFill) {
+        guard coordinator.isAccessibilityTrusted else { return }
         coordinator.onboardingSlotFillCount &+= 1
         let fillFrame = dcFill.target.fillFrameQuartz
         let vis = dcFill.screen.visibleFrameQuartz
@@ -917,11 +1116,14 @@ public final class WindowDragSnapController {
         let targetZone = activeZone
         let targetScreen = activeScreen
         let dragDist = hypot(quartzPoint.x - downQuartz.x, quartzPoint.y - downQuartz.y)
-        let allScreens = cachedScreens.isEmpty ? DisplayGeometry.allScreens() : cachedScreens
+        let dragScreens = cachedScreens
+        let generation = inputGeneration
         let dcFill = pendingDoubleClickFill
         pendingDoubleClickFill = nil
 
+        cancelPendingEdgeSnapShow()
         resetDragPreviewVisuals()
+        isSnapSuppressedForCurrentDrag = false
         candidateWindowNumber = 0
         candidatePID = 0
         candidateInitialFrame = .zero
@@ -961,7 +1163,8 @@ public final class WindowDragSnapController {
                 coordinator.clearPairedSplitGroup()
                 performHaptic(.generic)
 
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak coordinator] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in
+                    guard let self, self.inputGeneration == generation, self.coordinator.isAccessibilityTrusted else { return }
                     let liveFrame = AXWindowController.windowFrameQuartz(forWindowNumber: windowNum) ?? initialFrame
                     if let win = AXWindowController.window(for: pid, matchingFrameQuartz: liveFrame)
                         ?? AXWindowController.primaryWindow(for: pid) {
@@ -970,7 +1173,7 @@ public final class WindowDragSnapController {
                             return
                         }
                     }
-                    coordinator?.applyFrameToWindow(
+                    self.coordinator.applyFrameToWindow(
                         pid: pid,
                         frameQuartz: targetScreen.visibleFrameQuartz,
                         screenID: targetScreen.id,
@@ -1019,7 +1222,8 @@ public final class WindowDragSnapController {
             }
 
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self, weak coordinator] in
-                guard let self, let coordinator else { return }
+                guard let self, self.inputGeneration == generation,
+                      let coordinator, coordinator.isAccessibilityTrusted else { return }
                 let slotStatus = AXWindowController.detectComplementarySlotStatus(
                     primaryWindowNumber: windowNum,
                     primaryZone: targetZone,
@@ -1115,13 +1319,14 @@ public final class WindowDragSnapController {
             }
             guard sizeStillMatches else { return }
 
+            let allScreens = dragScreens.isEmpty ? DisplayGeometry.allScreens() : dragScreens
             let dropScreen = DisplayGeometry.screen(containingQuartzPoint: quartzPoint, screens: allScreens)
                 ?? coordinator.resolvedScreen()
                 ?? allScreens.first
             guard let dropScreen else { return }
 
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) { [weak coordinator] in
-                guard let coordinator else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) { [weak self, weak coordinator] in
+                guard self?.inputGeneration == generation, let coordinator, coordinator.isAccessibilityTrusted else { return }
                 let latestFrame = AXWindowController.windowFrameQuartz(forWindowNumber: windowNum) ?? initialFrame
                 let vis = dropScreen.visibleFrameQuartz
                 let restoreW = min(vis.width, max(240, record.preSnapSize.width))
@@ -1507,12 +1712,24 @@ public final class WindowDragSnapController {
         return newPair
     }
 
+    // Divider detection queries WindowServer. Return the input event before doing that work.
+    private func scheduleDividerProbe(at point: CGPoint) {
+        let scheduled = pendingDividerProbe != nil
+        pendingDividerProbe = point
+        guard !scheduled else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let latest = self.pendingDividerProbe else { return }
+            self.pendingDividerProbe = nil
+            self.handlePassiveMouseMoved(quartzPoint: latest)
+        }
+    }
+
     private func handlePassiveMouseMoved(quartzPoint: CGPoint) {
         guard !isDraggingWindow,
               !isDraggingDivider,
               !state.snapAssistVisible,
               coordinator.isAccessibilityTrusted,
-              !coordinator.isHotkeysSuspended
+              !coordinator.isGlobalInterceptionPaused
         else {
             if !isDraggingDivider && dividerHandlePanel.isVisible {
                 let ptAppKit = appKitPoint(fromQuartz: quartzPoint)
@@ -1794,7 +2011,17 @@ public final class WindowDragSnapController {
         dividerGuidePanel.orderOut(nil)
     }
 
+    private func cancelPendingEdgeSnapShow() {
+        edgeSnapShowWork?.cancel()
+        edgeSnapShowWork = nil
+        edgeSnapPendingScreenID = nil
+        edgeSnapPendingIsLeft = nil
+        edgeSnapPendingDelay = .infinity
+        edgeSnapPendingAnchorQuartz = .zero
+    }
+
     private func resetDragPreviewVisuals() {
+        cancelPendingEdgeSnapShow()
         hideTopSnapBar()
         hidePreview()
     }
@@ -1895,6 +2122,7 @@ public final class WindowDragSnapController {
         guard active else {
             isOnboardingTopBarDemoActive = false
             if !isDraggingWindow {
+                cancelPendingEdgeSnapShow()
                 cancelPendingTopBarShow()
                 topBarHideWork?.cancel()
                 topBarHideWork = nil
@@ -2029,7 +2257,32 @@ public final class WindowDragSnapController {
                 previewPanel.alphaValue = 1
                 previewPanel.orderFrontRegardless()
             } else {
-                state.previewTargetRectLocal = localRect.insetBy(dx: localRect.width * 0.035, dy: localRect.height * 0.035)
+                let initialRect: CGRect
+                if let zone = state.activeZone {
+                    let isLeft = zone.isLeftSide || zone == .topLeftQuarter || zone == .bottomLeftQuarter
+                    let isRight = zone.isRightSide || zone == .topRightQuarter || zone == .bottomRightQuarter
+                    if isLeft {
+                        initialRect = CGRect(
+                            x: localRect.minX,
+                            y: localRect.minY + localRect.height * 0.02,
+                            width: max(24, localRect.width * 0.88),
+                            height: localRect.height * 0.96
+                        )
+                    } else if isRight {
+                        let startW = max(24, localRect.width * 0.88)
+                        initialRect = CGRect(
+                            x: localRect.maxX - startW,
+                            y: localRect.minY + localRect.height * 0.02,
+                            width: startW,
+                            height: localRect.height * 0.96
+                        )
+                    } else {
+                        initialRect = localRect.insetBy(dx: localRect.width * 0.035, dy: localRect.height * 0.035)
+                    }
+                } else {
+                    initialRect = localRect.insetBy(dx: localRect.width * 0.035, dy: localRect.height * 0.035)
+                }
+                state.previewTargetRectLocal = initialRect
                 state.previewVisible = false
                 previewPanel.alphaValue = 1
                 previewPanel.orderFrontRegardless()
@@ -2227,50 +2480,12 @@ private struct WindowDragTopSnapBarView: View {
 
     @ViewBuilder
     private func barShell(isDark: Bool, isObsidian: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        let frost = coordinator.settings.clampedGlassOpacity
-        let layers = StageSettings.glassLayerOpacities(forFrost: frost)
-        let rim = StageSettings.glassRimMetrics(forFrost: frost, isDark: isDark)
-
-        ZStack {
-            if isObsidian {
-                shape.fill(Color.black.opacity(0.88))
-                shape
-                    .inset(by: 0.4)
-                    .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
-            } else {
-                shape.fill(.ultraThinMaterial)
-                shape.fill(
-                    LinearGradient(
-                        colors: isDark
-                            ? NocturnalGlassPalette.glassBodySheenColors(tintVeil: layers.tintVeil)
-                            : [
-                                Color.white.opacity(0.22 + layers.tintVeil * 0.44),
-                                Color.white.opacity(0.08 + layers.tintVeil * 0.24),
-                                Color.white.opacity(0.16 + layers.tintVeil * 0.34)
-                            ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                shape
-                    .inset(by: 0.6)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(isDark ? rim.specularPeakAlpha : 0.86),
-                                Color.white.opacity(isDark ? rim.specularMidAlpha : 0.22)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1.0
-                    )
-                shape
-                    .inset(by: 0.2)
-                    .strokeBorder(Color.black.opacity(rim.outerContactAlpha), lineWidth: 0.5)
-            }
-        }
+        iRingRoundedGlassSurface(
+            cornerRadius: 20,
+            theme: isObsidian ? .obsidian : .appleGlass,
+            glassOpacity: coordinator.settings.clampedGlassOpacity,
+            isCompanion: false
+        )
         .shadow(color: .black.opacity(isDark || isObsidian ? 0.44 : 0.18), radius: 18, y: 7)
     }
 
@@ -2382,21 +2597,19 @@ private struct WindowDragTopSnapBarView: View {
     private func captionPill(text: String, isDark: Bool, isObsidian: Bool) -> some View {
         Text(text)
             .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(isObsidian ? Color.white.opacity(0.92) : Color.primary)
+            .foregroundStyle(iRingDesignTokens.inkPrimary(dark: isObsidian || isDark))
             .lineLimit(1)
             .padding(.horizontal, 10)
             .padding(.vertical, 3.5)
-            .background(
-                Capsule()
-                    .fill(isObsidian ? AnyShapeStyle(Color.black.opacity(0.84)) : AnyShapeStyle(.ultraThinMaterial))
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        Color.white.opacity(isObsidian ? 0.22 : (isDark ? 0.24 : 0.76)),
-                        lineWidth: 0.75
-                    )
-            )
+            .background {
+                iRingRoundedGlassSurface(
+                    cornerRadius: 999,
+                    theme: isObsidian ? .obsidian : .appleGlass,
+                    glassOpacity: coordinator.settings.clampedGlassOpacity,
+                    isCompanion: true
+                )
+            }
+            .clipShape(Capsule())
             .shadow(color: .black.opacity(0.20), radius: 8, y: 3)
             .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .top)))
     }

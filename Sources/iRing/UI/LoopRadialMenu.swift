@@ -185,6 +185,16 @@ public final class LoopRadialState: ObservableObject {
     @Published public var pendingFillFrameQuartz: CGRect? = nil
     @Published public var customWindowScale: CGFloat = 1.0
     @Published public var isResizeModifierActiveUI: Bool = false
+    @Published public var quickQuitFlashBundleID: String? = nil
+    @Published public var sessionQuitBundleIDs: Set<String> = []
+    @Published public var selectedAppWindows: [AppWindowItem] = []
+    @Published public var selectedAppWindowIndex: Int? = nil
+
+    public var activeSelectedWindowItem: AppWindowItem? {
+        guard let idx = selectedAppWindowIndex,
+              idx >= 0, idx < selectedAppWindows.count else { return nil }
+        return selectedAppWindows[idx]
+    }
 
     public init() {}
 }
@@ -242,8 +252,8 @@ public final class LoopRadialController {
 
     nonisolated(unsafe) private var localMonitor: Any?
     nonisolated(unsafe) private var globalMonitor: Any?
-    nonisolated(unsafe) private var cgEventTap: CFMachPort?
-    nonisolated(unsafe) private var cgRunLoopSource: CFRunLoopSource?
+    private let eventTap = SessionEventTap()
+    private var cgEventTap: CFMachPort? { eventTap.port }
 
     private var triggerSource: ActiveTriggerSource = .none
     private var isHoldingTrigger = false
@@ -276,6 +286,11 @@ public final class LoopRadialController {
     private var scrollAccumulator: CGFloat = 0
     private var lastScrollStepUptime: TimeInterval = 0
     private let deadzoneRadius: CGFloat = 22
+    private let windowSpotlight = WindowSpotlightOverlayController()
+    private var selectedAppAXWindowsByID: [String: AXUIElement] = [:]
+    private var inspectedRingBundleID: String? = nil
+    private var ringWindowScrollAccumulator: CGFloat = 0
+    private var lastRingWindowScrollUptime: TimeInterval = 0
 
     public init(coordinator: StageCoordinator) {
         self.coordinator = coordinator
@@ -304,7 +319,6 @@ public final class LoopRadialController {
             self?.handleSplitHotkeyReleased()
         }
 
-        installMonitors()
         refreshEventTapIfTrusted()
     }
 
@@ -312,12 +326,6 @@ public final class LoopRadialController {
         sessionWatchdogTimer?.invalidate()
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
-        if let tap = cgEventTap {
-            CGEvent.tapEnable(tap: tap, enable: false)
-        }
-        if let source = cgRunLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-        }
     }
 
     private static func makeHost<V: View>(_ view: V) -> NSView {
@@ -342,12 +350,12 @@ public final class LoopRadialController {
         anchorAppKit: CGPoint,
         excludingBundleID: String? = nil
     ) {
+        guard coordinator.isAccessibilityTrusted else { return }
         coordinator.onCursorIslandDismissRequested?()
         coordinator.onSnapOverlaysDismissRequested?()
         if triggerSource != .none || state.isVisible {
             endTriggerSession(commit: false)
         }
-        refreshEventTapIfTrusted()
         prepareTriggerSnapshot()
         downMouseAppKit = anchorAppKit
         lastPointerAppKit = anchorAppKit
@@ -373,8 +381,26 @@ public final class LoopRadialController {
         updatePreview()
     }
 
+    func stopInputMonitoring() {
+        eventTap.invalidate()
+        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+        if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
+        localMonitor = nil
+        globalMonitor = nil
+        coordinator.setLoopEventTapActive(false)
+        resetInputSession()
+    }
+
+    private func resetInputSession() {
+        cancelSessionIfNeeded()
+        swallowNextRightMouseUp = false
+        swallowRightMouseUpDeadline = 0
+        splitDoubleTapArmedKeyCode = nil
+        lastSplitTapUpUptime = 0
+    }
+
     public func refreshEventTapIfTrusted() {
-        guard cgEventTap == nil, AXWindowController.isAccessibilityTrusted(promptIfNeeded: false) else { return }
+        guard coordinator.isAccessibilityTrusted, cgEventTap == nil, localMonitor == nil else { return }
         let eventTypes: [CGEventType] = [
             .otherMouseDown, .otherMouseDragged, .otherMouseUp,
             .rightMouseDown, .rightMouseDragged, .rightMouseUp,
@@ -393,9 +419,16 @@ public final class LoopRadialController {
                 let controller = Unmanaged<LoopRadialController>.fromOpaque(refcon).takeUnretainedValue()
 
                 if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                    if let tap = controller.cgEventTap {
-                        CGEvent.tapEnable(tap: tap, enable: true)
+                    MainActor.assumeIsolated {
+                        controller.eventTap.disabled(
+                            type, coordinator: controller.coordinator,
+                            setActive: controller.coordinator.setLoopEventTapActive
+                        )
+                        controller.resetInputSession()
                     }
+                    return Unmanaged.passUnretained(event)
+                }
+                guard MainActor.assumeIsolated({ controller.coordinator.isAccessibilityTrusted }) else {
                     return Unmanaged.passUnretained(event)
                 }
 
@@ -484,13 +517,33 @@ public final class LoopRadialController {
 
                 case .scrollWheel:
                     let nsFlags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
-                    let (delta, precise) = LoopRadialController.extractScrollDelta(from: event)
+                    let scrollInfo = LoopRadialController.extractScrollEventComponents(from: event)
+                    if controller.tapHandleCursorIslandScroll(
+                        rawDX: scrollInfo.rawDX,
+                        rawDY: scrollInfo.rawDY,
+                        precise: scrollInfo.precise,
+                        isDirectionInverted: scrollInfo.isDirectionInverted,
+                        isMomentum: scrollInfo.isMomentum,
+                        isBegan: scrollInfo.isBegan,
+                        flags: nsFlags
+                    ) {
+                        return nil
+                    }
                     if controller.tapSessionActive() {
                         DispatchQueue.main.async {
-                            controller.handleScroll(delta: delta, precise: precise, flags: nsFlags)
+                            controller.handleRingScrollComponents(
+                                rawDX: scrollInfo.rawDX,
+                                rawDY: scrollInfo.rawDY,
+                                precise: scrollInfo.precise,
+                                isDirectionInverted: scrollInfo.isDirectionInverted,
+                                isMomentum: scrollInfo.isMomentum,
+                                isBegan: scrollInfo.isBegan,
+                                flags: nsFlags
+                            )
                         }
                         return nil
                     } else if controller.tapShouldStartOptionScrollSplit(flags: nsFlags) {
+                        let (delta, precise) = LoopRadialController.extractScrollDelta(from: event)
                         DispatchQueue.main.async {
                             controller.beginOptionScrollSplitSession(delta: delta, precise: precise)
                         }
@@ -507,8 +560,18 @@ public final class LoopRadialController {
                         return nil
                     }
                     if controller.tapSessionActive() {
-                        guard [48, 53, 36, 49, 123, 124, 125, 126].contains(code) else {
+                        let handledKeys = [12, 48, 53, 36, 49, 123, 124, 125, 126]
+                        guard handledKeys.contains(code) else {
                             return Unmanaged.passUnretained(event)
+                        }
+                        if code == 12 {
+                            let mods = nsFlags.intersection([.control, .option, .command])
+                            guard mods.isEmpty, controller.tapShouldConsumeQuickQuitKey() else {
+                                return Unmanaged.passUnretained(event)
+                            }
+                            if isAutoRepeat { return nil }
+                            DispatchQueue.main.async { controller.handleKey(code) }
+                            return nil
                         }
                         if code == 48 && isAutoRepeat {
                             return nil
@@ -536,18 +599,18 @@ public final class LoopRadialController {
             },
             userInfo: refcon
         ) else {
+            coordinator.setLoopEventTapActive(false)
+            coordinator.recordDiagnosticEvent(category: "loop_tap", detail: "CGEventTap unavailable")
+            installMonitors()
             return
         }
 
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
-        self.cgEventTap = tap
-        self.cgRunLoopSource = source
+        eventTap.install(tap)
+        coordinator.setLoopEventTapActive(true)
     }
 
     private func tapShouldStartOtherMouseDown(buttonNumber: Int, flags: NSEvent.ModifierFlags) -> TriggerStartKind {
-        guard !coordinator.isHotkeysSuspended else { return .none }
+        guard !coordinator.isGlobalInterceptionPaused else { return .none }
         // Check dedicated Split Mouse Trigger FIRST so e.g. ⌥ + middle-click launches Split Ring
         // instead of App Switcher when radialTrigger is plain middleClickDrag.
         switch coordinator.settings.splitMouseTrigger {
@@ -595,7 +658,7 @@ public final class LoopRadialController {
     }
 
     private func tapShouldStartRightMouseDown(flags: NSEvent.ModifierFlags) -> TriggerStartKind {
-        guard !coordinator.isHotkeysSuspended else { return .none }
+        guard !coordinator.isGlobalInterceptionPaused else { return .none }
         switch coordinator.settings.splitMouseTrigger {
         case .optionRight:
             if flags.contains(.option) {
@@ -811,10 +874,39 @@ public final class LoopRadialController {
         }
     }
 
+    private nonisolated func tapHandleCursorIslandScroll(
+        rawDX: CGFloat,
+        rawDY: CGFloat,
+        precise: Bool,
+        isDirectionInverted: Bool,
+        isMomentum: Bool,
+        isBegan: Bool,
+        flags: NSEvent.ModifierFlags
+    ) -> Bool {
+        MainActor.assumeIsolated {
+            guard coordinator.isCursorIslandVisible else { return false }
+            return coordinator.onCursorIslandScrollEvent?(
+                rawDX,
+                rawDY,
+                precise,
+                isDirectionInverted,
+                isMomentum,
+                isBegan,
+                flags
+            ) ?? false
+        }
+    }
+
+    private nonisolated func tapShouldConsumeQuickQuitKey() -> Bool {
+        MainActor.assumeIsolated {
+            state.isVisible && state.mode == .appSwitcher && state.selectedIndex != nil
+        }
+    }
+
     private nonisolated func tapShouldPromotePendingHoldToCursorIsland(keyCode: Int, isAutoRepeat: Bool, flags: NSEvent.ModifierFlags) -> Bool {
         MainActor.assumeIsolated {
             guard !state.isVisible,
-                  !coordinator.isHotkeysSuspended,
+                  !coordinator.isGlobalInterceptionPaused,
                   case .modifierHold = triggerSource,
                   let shortcut = coordinator.settings.effectiveCursorIslandShortcut,
                   UInt32(keyCode) == shortcut.keyCode,
@@ -833,7 +925,7 @@ public final class LoopRadialController {
         MainActor.assumeIsolated {
             guard keyCode == 48,
                   !state.isVisible,
-                  !coordinator.isHotkeysSuspended,
+                  !coordinator.isGlobalInterceptionPaused,
                   !isOptionTabAlreadyBoundByCustomHotkey(),
                   flags.intersection([.control, .option, .shift, .command]) == .option
             else { return false }
@@ -850,7 +942,7 @@ public final class LoopRadialController {
             guard keyCode == 48,
                   !state.isVisible,
                   triggerSource == .none,
-                  !coordinator.isHotkeysSuspended,
+                  !coordinator.isGlobalInterceptionPaused,
                   !isOptionTabAlreadyBoundByCustomHotkey(),
                   flags.intersection([.control, .option, .shift, .command]) == .option
             else { return false }
@@ -898,11 +990,11 @@ public final class LoopRadialController {
         return mask
     }
 
-    private static func extractScrollDelta(from event: CGEvent) -> (delta: CGFloat, precise: Bool) {
+    private static func extractScrollEventComponents(from event: CGEvent) -> (rawDX: CGFloat, rawDY: CGFloat, precise: Bool, isDirectionInverted: Bool, isMomentum: Bool, isBegan: Bool) {
         let precise = event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0
-        let rawDelta: CGFloat
+        let dx: CGFloat
+        let dy: CGFloat
         if precise {
-            // PointDelta fields in CoreGraphics are integers, not doubles; fixed-pt serves as fallback.
             var d1 = CGFloat(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1))
             if d1 == 0 {
                 d1 = CGFloat(event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1))
@@ -911,7 +1003,8 @@ public final class LoopRadialController {
             if d2 == 0 {
                 d2 = CGFloat(event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2))
             }
-            rawDelta = abs(d1) >= abs(d2) ? d1 : d2
+            dy = d1
+            dx = d2
         } else {
             var d1 = CGFloat(event.getIntegerValueField(.scrollWheelEventDeltaAxis1))
             if d1 == 0 {
@@ -921,10 +1014,19 @@ public final class LoopRadialController {
             if d2 == 0 {
                 d2 = CGFloat(event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2))
             }
-            rawDelta = abs(d1) >= abs(d2) ? d1 : d2
+            dy = d1
+            dx = d2
         }
+        let isMomentum = event.getIntegerValueField(.scrollWheelEventMomentumPhase) != 0
+        let isBegan = event.getIntegerValueField(.scrollWheelEventScrollPhase) == 1
         let inverted = NSEvent(cgEvent: event)?.isDirectionInvertedFromDevice ?? false
-        return (inverted ? -rawDelta : rawDelta, precise)
+        return (dx, dy, precise, inverted, isMomentum, isBegan)
+    }
+
+    private static func extractScrollDelta(from event: CGEvent) -> (delta: CGFloat, precise: Bool) {
+        let c = extractScrollEventComponents(from: event)
+        let raw = abs(c.rawDY) >= abs(c.rawDX) ? c.rawDY : c.rawDX
+        return (c.isDirectionInverted ? -raw : raw, c.precise)
     }
 
     private func isResizeModifierActive(flags: NSEvent.ModifierFlags = NSEvent.modifierFlags) -> Bool {
@@ -1034,11 +1136,11 @@ public final class LoopRadialController {
     }
 
     private func handleMouseEvent(_ event: NSEvent) {
+        guard coordinator.isAccessibilityTrusted else { return }
         switch event.type {
         case .otherMouseDown, .rightMouseDown:
             if cgEventTap != nil, (event.type == .rightMouseDown || event.buttonNumber >= 2) { return }
-            refreshEventTapIfTrusted()
-            guard !coordinator.isHotkeysSuspended else { return }
+            guard !coordinator.isGlobalInterceptionPaused else { return }
             switch matchesTrigger(event) {
             case .splitLayout(let btn):
                 preemptPendingModifierHoldForMouseTrigger()
@@ -1090,6 +1192,13 @@ public final class LoopRadialController {
                 return
             }
             if state.isVisible && (isHoldingTrigger || isKeyboardLatched) {
+                if code == 12 {
+                    let mods = event.modifierFlags.intersection([.control, .option, .command])
+                    if mods.isEmpty && !event.isARepeat && tapShouldConsumeQuickQuitKey() {
+                        handleKey(code)
+                    }
+                    return
+                }
                 if !(code == 48 && event.isARepeat) {
                     handleKey(code)
                 }
@@ -1117,13 +1226,32 @@ public final class LoopRadialController {
 
         case .scrollWheel:
             guard cgEventTap == nil else { return }
-            let rawDelta = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
-                ? event.scrollingDeltaY
-                : event.scrollingDeltaX
-            let delta = event.isDirectionInvertedFromDevice ? -rawDelta : rawDelta
+            if tapHandleCursorIslandScroll(
+                rawDX: event.scrollingDeltaX,
+                rawDY: event.scrollingDeltaY,
+                precise: event.hasPreciseScrollingDeltas,
+                isDirectionInverted: event.isDirectionInvertedFromDevice,
+                isMomentum: !event.momentumPhase.isEmpty,
+                isBegan: event.phase.contains(.began),
+                flags: event.modifierFlags
+            ) {
+                return
+            }
             if (isHoldingTrigger || isKeyboardLatched), state.isVisible {
-                handleScroll(delta: delta, precise: event.hasPreciseScrollingDeltas, flags: event.modifierFlags)
+                handleRingScrollComponents(
+                    rawDX: event.scrollingDeltaX,
+                    rawDY: event.scrollingDeltaY,
+                    precise: event.hasPreciseScrollingDeltas,
+                    isDirectionInverted: event.isDirectionInvertedFromDevice,
+                    isMomentum: !event.momentumPhase.isEmpty,
+                    isBegan: event.phase.contains(.began),
+                    flags: event.modifierFlags
+                )
             } else if tapShouldStartOptionScrollSplit(flags: event.modifierFlags) {
+                let rawDelta = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
+                    ? event.scrollingDeltaY
+                    : event.scrollingDeltaX
+                let delta = event.isDirectionInvertedFromDevice ? -rawDelta : rawDelta
                 beginOptionScrollSplitSession(delta: delta, precise: event.hasPreciseScrollingDeltas)
             } else {
                 _ = tapCancelPendingModifierHoldIfNeeded()
@@ -1168,6 +1296,7 @@ public final class LoopRadialController {
         state.customWindowScale = 1.0
         state.isResizeModifierActiveUI = false
         state.layoutTarget = .stage
+        clearRingWindowSelection(hideSpotlight: false)
     }
 
     private func configureSplitCursorHitTest() {
@@ -1200,7 +1329,7 @@ public final class LoopRadialController {
     }
 
     private func beginSplitMouseSession(buttonNumber: Int) {
-        guard triggerSource == .none, !coordinator.isHotkeysSuspended else { return }
+        guard triggerSource == .none, !coordinator.isGlobalInterceptionPaused else { return }
         coordinator.onCursorIslandDismissRequested?()
         triggerSource = .mouse(buttonNumber: buttonNumber)
         isHoldingTrigger = true
@@ -1214,7 +1343,7 @@ public final class LoopRadialController {
     }
 
     private func beginOptionTabSession() {
-        guard triggerSource == .none, !coordinator.isHotkeysSuspended else { return }
+        guard triggerSource == .none, !coordinator.isGlobalInterceptionPaused else { return }
         coordinator.onCursorIslandDismissRequested?()
         triggerSource = .optionTabSplit
         isHoldingTrigger = true
@@ -1233,7 +1362,7 @@ public final class LoopRadialController {
     }
 
     private func beginOptionScrollSplitSession(delta: CGFloat, precise: Bool) {
-        guard triggerSource == .none, !coordinator.isHotkeysSuspended else { return }
+        guard triggerSource == .none, !coordinator.isGlobalInterceptionPaused else { return }
         triggerSource = .optionScrollSplit
         isHoldingTrigger = true
         isKeyboardLatched = false
@@ -1246,7 +1375,7 @@ public final class LoopRadialController {
     }
 
     private func beginTriggerSession(buttonNumber: Int) {
-        guard triggerSource == .none, !coordinator.isHotkeysSuspended else { return }
+        guard triggerSource == .none, !coordinator.isGlobalInterceptionPaused else { return }
         coordinator.onCursorIslandDismissRequested?()
         triggerSource = .mouse(buttonNumber: buttonNumber)
         isHoldingTrigger = true
@@ -1268,7 +1397,6 @@ public final class LoopRadialController {
     }
 
     private func handleKeyboardComboPressed() {
-        refreshEventTapIfTrusted()
         if state.isVisible && isKeyboardLatched {
             endTriggerSession(commit: state.selectedIndex != nil)
             return
@@ -1276,7 +1404,7 @@ public final class LoopRadialController {
         if case .modifierHold = triggerSource, !state.isVisible {
             endTriggerSession(commit: false)
         }
-        guard triggerSource == .none, !coordinator.isHotkeysSuspended else { return }
+        guard triggerSource == .none, !coordinator.isGlobalInterceptionPaused else { return }
         coordinator.onCursorIslandDismissRequested?()
         triggerSource = .keyboardCombo
         isHoldingTrigger = true
@@ -1306,7 +1434,6 @@ public final class LoopRadialController {
     }
 
     private func handleSplitHotkeyPressed() {
-        refreshEventTapIfTrusted()
         if state.isVisible && isKeyboardLatched && state.mode == .splitLayout {
             endTriggerSession(commit: true)
             return
@@ -1314,7 +1441,7 @@ public final class LoopRadialController {
         if case .modifierHold = triggerSource, !state.isVisible {
             endTriggerSession(commit: false)
         }
-        guard triggerSource == .none, !coordinator.isHotkeysSuspended else { return }
+        guard triggerSource == .none, !coordinator.isGlobalInterceptionPaused else { return }
         coordinator.onCursorIslandDismissRequested?()
         triggerSource = .splitHotkey
         isHoldingTrigger = true
@@ -1361,6 +1488,7 @@ public final class LoopRadialController {
     }
 
     private func enterSplitRingMode(targetApp: StageAppItem?) {
+        clearRingWindowSelection(hideSpotlight: true)
         let speed = coordinator.settings.ringAnimationSpeed
         let anim: Animation? = speed.isInstant ? nil : .spring(response: max(0.16, speed.ringSpringResponse), dampingFraction: 0.78)
         withAnimation(anim) {
@@ -1375,6 +1503,11 @@ public final class LoopRadialController {
         }
         updateSplitSelection(for: lastPointerAppKit ?? NSEvent.mouseLocation)
         performHaptic(.generic)
+        let gen = sessionGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+            guard let self, self.sessionGeneration == gen, self.state.isVisible else { return }
+            self.coordinator.refreshRuntimeInfo()
+        }
     }
 
     private func toggleSplitRingMode() {
@@ -1506,7 +1639,7 @@ public final class LoopRadialController {
         }
 
         guard triggerSource == .none,
-              !coordinator.isHotkeysSuspended,
+              !coordinator.isGlobalInterceptionPaused,
               !coordinator.isCursorIslandVisible
         else { return }
 
@@ -1521,7 +1654,6 @@ public final class LoopRadialController {
                 if lastSplitTapKeyCode == keyCode && (now - lastSplitTapUpUptime) <= 0.38 {
                     lastSplitTapUpUptime = 0
                     splitDoubleTapArmedKeyCode = nil
-                    refreshEventTapIfTrusted()
                     triggerSource = .modifierHold(key: splitKey, isSplit: true)
                     isHoldingTrigger = true
                     isKeyboardLatched = false
@@ -1538,7 +1670,6 @@ public final class LoopRadialController {
                 }
             }
 
-            refreshEventTapIfTrusted()
             triggerSource = .modifierHold(key: splitKey, isSplit: true)
             isHoldingTrigger = true
             isKeyboardLatched = false
@@ -1561,7 +1692,6 @@ public final class LoopRadialController {
         let modKey = coordinator.settings.radialModifierKey
         guard matchesModifierHoldStart(modKey, flags: flags, keyCode: keyCode) else { return }
 
-        refreshEventTapIfTrusted()
         triggerSource = .modifierHold(key: modKey, isSplit: false)
         isHoldingTrigger = true
         isKeyboardLatched = false
@@ -1585,6 +1715,8 @@ public final class LoopRadialController {
     private func revealRing(centeredNear anchorAppKit: CGPoint) {
         coordinator.onCursorIslandDismissRequested?()
         coordinator.onSnapOverlaysDismissRequested?()
+        state.quickQuitFlashBundleID = nil
+        state.sessionQuitBundleIDs.removeAll()
         ringHideWork?.cancel()
         ringHideWork = nil
         let panelSize = LoopArtworkMetrics.panelSize(for: coordinator.settings)
@@ -1623,6 +1755,11 @@ public final class LoopRadialController {
         state.isResizeModifierActiveUI = resizeActive
         lastResizePointerAppKit = resizeActive ? (lastPointerAppKit ?? NSEvent.mouseLocation) : nil
         performHaptic(.generic)
+        let gen = sessionGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+            guard let self, self.sessionGeneration == gen, self.state.isVisible else { return }
+            self.coordinator.refreshRuntimeInfo()
+        }
     }
 
     func appKitPoint(fromQuartz p: CGPoint) -> CGPoint {
@@ -1717,6 +1854,8 @@ public final class LoopRadialController {
                 state.selectedIndex = result.index
             }
         }
+        clearRingWindowSelection(hideSpotlight: true)
+        preloadSelectedAppWindowsIfMultiWindow()
         updatePreview()
     }
 
@@ -1766,6 +1905,147 @@ public final class LoopRadialController {
         if delta > 180 { delta -= 360 }
         if delta < -180 { delta += 360 }
         return current + delta
+    }
+
+    private func clearRingWindowSelection(hideSpotlight: Bool = true) {
+        selectedAppAXWindowsByID.removeAll()
+        inspectedRingBundleID = nil
+        ringWindowScrollAccumulator = 0
+        lastRingWindowScrollUptime = 0
+        state.selectedAppWindows = []
+        state.selectedAppWindowIndex = nil
+        if hideSpotlight {
+            windowSpotlight.hide(animated: true)
+        }
+    }
+
+    private func selectedAppForRing() -> StageAppItem? {
+        guard state.mode == .appSwitcher, let idx = state.selectedIndex else { return nil }
+        let apps = state.sessionApps.isEmpty ? coordinator.radialDisplayedApps : state.sessionApps
+        guard idx >= 0, idx < apps.count else { return nil }
+        return apps[idx]
+    }
+
+    private func preloadSelectedAppWindowsIfMultiWindow() {
+        guard let item = selectedAppForRing() else { return }
+        let knownCount = coordinator.runtimeInfo[item.bundleIdentifier]?.windowCount ?? 0
+        guard knownCount >= 2 else { return }
+        _ = ensureSelectedAppWindowsLoaded(for: item)
+    }
+
+    @discardableResult
+    private func ensureSelectedAppWindowsLoaded(for item: StageAppItem) -> [AppWindowItem] {
+        let bid = item.bundleIdentifier
+        if inspectedRingBundleID == bid {
+            return state.selectedAppWindows
+        }
+        inspectedRingBundleID = bid
+        selectedAppAXWindowsByID.removeAll()
+        state.selectedAppWindowIndex = nil
+
+        guard let pid = coordinator.runtimeInfo[bid]?.pid
+            ?? AXWindowController.runningApp(bundleIdentifier: bid)?.processIdentifier
+        else {
+            state.selectedAppWindows = []
+            return []
+        }
+
+        let inspected = AXWindowController.listAppWindows(for: pid, bundleID: bid, appName: item.displayName)
+        coordinator.updateCachedWindowCount(bundleID: bid, count: inspected.count)
+        var axMap: [String: AXUIElement] = [:]
+        var list: [AppWindowItem] = []
+        for entry in inspected {
+            axMap[entry.item.id] = entry.axElement
+            list.append(entry.item)
+        }
+        selectedAppAXWindowsByID = axMap
+        state.selectedAppWindows = list
+        return list
+    }
+
+    private func updateRingWindowSpotlight(for win: AppWindowItem?) {
+        guard let win, !win.isMinimized, win.frameQuartz.width > 40, win.frameQuartz.height > 40 else {
+            windowSpotlight.hide(animated: true)
+            return
+        }
+        let isDark: Bool = switch coordinator.settings.appearanceMode {
+        case .dark: true
+        case .light: false
+        case .system: NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
+        windowSpotlight.show(frameQuartz: win.frameQuartz, isDark: isDark)
+    }
+
+    func handleRingScrollComponents(
+        rawDX: CGFloat,
+        rawDY: CGFloat,
+        precise: Bool,
+        isDirectionInverted: Bool,
+        isMomentum: Bool,
+        isBegan: Bool,
+        flags: NSEvent.ModifierFlags
+    ) {
+        guard (isHoldingTrigger || isKeyboardLatched), state.isVisible else { return }
+
+        if state.mode == .appSwitcher && state.pendingFillFrameQuartz == nil && !flags.contains(.command) {
+            if state.selectedIndex == nil {
+                let apps = state.sessionApps.isEmpty ? coordinator.radialDisplayedApps : state.sessionApps
+                if let idx = DisplayGeometry.radialSelectedIndex(
+                    from: ringCenterAppKit,
+                    to: lastPointerAppKit ?? NSEvent.mouseLocation,
+                    itemCount: apps.count,
+                    deadzoneRadius: deadzoneRadius
+                ).index {
+                    state.selectedIndex = idx
+                }
+            }
+            if let item = selectedAppForRing() {
+                let wins = ensureSelectedAppWindowsLoaded(for: item)
+                if wins.count >= 2 {
+                    if isMomentum { return }
+                    let isHorizontal = abs(rawDX) > abs(rawDY)
+                    let raw = isHorizontal ? rawDX : rawDY
+                    if precise {
+                        if isBegan {
+                            ringWindowScrollAccumulator = 0
+                        }
+                        ringWindowScrollAccumulator += raw
+                        guard abs(ringWindowScrollAccumulator) >= 24.0 else { return }
+                    } else {
+                        guard abs(raw) >= 0.5 else { return }
+                        ringWindowScrollAccumulator = raw
+                    }
+
+                    let now = ProcessInfo.processInfo.systemUptime
+                    guard now - lastRingWindowScrollUptime >= 0.085 else { return }
+                    guard let step = AppWindowInspector.scrollStepDirection(
+                        rawDeltaX: isHorizontal ? ringWindowScrollAccumulator : 0,
+                        rawDeltaY: isHorizontal ? 0 : ringWindowScrollAccumulator,
+                        isDirectionInverted: isDirectionInverted
+                    ) else { return }
+                    ringWindowScrollAccumulator = 0
+                    lastRingWindowScrollUptime = now
+
+                    let firstIsActiveFrontmost = wins.first?.isFocused == true
+                        && NSWorkspace.shared.frontmostApplication?.processIdentifier == wins.first?.pid
+                    guard let nextIdx = AppWindowInspector.nextWheelSelectedWindowIndex(
+                        currentIndex: state.selectedAppWindowIndex,
+                        windowCount: wins.count,
+                        delta: step,
+                        firstWindowIsActiveFrontmost: firstIsActiveFrontmost
+                    ) else { return }
+
+                    state.selectedAppWindowIndex = nextIdx
+                    performHaptic(.alignment)
+                    updateRingWindowSpotlight(for: wins[nextIdx])
+                    return
+                }
+            }
+        }
+
+        let raw = abs(rawDY) >= abs(rawDX) ? rawDY : rawDX
+        let delta = isDirectionInverted ? -raw : raw
+        handleScroll(delta: delta, precise: precise, flags: flags)
     }
 
     func handleScroll(delta: CGFloat, precise: Bool, flags: NSEvent.ModifierFlags = NSEvent.modifierFlags) {
@@ -1830,6 +2110,29 @@ public final class LoopRadialController {
     func handleKey(_ keyCode: Int) {
         guard (isHoldingTrigger || isKeyboardLatched), triggerSource != .none, state.isVisible else { return }
         switch keyCode {
+        case 12: // Q -> quick quit currently selected running app on Ring
+            guard state.mode == .appSwitcher, let idx = state.selectedIndex else { break }
+            let apps = state.sessionApps.isEmpty ? coordinator.radialDisplayedApps : state.sessionApps
+            guard idx >= 0, idx < apps.count else { break }
+            let target = apps[idx]
+            let bid = target.bundleIdentifier
+            guard !state.sessionQuitBundleIDs.contains(bid),
+                  coordinator.runtimeInfo[bid]?.isRunning == true
+                    || AXWindowController.runningApp(bundleIdentifier: bid) != nil
+            else { break }
+
+            state.sessionQuitBundleIDs.insert(bid)
+            state.quickQuitFlashBundleID = bid
+            clearRingWindowSelection(hideSpotlight: true)
+            playRingQuickQuitFeedback()
+            coordinator.quitApp(bundleID: bid)
+            updatePreview()
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { [weak self] in
+                if self?.state.quickQuitFlashBundleID == bid {
+                    self?.state.quickQuitFlashBundleID = nil
+                }
+            }
         case 48:
             if state.mode == .appSwitcher && state.selectedIndex == nil {
                 configureSplitCursorHitTest()
@@ -1877,6 +2180,26 @@ public final class LoopRadialController {
             }
         default:
             break
+        }
+    }
+
+    private func playRingQuickQuitFeedback() {
+        if coordinator.settings.cursorIslandSoundEffects {
+            let dockPoofPath = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/dock/poof item off dock.aif"
+            let path = FileManager.default.fileExists(atPath: dockPoofPath)
+                ? dockPoofPath
+                : "/System/Library/Sounds/Blow.aiff"
+            if FileManager.default.fileExists(atPath: path),
+               let sound = NSSound(contentsOfFile: path, byReference: true) {
+                sound.volume = path.contains("poof") ? 0.65 : 0.35
+                sound.play()
+            }
+        }
+        if coordinator.settings.radialHapticsEnabled {
+            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.07) {
+                NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+            }
         }
     }
 
@@ -1928,7 +2251,7 @@ public final class LoopRadialController {
         if let cached = sessionFormedSplitPIDs {
             return cached
         }
-        guard AXWindowController.isAccessibilityTrusted(promptIfNeeded: false) else {
+        guard coordinator.isAccessibilityTrusted else {
             sessionFormedSplitPIDs = []
             return []
         }
@@ -1948,7 +2271,7 @@ public final class LoopRadialController {
               state.layoutTarget == .stage,
               state.pendingFillFrameQuartz == nil,
               coordinator.settings.splitAutoFillEnabled,
-              AXWindowController.isAccessibilityTrusted(promptIfNeeded: false)
+              coordinator.isAccessibilityTrusted
         else { return nil }
 
         if !didResolveSessionOpenSlot {
@@ -2060,6 +2383,9 @@ public final class LoopRadialController {
         guard coordinator.settings.showRadialPreview,
               state.isVisible,
               hasAppTarget,
+              !(state.mode == .appSwitcher && state.selectedIndex.map { idx in
+                  idx >= 0 && idx < apps.count && state.sessionQuitBundleIDs.contains(apps[idx].bundleIdentifier)
+              } == true),
               let frameQ = resolvedPreviewFrameQuartz()
         else {
             hidePreview()
@@ -2163,6 +2489,14 @@ public final class LoopRadialController {
         let isBlankFill = state.isBlankAreaFillSession
         let pinnedFillFrame = state.pendingFillFrameQuartz
         let ordered = state.sessionApps.isEmpty ? coordinator.radialDisplayedApps : state.sessionApps
+        let capturedWindow: (item: AppWindowItem, axElement: AXUIElement?)? = {
+            guard currentMode == .appSwitcher,
+                  let wIdx = state.selectedAppWindowIndex,
+                  wIdx >= 0, wIdx < state.selectedAppWindows.count
+            else { return nil }
+            let win = state.selectedAppWindows[wIdx]
+            return (win, selectedAppAXWindowsByID[win.id])
+        }()
         var picked = state.selectedIndex
         if wasVisible && commit && currentMode == .appSwitcher && picked == nil && !ordered.isEmpty {
             picked = DisplayGeometry.radialSelectedIndex(
@@ -2171,6 +2505,12 @@ public final class LoopRadialController {
                 itemCount: ordered.count,
                 deadzoneRadius: deadzoneRadius
             ).index
+        }
+        if currentMode == .appSwitcher,
+           let idx = picked,
+           idx >= 0, idx < ordered.count,
+           state.sessionQuitBundleIDs.contains(ordered[idx].bundleIdentifier) {
+            picked = nil
         }
         let layout = state.layoutTarget
         let screenID = state.anchorScreenID
@@ -2223,6 +2563,8 @@ public final class LoopRadialController {
         }
 
         stopSessionWatchdog()
+        windowSpotlight.hide(animated: true)
+        clearRingWindowSelection(hideSpotlight: false)
         sessionGeneration &+= 1
         sessionOnScreenWindowFrames = nil
         sessionRunningPIDByBundleID = nil
@@ -2253,6 +2595,8 @@ public final class LoopRadialController {
             state.isResizeModifierActiveUI = false
             state.mode = .appSwitcher
             state.sessionApps = []
+            state.quickQuitFlashBundleID = nil
+            state.sessionQuitBundleIDs.removeAll()
             ringHideWork?.cancel()
             ringHideWork = nil
             ringPanel.alphaValue = 0
@@ -2288,6 +2632,8 @@ public final class LoopRadialController {
             state.isResizeModifierActiveUI = false
             state.mode = .appSwitcher
             state.sessionApps = []
+            state.quickQuitFlashBundleID = nil
+            state.sessionQuitBundleIDs.removeAll()
             ringPanel.alphaValue = 0
             ringPanel.orderOut(nil)
         } else {
@@ -2325,6 +2671,8 @@ public final class LoopRadialController {
                     self.state.isResizeModifierActiveUI = false
                     self.state.mode = .appSwitcher
                     self.state.sessionApps = []
+                    self.state.quickQuitFlashBundleID = nil
+                    self.state.sessionQuitBundleIDs.removeAll()
                 }
             }
             ringHideWork = work
@@ -2348,13 +2696,35 @@ public final class LoopRadialController {
             let cx = savedRingCenter.x + CGFloat(cos(angle)) * metrics.orbit
             let cy = savedRingCenter.y - CGFloat(sin(angle)) * metrics.orbit
             let sourceRect = CGRect(x: cx - iconSide * 0.5, y: cy - iconSide * 0.5, width: iconSide, height: iconSide)
-            coordinator.switchToApp(
-                bundleID: ordered[idx].bundleIdentifier,
-                preferredScreenID: screenID,
-                overrideFrameQuartz: frame,
-                sourceIconRectAppKit: sourceRect,
-                isSplitLayout: passOverrideFrameForApp
-            )
+            let chosenID = ordered[idx].bundleIdentifier
+            if let chosen = capturedWindow, chosen.item.bundleID == chosenID {
+                if let overrideFrame = frame, passOverrideFrameForApp {
+                    coordinator.applyFrameToSpecificWindow(
+                        bundleID: chosenID,
+                        pid: chosen.item.pid,
+                        window: chosen.axElement,
+                        fallbackFrameQuartz: chosen.item.frameQuartz.isEmpty ? nil : chosen.item.frameQuartz,
+                        frameQuartz: overrideFrame,
+                        screenID: screenID ?? coordinator.pinnedScreenID ?? "main",
+                        isSplitLayout: true
+                    )
+                } else {
+                    coordinator.focusSpecificWindow(
+                        bundleID: chosenID,
+                        pid: chosen.item.pid,
+                        window: chosen.axElement,
+                        fallbackFrameQuartz: chosen.item.frameQuartz
+                    )
+                }
+            } else {
+                coordinator.switchToApp(
+                    bundleID: chosenID,
+                    preferredScreenID: screenID,
+                    overrideFrameQuartz: frame,
+                    sourceIconRectAppKit: sourceRect,
+                    isSplitLayout: passOverrideFrameForApp
+                )
+            }
         } else if isCommitSplit, let targetFrame = frame {
             coordinator.onboardingSplitRingCompleteCount &+= 1
             let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
@@ -2460,14 +2830,22 @@ private struct LoopRadialRingView: View {
                 isRunning: coordinator.runtimeInfo[$0.bundleIdentifier]?.isRunning == true
             )
         }
+        let selectedWindowBadge: String? = {
+            guard state.mode == .appSwitcher,
+                  let wIdx = state.selectedAppWindowIndex,
+                  state.selectedAppWindows.count >= 2 else { return nil }
+            return "\(wIdx + 1)/\(state.selectedAppWindows.count)"
+        }()
         LoopRadialArtwork(
             items: apps.map {
-                LoopRadialRenderItem(
+                let isSessionQuit = state.sessionQuitBundleIDs.contains($0.bundleIdentifier)
+                return LoopRadialRenderItem(
                     id: $0.bundleIdentifier,
                     name: $0.displayName,
                     icon: coordinator.discovery.icon(for: $0),
-                    isRunning: coordinator.runtimeInfo[$0.bundleIdentifier]?.isRunning == true,
-                    badgeLabel: coordinator.settings.showNotificationBadges ? coordinator.runtimeInfo[$0.bundleIdentifier]?.badgeLabel : nil
+                    isRunning: !isSessionQuit && coordinator.runtimeInfo[$0.bundleIdentifier]?.isRunning == true,
+                    badgeLabel: isSessionQuit ? nil : (coordinator.settings.showNotificationBadges ? coordinator.runtimeInfo[$0.bundleIdentifier]?.badgeLabel : nil),
+                    isQuickQuitting: state.quickQuitFlashBundleID == $0.bundleIdentifier
                 )
             },
             selectedIndex: state.selectedIndex,
@@ -2483,7 +2861,8 @@ private struct LoopRadialRingView: View {
             splitSectorIndex: state.splitSectorIndex,
             lockedSplitAppItem: lockedRenderItem,
             splitTargetIcon: state.splitTargetIcon,
-            splitTargetColorKey: state.splitTargetColorKey
+            splitTargetColorKey: state.splitTargetColorKey,
+            selectedWindowBadge: selectedWindowBadge
         )
     }
 }
@@ -2496,13 +2875,15 @@ public struct LoopRadialRenderItem: Identifiable {
     public let icon: NSImage
     public let isRunning: Bool
     public let badgeLabel: String?
+    public let isQuickQuitting: Bool
 
-    public init(id: String, name: String, icon: NSImage, isRunning: Bool, badgeLabel: String? = nil) {
+    public init(id: String, name: String, icon: NSImage, isRunning: Bool, badgeLabel: String? = nil, isQuickQuitting: Bool = false) {
         self.id = id
         self.name = name
         self.icon = icon
         self.isRunning = isRunning
         self.badgeLabel = badgeLabel
+        self.isQuickQuitting = isQuickQuitting
     }
 }
 
@@ -2525,6 +2906,7 @@ public struct LoopRadialArtwork: View {
     public let lockedSplitAppItem: LoopRadialRenderItem?
     public let splitTargetIcon: NSImage?
     public let splitTargetColorKey: String?
+    public let selectedWindowBadge: String?
 
     @State private var burstTime: TimeInterval = 0
     @State private var burstAngleRad: Double = -.pi / 2
@@ -2561,7 +2943,8 @@ public struct LoopRadialArtwork: View {
         splitSectorIndex: Int? = nil,
         lockedSplitAppItem: LoopRadialRenderItem? = nil,
         splitTargetIcon: NSImage? = nil,
-        splitTargetColorKey: String? = nil
+        splitTargetColorKey: String? = nil,
+        selectedWindowBadge: String? = nil
     ) {
         self.items = items
         self.selectedIndex = selectedIndex
@@ -2578,6 +2961,7 @@ public struct LoopRadialArtwork: View {
         self.lockedSplitAppItem = lockedSplitAppItem
         self.splitTargetIcon = splitTargetIcon
         self.splitTargetColorKey = splitTargetColorKey
+        self.selectedWindowBadge = selectedWindowBadge
     }
 
     private var metrics: LoopArtworkMetrics {
@@ -2850,6 +3234,20 @@ public struct LoopRadialArtwork: View {
                     if let badge = picked.badgeLabel, !badge.isEmpty {
                         LoopRedBadge(label: badge)
                             .offset(x: 4, y: -3)
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if let winBadge = selectedWindowBadge, !winBadge.isEmpty {
+                        Text(winBadge)
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color.accentColor))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.6))
+                            .shadow(color: .black.opacity(0.30), radius: 2, y: 1)
+                            .offset(y: 7)
                     }
                 }
                 .shadow(color: .black.opacity(0.24), radius: 6, y: 2)
@@ -4409,11 +4807,13 @@ private struct LoopArtworkSatellite: View {
         let isSelected = selectedIndex == index || isCommitted
         let anySelected = selectedIndex != nil
         let hoverOffset: CGFloat = isSelected ? 5 : 0
-        let baseScale: CGFloat = isSelected ? 1.26 : (anySelected ? 0.92 : 1.0)
+        let baseScale: CGFloat = item.isQuickQuitting ? 0.84 : (isSelected ? 1.26 : (anySelected ? 0.92 : 1.0))
         let iconSaturation: Double = item.isRunning ? 1.0 : (isSelected ? 0.95 : 0.28)
-        let baseOpacity: Double = item.isRunning
-            ? (isSelected || !anySelected ? 1.0 : 0.88)
-            : (isSelected ? 0.98 : (anySelected ? 0.42 : 0.54))
+        let baseOpacity: Double = item.isQuickQuitting
+            ? 0.42
+            : (item.isRunning
+                ? (isSelected || !anySelected ? 1.0 : 0.88)
+                : (isSelected ? 0.98 : (anySelected ? 0.42 : 0.54)))
 
         let showAnimation: Animation? = {
             if animationSpeed.isInstant || appearStyle == .flash { return nil }
@@ -4449,6 +4849,14 @@ private struct LoopArtworkSatellite: View {
                 if let badge = item.badgeLabel, !badge.isEmpty {
                     LoopRedBadge(label: badge)
                         .offset(x: 4, y: -3)
+                }
+            }
+            .overlay {
+                if item.isQuickQuitting {
+                    RoundedRectangle(cornerRadius: metrics.iconSize * 0.28, style: .continuous)
+                        .strokeBorder(Color(red: 1.0, green: 0.50, blue: 0.22), lineWidth: 2.2)
+                        .frame(width: metrics.iconSize + 4, height: metrics.iconSize + 4)
+                        .transition(.opacity)
                 }
             }
             .shadow(color: .black.opacity(isSelected ? 0.30 : 0.16), radius: isSelected ? 7 : 3, y: 2)
@@ -4597,6 +5005,30 @@ private struct LoopPreviewView: View {
                                 .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
+
+                            if let win = state.activeSelectedWindowItem,
+                               let wIdx = state.selectedAppWindowIndex,
+                               state.selectedAppWindows.count >= 2 {
+                                Text("\(wIdx + 1)/\(state.selectedAppWindows.count)  \(win.displayTitle)")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .frame(maxWidth: max(140, targetRect.width - 48))
+                            } else if state.mode == .appSwitcher {
+                                let totalWins = max(
+                                    state.selectedAppWindows.count,
+                                    coordinator.runtimeInfo[item.bundleIdentifier]?.windowCount ?? 0
+                                )
+                                if totalWins >= 2 {
+                                    Text(L10n.t("\(totalWins) 个窗口，滚轮切窗", "\(totalWins) windows, scroll to switch"))
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
                         }
                         .padding(16)
                     }

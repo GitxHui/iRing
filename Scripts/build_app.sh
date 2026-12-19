@@ -204,12 +204,37 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
 </plist>
 EOF
 
-if security find-identity -v -p codesigning 2>/dev/null | grep -q '"iRing Dev"'; then
-    echo "==> Code signing $APP_BUNDLE with 'iRing Dev' certificate..."
-    codesign --force --deep --sign "iRing Dev" "$APP_BUNDLE"
+RESOLVED_SIGN_IDENTITY=""
+ENTITLEMENTS_PATH="$ROOT_DIR/Scripts/iRing.entitlements"
+CODESIGN_IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+DETECTED_DEV_ID="$(printf "%s\n" "$CODESIGN_IDENTITIES" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1)"
+
+if [[ -n "${SIGN_IDENTITY:-}" ]]; then
+    RESOLVED_SIGN_IDENTITY="$SIGN_IDENTITY"
+elif [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
+    RESOLVED_SIGN_IDENTITY="$DEVELOPER_ID_APPLICATION"
+elif [[ "${PREFER_DEVELOPER_ID:-0}" == "1" && -n "$DETECTED_DEV_ID" ]]; then
+    RESOLVED_SIGN_IDENTITY="$DETECTED_DEV_ID"
+elif printf "%s\n" "$CODESIGN_IDENTITIES" | grep -q '"iRing Dev"'; then
+    RESOLVED_SIGN_IDENTITY="iRing Dev"
+elif [[ -n "$DETECTED_DEV_ID" ]]; then
+    RESOLVED_SIGN_IDENTITY="$DETECTED_DEV_ID"
 else
-    echo "==> Ad-hoc code signing $APP_BUNDLE..."
+    RESOLVED_SIGN_IDENTITY="-"
+fi
+
+if [[ "$RESOLVED_SIGN_IDENTITY" == Developer\ ID\ Application:* ]]; then
+    echo "==> Code signing $APP_BUNDLE [developer-id + hardened runtime] with '$RESOLVED_SIGN_IDENTITY'..."
+    codesign --force --deep --options runtime --timestamp \
+        --entitlements "$ENTITLEMENTS_PATH" \
+        --sign "$RESOLVED_SIGN_IDENTITY" \
+        "$APP_BUNDLE"
+elif [[ "$RESOLVED_SIGN_IDENTITY" == "-" ]]; then
+    echo "==> Code signing $APP_BUNDLE [ad-hoc]..."
     codesign --force --deep --sign - "$APP_BUNDLE"
+else
+    echo "==> Code signing $APP_BUNDLE [local-certificate] with '$RESOLVED_SIGN_IDENTITY'..."
+    codesign --force --deep --sign "$RESOLVED_SIGN_IDENTITY" "$APP_BUNDLE"
 fi
 
 if [[ "${SKIP_INSTALL:-0}" != "1" && -w "/Applications" ]]; then

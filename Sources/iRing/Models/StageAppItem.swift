@@ -47,18 +47,21 @@ public struct AppRuntimeInfo: Equatable, Sendable {
     public var memoryMB: Int = 0
     public var windowTitle: String = ""
     public var badgeLabel: String? = nil
+    public var windowCount: Int = 0
 
     public init(
         isRunning: Bool = false,
         pid: pid_t? = nil,
         memoryMB: Int = 0,
         windowTitle: String = "",
-        badgeLabel: String? = nil
+        badgeLabel: String? = nil,
+        windowCount: Int = 0
     ) {
         self.isRunning = isRunning
         self.pid = pid
         self.memoryMB = memoryMB
         self.windowTitle = windowTitle
         self.badgeLabel = badgeLabel
+        self.windowCount = windowCount
     }
 }

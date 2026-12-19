@@ -18,6 +18,42 @@ func expect(_ condition: Bool, _ message: String, file: StaticString = #file, li
 
 print("Running iRingCore Self-Tests...")
 
+// Simulate the permission transition without changing the Mac's privacy settings.
+MainActor.assumeIsolated {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("iring-trust-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let coord = StageCoordinator(persistence: PersistenceStore(directoryURL: dir))
+    coord.isAccessibilityTrusted = true
+    coord.setLoopEventTapActive(true)
+    coord.setSnapEventTapActive(true)
+    var changes: [Bool] = []
+    coord.onAccessibilityTrustChanged = { changes.append($0) }
+    coord.isAccessibilityTrusted = false
+    coord.isAccessibilityTrusted = false
+    expect(changes == [false] && coord.isGlobalInterceptionPaused,
+           "Revocation pauses global input and sends a single loss notification")
+    expect(!coord.isLoopEventTapActive && !coord.isSnapEventTapActive,
+           "Revocation clears both event tap health flags")
+    coord.setHotkeysSuspended(true)
+    coord.isAccessibilityTrusted = true
+    coord.isAccessibilityTrusted = true
+    expect(changes == [false, true] && coord.isGlobalInterceptionPaused,
+           "Regrant notifies once and preserves independent hotkey suspension")
+}
+
+// A window can disappear between the drag ending and the animation starting.
+MainActor.assumeIsolated {
+    let animator = WindowFrameAnimator()
+    let missing = AXUIElementCreateApplication(pid_t.max)
+    var results: [Bool] = []
+    animator.animate(window: missing, pid: .max, runningApp: nil,
+                     to: CGRect(x: 0, y: 0, width: 640, height: 480), duration: 0) {
+        results.append($0)
+    }
+    animator.cancelAll()
+    expect(results == [false], "Failed window placement finishes once without reporting success")
+}
+
 // 1. Quartz <-> AppKit round-trip on primary & negative-X secondary display
 do {
     let primaryHeight: CGFloat = 1080
@@ -46,6 +82,17 @@ do {
     let pickedPrimary = DisplayGeometry.screen(containingQuartzPoint: CGPoint(x: 600, y: 500), screens: [scrPrimary, scrSecondary])
     let pickedSecondary = DisplayGeometry.screen(containingQuartzPoint: CGPoint(x: -700, y: 200), screens: [scrPrimary, scrSecondary])
     expect(pickedPrimary?.id == "primary" && pickedSecondary?.id == "secondary", "Point-to-screen lookup resolves primary and negative-X secondary displays accurately")
+
+    let guideSize = CGSize(width: 228, height: 216)
+    let screen = scrSecondary.visibleFrameAppKit
+    var settings = CGRect(x: screen.minX + 60, y: screen.minY, width: 780, height: 700)
+    let right = DisplayGeometry.accessibilityGuideFrame(settings: settings, visible: screen, size: guideSize)
+    expect(screen.contains(right) && right.minX > settings.maxX, "Permission guide sits right of Settings on a secondary display")
+    settings.origin.x = screen.maxX - settings.width
+    let left = DisplayGeometry.accessibilityGuideFrame(settings: settings, visible: screen, size: guideSize)
+    expect(screen.contains(left) && left.maxX < settings.minX, "Permission guide flips left near the screen edge")
+    let tight = DisplayGeometry.accessibilityGuideFrame(settings: screen, visible: screen, size: guideSize)
+    expect(screen.contains(tight) && tight.maxX < screen.midX, "Full-screen Settings leaves the list exposed")
 
     // Magnetic 4-edge normalized distance snap (standard + ultrawide + secondary display)
     let ultrawide = DisplayGeometry.ScreenInfo(
@@ -2413,9 +2460,10 @@ do {
     )
 
     let vis = scr.visibleFrameQuartz
-    let leftMid = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 40, y: vis.midY), on: scr)
-    let leftHyst = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 58, y: vis.midY), on: scr, currentZone: .leftTwoThirds)
-    let rightMid = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.maxX - 40, y: vis.midY), on: scr)
+    let leftMid = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 180, y: vis.midY), on: scr)
+    let leftHyst = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 208, y: vis.midY), on: scr, currentZone: .leftTwoThirds)
+    let leftHystExit = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 222, y: vis.midY), on: scr, currentZone: .leftTwoThirds)
+    let rightMid = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.maxX - 180, y: vis.midY), on: scr)
     let topLeft = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 12, y: vis.minY + 12), on: scr)
     let bottomRight = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.maxX - 12, y: vis.maxY - 12), on: scr)
     let topCenter = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.midX, y: vis.minY + 4), on: scr)
@@ -2431,49 +2479,54 @@ do {
         on: scr,
         windowFrameQuartz: offScreenLeftWin
     )
+    let overflowNearEdgeSnap = DisplayGeometry.windowDragEdgeSnapZone(
+        atQuartzPoint: CGPoint(x: vis.minX + 240, y: vis.midY),
+        on: scr,
+        windowFrameQuartz: offScreenLeftWin
+    )
     let noOverflowSnap = DisplayGeometry.windowDragEdgeSnapZone(
         atQuartzPoint: CGPoint(x: vis.minX + 350, y: vis.midY),
         on: scr,
         windowFrameQuartz: slightLeftWin
     )
 
-    let topLeft16 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 12, y: vis.minY + vis.height * 0.16), on: scr)
-    let bottomRight16 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.maxX - 12, y: vis.maxY - vis.height * 0.16), on: scr)
-    let leftUpper25 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 12, y: vis.minY + vis.height * 0.25), on: scr)
-    let rightLower25 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.maxX - 12, y: vis.maxY - vis.height * 0.25), on: scr)
-    let propLeft75 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + vis.width * 0.075, y: vis.midY), on: scr)
-    let propRight75 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.maxX - vis.width * 0.075, y: vis.midY), on: scr)
-    let secPropLeft75 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: secVis.minX + secVis.width * 0.075, y: secVis.midY), on: scrSecondary)
-    let propOutside10 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + vis.width * 0.10, y: vis.midY), on: scr)
-    let propHyst85 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + vis.width * 0.085, y: vis.midY), on: scr, currentZone: .leftTwoThirds)
+    let topLeft22 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 20, y: vis.minY + vis.height * 0.22), on: scr)
+    let bottomRight22 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.maxX - 20, y: vis.maxY - vis.height * 0.22), on: scr)
+    let leftUpper32 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 20, y: vis.minY + vis.height * 0.32), on: scr)
+    let rightLower32 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.maxX - 20, y: vis.maxY - vis.height * 0.32), on: scr)
+    let outside220 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 220, y: vis.midY), on: scr)
+    let rightOutside220 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.maxX - 220, y: vis.midY), on: scr)
+    let secOutside230 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: secVis.minX + 230, y: secVis.midY), on: scrSecondary)
+    let outside260 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 260, y: vis.midY), on: scr)
 
     let basicEdgeOK: Bool = (
         leftMid == .leftHalf
             && leftHyst == .leftTwoThirds
+            && leftHystExit == nil
             && rightMid == .rightHalf
             && topLeft == .topLeftQuarter
-            && topLeft16 == .topLeftQuarter
-            && leftUpper25 == .leftHalf
+            && topLeft22 == .topLeftQuarter
+            && leftUpper32 == .leftHalf
             && bottomRight == .bottomRightQuarter
-            && bottomRight16 == .bottomRightQuarter
-            && rightLower25 == .rightHalf
+            && bottomRight22 == .bottomRightQuarter
+            && rightLower32 == .rightHalf
     )
     let fullScreenFrame = DisplayGeometry.windowSnapFrameQuartz(for: .fullScreen, on: scr, outerMargin: 8, splitGap: 8)
     let edgeMiscOK: Bool = (
         topCenter == nil
             && centerPoint == nil
             && secBottomLeft == .bottomLeftQuarter
-            && overflowLeftSnap == .leftHalf
+            && overflowLeftSnap == nil
+            && overflowNearEdgeSnap == nil
             && noOverflowSnap == nil
             && DisplayGeometry.WindowSnapZone.allCases.count == 9
             && fullScreenFrame == scr.frameQuartz.integral
     )
     let propEdgeOK: Bool = (
-        propLeft75 == .leftHalf
-            && propRight75 == .rightHalf
-            && secPropLeft75 == .leftHalf
-            && propOutside10 == nil
-            && propHyst85 == .leftTwoThirds
+        outside220 == nil
+            && rightOutside220 == nil
+            && secOutside230 == nil
+            && outside260 == nil
     )
     let edgeZonesPass: Bool = basicEdgeOK && edgeMiscOK && propEdgeOK
 
@@ -3403,6 +3456,808 @@ do {
     expect(
         cursorAndCleanupPass,
         "Cursor Island onboarding demo & stopAllOnboardingShowcases clear all overlays unconditionally"
+    )
+}
+
+// MARK: - Multi-Window Awareness & AppWindowInspector Tests
+
+do {
+    // 1. Title cleanup & duplicate disambiguation
+    let cleanedCode = AppWindowInspector.cleanWindowTitle(
+        "StageCoordinator.swift — AIStage-dev — Visual Studio Code",
+        appName: "Visual Studio Code",
+        fallbackIndex: 0
+    )
+    let cleanedChrome = AppWindowInspector.cleanWindowTitle(
+        "GitHub - Google Chrome",
+        appName: "Google Chrome",
+        fallbackIndex: 0
+    )
+    let cleanedFallback = AppWindowInspector.cleanWindowTitle("   ", appName: "Finder", fallbackIndex: 1)
+    expect(
+        cleanedCode == "StageCoordinator.swift — AIStage-dev"
+            && cleanedChrome == "GitHub"
+            && (cleanedFallback == "窗口 2" || cleanedFallback == "Window 2"),
+        "AppWindowInspector.cleanWindowTitle strips trailing app suffixes and provides localized fallback"
+    )
+
+    let dupA = AppWindowItem(
+        id: "w1", pid: 10, bundleID: "com.google.Chrome", appName: "Chrome",
+        rawTitle: "Docs", displayTitle: "Docs", subtitleTag: nil,
+        frameQuartz: .zero, normalizedRect: .zero, screenID: nil,
+        isSecondaryScreen: false, isMinimized: false, isFullScreen: false,
+        isFocused: true, windowNumber: 1, axIndex: 0
+    )
+    let dupB = AppWindowItem(
+        id: "w2", pid: 10, bundleID: "com.google.Chrome", appName: "Chrome",
+        rawTitle: "Docs", displayTitle: "Docs", subtitleTag: nil,
+        frameQuartz: .zero, normalizedRect: .zero, screenID: nil,
+        isSecondaryScreen: false, isMinimized: false, isFullScreen: false,
+        isFocused: false, windowNumber: 2, axIndex: 1
+    )
+    let uniqC = AppWindowItem(
+        id: "w3", pid: 10, bundleID: "com.google.Chrome", appName: "Chrome",
+        rawTitle: "PR", displayTitle: "PR", subtitleTag: nil,
+        frameQuartz: .zero, normalizedRect: .zero, screenID: nil,
+        isSecondaryScreen: false, isMinimized: false, isFullScreen: false,
+        isFocused: false, windowNumber: 3, axIndex: 2
+    )
+    let disambiguated = AppWindowInspector.disambiguateTitles([dupA, dupB, uniqC])
+    expect(
+        disambiguated.map(\.displayTitle) == ["Docs (1)", "Docs (2)", "PR"],
+        "AppWindowInspector.disambiguateTitles appends indices only to duplicate titles"
+    )
+
+    // 2. Normalized wireframe rects & spatial status tags
+    let scr1 = DisplayGeometry.ScreenInfo(
+        id: "1",
+        frameAppKit: CGRect(x: 0, y: 0, width: 1600, height: 1000),
+        visibleFrameAppKit: CGRect(x: 0, y: 0, width: 1600, height: 970),
+        primaryHeight: 1000
+    )
+    let scr2 = DisplayGeometry.ScreenInfo(
+        id: "2",
+        frameAppKit: CGRect(x: 1600, y: 0, width: 1920, height: 1080),
+        visibleFrameAppKit: CGRect(x: 1600, y: 0, width: 1920, height: 1050),
+        primaryHeight: 1000
+    )
+    let leftHalfRect = CGRect(x: 0, y: 30, width: 800, height: 970)
+    let rightHalfRect = CGRect(x: 800, y: 30, width: 800, height: 970)
+    let tinyRect = CGRect(x: 1580, y: 980, width: 20, height: 20)
+
+    let normLeft = AppWindowInspector.normalizedWindowRect(frameQuartz: leftHalfRect, on: scr1, isFullScreen: false)
+    let normRight = AppWindowInspector.normalizedWindowRect(frameQuartz: rightHalfRect, on: scr1, isFullScreen: false)
+    let normFull = AppWindowInspector.normalizedWindowRect(frameQuartz: scr1.frameQuartz, on: scr1, isFullScreen: true)
+    let normTiny = AppWindowInspector.normalizedWindowRect(frameQuartz: tinyRect, on: scr1, isFullScreen: false)
+    expect(
+        abs(normLeft.minX - 0.0) < 0.01 && abs(normLeft.width - 0.5) < 0.01
+            && abs(normRight.minX - 0.5) < 0.01 && abs(normRight.width - 0.5) < 0.01
+            && abs(normFull.width - 1.0) < 0.01 && abs(normFull.height - 1.0) < 0.01
+            && normTiny.width >= 0.14 && normTiny.height >= 0.14
+            && normTiny.maxX <= 1.001 && normTiny.maxY <= 1.001,
+        "AppWindowInspector.normalizedWindowRect normalizes split halves, fullscreen, and clamps tiny rects"
+    )
+
+    let tagMin = AppWindowInspector.spatialStatusTag(frameQuartz: leftHalfRect, screen: scr1, allScreens: [scr1], isMinimized: true, isFullScreen: false, isFocused: true)
+    let tagFS = AppWindowInspector.spatialStatusTag(frameQuartz: scr1.frameQuartz, screen: scr1, allScreens: [scr1], isMinimized: false, isFullScreen: true, isFocused: true)
+    let tagSec = AppWindowInspector.spatialStatusTag(frameQuartz: CGRect(x: 1620, y: 80, width: 800, height: 600), screen: scr2, allScreens: [scr1, scr2], isMinimized: false, isFullScreen: false, isFocused: false)
+    let tagLeft = AppWindowInspector.spatialStatusTag(frameQuartz: leftHalfRect, screen: scr1, allScreens: [scr1], isMinimized: false, isFullScreen: false, isFocused: false)
+    let tagRight = AppWindowInspector.spatialStatusTag(frameQuartz: rightHalfRect, screen: scr1, allScreens: [scr1], isMinimized: false, isFullScreen: false, isFocused: false)
+    let tagFocus = AppWindowInspector.spatialStatusTag(frameQuartz: CGRect(x: 200, y: 120, width: 900, height: 600), screen: scr1, allScreens: [scr1], isMinimized: false, isFullScreen: false, isFocused: true)
+    let noMiddleDots = [tagMin, tagFS, tagSec, tagLeft, tagRight, tagFocus].compactMap { $0 }.allSatisfy { !$0.contains("·") }
+    expect(
+        tagMin != nil && tagFS != nil && tagSec != nil && tagLeft != nil && tagRight != nil && tagFocus != nil
+            && tagMin != tagFS && tagLeft != tagRight && noMiddleDots,
+        "AppWindowInspector.spatialStatusTag resolves priority order without middle dots"
+    )
+
+    // 3. Window strip layout placement, clamping, top flip & scroll threshold
+    let screenVisAppKit = CGRect(x: 0, y: 0, width: 1600, height: 970)
+    let centerCapsule = CGRect(x: 600, y: 400, width: 400, height: 68)
+    let layoutAbove = AppWindowInspector.windowStripLayout(
+        anchorIconCenterAppKit: CGPoint(x: 700, y: 434),
+        capsuleFrameAppKit: centerCapsule,
+        cardCount: 3,
+        screenVisibleAppKit: screenVisAppKit
+    )
+    let topEdgeCapsule = CGRect(x: 600, y: 900, width: 400, height: 68)
+    let layoutBelow = AppWindowInspector.windowStripLayout(
+        anchorIconCenterAppKit: CGPoint(x: 50, y: 934),
+        capsuleFrameAppKit: topEdgeCapsule,
+        cardCount: 5,
+        screenVisibleAppKit: screenVisAppKit
+    )
+    expect(
+        layoutAbove.placement == .above
+            && !layoutAbove.needsScroll
+            && layoutAbove.visualFrame.minY > centerCapsule.maxY
+            && layoutAbove.panelFrame.width > layoutAbove.visualFrame.width
+            && layoutBelow.placement == .below
+            && layoutBelow.needsScroll
+            && layoutBelow.visualFrame.maxY < topEdgeCapsule.minY
+            && layoutBelow.visualFrame.minX >= screenVisAppKit.minX + 16,
+        "AppWindowInspector.windowStripLayout handles above/below flip, edge clamping, and scroll threshold"
+    )
+
+    // 4. Safe hover corridor geometry (prevents diagonal flicker when moving from icon to wide strip)
+    let anchorIconRect = CGRect(x: 680, y: 410, width: 50, height: 50)
+    let inStrip = AppWindowInspector.isPointInSafeCorridor(
+        point: CGPoint(x: layoutAbove.visualFrame.minX + 12, y: layoutAbove.visualFrame.midY),
+        anchorIconRectAppKit: anchorIconRect,
+        stripVisualFrameAppKit: layoutAbove.visualFrame,
+        placement: .above
+    )
+    let inDiagonalCorridor = AppWindowInspector.isPointInSafeCorridor(
+        point: CGPoint(
+            x: layoutAbove.visualFrame.minX + 40,
+            y: (anchorIconRect.maxY + layoutAbove.visualFrame.minY) * 0.5 + 2
+        ),
+        anchorIconRectAppKit: anchorIconRect,
+        stripVisualFrameAppKit: layoutAbove.visualFrame,
+        placement: .above
+    )
+    let farOutside = AppWindowInspector.isPointInSafeCorridor(
+        point: CGPoint(x: 1400, y: 200),
+        anchorIconRectAppKit: anchorIconRect,
+        stripVisualFrameAppKit: layoutAbove.visualFrame,
+        placement: .above
+    )
+    expect(
+        inStrip && inDiagonalCorridor && !farOutside,
+        "AppWindowInspector.isPointInSafeCorridor protects diagonal pointer transit to strip cards"
+    )
+
+    // 5. AppRuntimeInfo.windowCount defaults & equality
+    let infoSingle = AppRuntimeInfo(isRunning: true, pid: 42, windowCount: 1)
+    let infoMulti = AppRuntimeInfo(isRunning: true, pid: 42, windowCount: 3)
+    expect(
+        AppRuntimeInfo().windowCount == 0 && infoSingle != infoMulti,
+        "AppRuntimeInfo tracks windowCount in equality checks"
+    )
+
+    // 6. Wheel / Trackpad window cycling logic (skip active frontmost window 0 on first downward tick)
+    let frontJump1 = AppWindowInspector.nextWheelSelectedWindowIndex(
+        currentIndex: nil,
+        windowCount: 3,
+        delta: 1,
+        firstWindowIsActiveFrontmost: true
+    )
+    let frontJump2 = AppWindowInspector.nextWheelSelectedWindowIndex(
+        currentIndex: frontJump1,
+        windowCount: 3,
+        delta: 1,
+        firstWindowIsActiveFrontmost: true
+    )
+    let frontWrap = AppWindowInspector.nextWheelSelectedWindowIndex(
+        currentIndex: frontJump2,
+        windowCount: 3,
+        delta: 1,
+        firstWindowIsActiveFrontmost: true
+    )
+    let bgStart = AppWindowInspector.nextWheelSelectedWindowIndex(
+        currentIndex: nil,
+        windowCount: 3,
+        delta: 1,
+        firstWindowIsActiveFrontmost: false
+    )
+    let bgBackWrap = AppWindowInspector.nextWheelSelectedWindowIndex(
+        currentIndex: nil,
+        windowCount: 3,
+        delta: -1,
+        firstWindowIsActiveFrontmost: false
+    )
+    let zeroWin = AppWindowInspector.nextWheelSelectedWindowIndex(
+        currentIndex: nil,
+        windowCount: 0,
+        delta: 1,
+        firstWindowIsActiveFrontmost: true
+    )
+    let singleWin = AppWindowInspector.nextWheelSelectedWindowIndex(
+        currentIndex: nil,
+        windowCount: 1,
+        delta: 1,
+        firstWindowIsActiveFrontmost: true
+    )
+    expect(
+        frontJump1 == 1
+            && frontJump2 == 2
+            && frontWrap == 0
+            && bgStart == 0
+            && bgBackWrap == 2
+            && zeroWin == nil
+            && singleWin == 0,
+        "AppWindowInspector.nextWheelSelectedWindowIndex jumps past active frontmost window, wraps cleanly, and handles edge counts"
+    )
+
+    // 7. Vertical & horizontal trackpad/wheel polarity normalization
+    let vDownNatural = AppWindowInspector.scrollStepDirection(rawDeltaX: 0, rawDeltaY: -8, isDirectionInverted: true)
+    let vUpNatural = AppWindowInspector.scrollStepDirection(rawDeltaX: 0, rawDeltaY: 8, isDirectionInverted: true)
+    let vDownClassic = AppWindowInspector.scrollStepDirection(rawDeltaX: 0, rawDeltaY: -8, isDirectionInverted: false)
+    let hRightNatural = AppWindowInspector.scrollStepDirection(rawDeltaX: 12, rawDeltaY: 0, isDirectionInverted: true)
+    let hLeftNatural = AppWindowInspector.scrollStepDirection(rawDeltaX: -12, rawDeltaY: 0, isDirectionInverted: true)
+    let hRightClassic = AppWindowInspector.scrollStepDirection(rawDeltaX: -12, rawDeltaY: 0, isDirectionInverted: false)
+    let hLeftClassic = AppWindowInspector.scrollStepDirection(rawDeltaX: 12, rawDeltaY: 0, isDirectionInverted: false)
+    expect(
+        vDownNatural == 1 && vUpNatural == -1 && vDownClassic == 1
+            && hRightNatural == 1 && hLeftNatural == -1
+            && hRightClassic == 1 && hLeftClassic == -1,
+        "AppWindowInspector.scrollStepDirection aligns physical vertical/horizontal scroll polarity consistently"
+    )
+}
+
+// MARK: - P0-1 Excluded Apps (Auto-Pause) Tests
+
+do {
+    let excluded = ["com.figma.Desktop", "org.blenderfoundation.blender"]
+    let exactMatch = StageSettings.isAppExcluded(bundleID: "com.figma.Desktop", excludedBundleIDs: excluded)
+    let caseMatch = StageSettings.isAppExcluded(bundleID: "ORG.BLENDERFOUNDATION.BLENDER", excludedBundleIDs: excluded)
+    let selfNeverExcluded = StageSettings.isAppExcluded(bundleID: "com.iring.mac", excludedBundleIDs: ["com.iring.mac"])
+    let emptyFalse = !StageSettings.isAppExcluded(bundleID: "", excludedBundleIDs: excluded)
+        && !StageSettings.isAppExcluded(bundleID: nil, excludedBundleIDs: excluded)
+
+    var settings = StageSettings()
+    settings.excludedAppBundleIDs = excluded
+    let encoded = try JSONEncoder().encode(settings)
+    let decoded = try JSONDecoder().decode(StageSettings.self, from: encoded)
+    let legacyDecoded = try JSONDecoder().decode(StageSettings.self, from: Data("{}".utf8))
+
+    var coordPass = false
+    MainActor.assumeIsolated {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("iring-exclude-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = PersistenceStore(directoryURL: dir)
+        let coord = StageCoordinator(persistence: store)
+        coord.setAppExcluded(true, bundleID: "com.figma.Desktop")
+        coord.setAppExcluded(true, bundleID: "COM.FIGMA.DESKTOP") // case-insensitive dedupe
+        coord.setAppExcluded(true, bundleID: "com.iring.mac") // never self-exclude
+        let afterAdd = coord.settings.excludedAppBundleIDs.count == 1
+            && coord.isAppExcluded("com.figma.Desktop")
+            && !coord.isAppExcluded("com.iring.mac")
+        coord.toggleAppExcluded("com.figma.Desktop")
+        let afterRemove = coord.settings.excludedAppBundleIDs.isEmpty
+            && !coord.isAppExcluded("com.figma.Desktop")
+        coordPass = afterAdd && afterRemove
+    }
+
+    expect(
+        exactMatch && caseMatch && !selfNeverExcluded && emptyFalse
+            && decoded.excludedAppBundleIDs == excluded
+            && legacyDecoded.excludedAppBundleIDs.isEmpty
+            && coordPass,
+        "Excluded apps auto-pause helper, JSON round-trip, legacy decode, and coordinator deduplication work cleanly"
+    )
+}
+
+// MARK: - P2-8 DiagnosticReportBuilder & Runtime Health Tests
+
+do {
+    let scr1 = DisplayGeometry.ScreenInfo(
+        id: "1",
+        frameAppKit: CGRect(x: 0, y: 0, width: 1512, height: 982),
+        visibleFrameAppKit: CGRect(x: 0, y: 0, width: 1512, height: 944),
+        primaryHeight: 982
+    )
+    let summaries = DiagnosticReportBuilder.summarizeScreens([scr1])
+    let snap = DiagnosticSnapshot(
+        appVersion: "0.1.0-beta.7 (42)",
+        macOSVersion: "Version 15.2",
+        isAccessibilityTrusted: true,
+        isLoopEventTapActive: true,
+        isSnapEventTapActive: false,
+        dockShape: .radialOnly,
+        cursorIslandEnabled: true,
+        excludedAppsCount: 2,
+        screenSummaries: summaries,
+        recentEvents: [DiagnosticEvent(category: "snap_tap", detail: "Re-enabled after timeout")]
+    )
+    let report = DiagnosticReportBuilder.buildPlainText(from: snap)
+    let reportOK = summaries == ["Display 1: 1512x982 origin=(0,0)"]
+        && report.contains("Accessibility: OK")
+        && report.contains("Loop Event Tap: Active")
+        && report.contains("Snap Event Tap: Inactive")
+        && report.contains("Edge Island: Off")
+        && report.contains("Cursor Island: On")
+        && report.contains("Disabled Apps Count: 2")
+        && report.contains("[snap_tap] Re-enabled after timeout")
+        && !report.contains("·")
+
+    var coordHealthOK = false
+    MainActor.assumeIsolated {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("iring-diag-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = PersistenceStore(directoryURL: dir)
+        let coord = StageCoordinator(persistence: store)
+        for i in 1...15 {
+            coord.recordDiagnosticEvent(category: "test", detail: "evt-\(i)")
+        }
+        coord.setLoopEventTapActive(true)
+        coord.setSnapEventTapActive(true)
+        let tapsOK = coord.isLoopEventTapActive && coord.isSnapEventTapActive
+        let cappedOK = coord.diagnosticEvents.count == 12
+            && coord.diagnosticEvents.first?.detail == "evt-4"
+            && coord.diagnosticEvents.last?.detail == "evt-15"
+        let built = coord.buildDiagnosticReportText()
+        coordHealthOK = tapsOK && cappedOK && built.contains("iRing Diagnostics")
+    }
+
+    expect(
+        reportOK && coordHealthOK,
+        "DiagnosticReportBuilder formats sanitized plain-text report and StageCoordinator tracks tap health & 12-event cap"
+    )
+}
+
+// MARK: - P0-2 SemanticVersion, AppUpdateChecker & autoCheckForUpdates Tests
+
+do {
+    let vBeta7 = SemanticVersion("v0.1.0-beta.7")
+    let vBeta8 = SemanticVersion("0.1.0-beta.8")
+    let vBeta10 = SemanticVersion("0.1.0-beta.10")
+    let vStable010 = SemanticVersion("0.1.0")
+    let vRc1 = SemanticVersion("0.2.0-rc.1")
+    let vStable020 = SemanticVersion("v0.2.0")
+    let vInvalidEmpty = SemanticVersion("")
+    let vInvalidBad = SemanticVersion("1.2.beta")
+    let vInvalidEmptyPre = SemanticVersion("1.0.0-")
+
+    let semverOK: Bool = {
+        guard let b7 = vBeta7, let b8 = vBeta8, let b10 = vBeta10,
+              let s1 = vStable010, let rc1 = vRc1, let s2 = vStable020 else {
+            return false
+        }
+        return b7 < b8 && b8 < b10 && b10 < s1 && s1 < rc1 && rc1 < s2
+            && vInvalidEmpty == nil && vInvalidBad == nil && vInvalidEmptyPre == nil
+    }()
+
+    let releasesJSON = """
+    [
+      {
+        "tag_name": "v0.2.0-beta.1",
+        "html_url": "https://github.com/GitxHui/iRing/releases/tag/v0.2.0-beta.1",
+        "draft": true,
+        "prerelease": true,
+        "published_at": "2026-12-04T12:00:00Z",
+        "body": "Draft build",
+        "assets": []
+      },
+      {
+        "tag_name": "v0.1.0-beta.9",
+        "html_url": "https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.9",
+        "draft": false,
+        "prerelease": true,
+        "published_at": "2026-12-04T11:00:00Z",
+        "body": "## Release Notes\\n- Added Developer ID notarization & in-app update checker",
+        "assets": [
+          {"name": "iRing-v0.1.0-beta.9-macOS-x86_64.dmg", "browser_download_url": "https://example.com/x86.dmg"},
+          {"name": "iRing-v0.1.0-beta.9-macOS-arm64.zip", "browser_download_url": "https://example.com/arm64.zip"},
+          {"name": "iRing-v0.1.0-beta.9-macOS-arm64.dmg", "browser_download_url": "https://example.com/arm64.dmg"}
+        ]
+      },
+      {
+        "tag_name": "v0.1.0-beta.8",
+        "html_url": "https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.8",
+        "draft": false,
+        "prerelease": true,
+        "published_at": "2026-12-04T10:00:00Z",
+        "body": "Previous beta",
+        "assets": []
+      },
+      {
+        "tag_name": "v0.1.0-beta.7",
+        "html_url": "https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.7",
+        "draft": false,
+        "prerelease": true,
+        "published_at": "2026-12-04T09:00:00Z",
+        "body": "Current",
+        "assets": []
+      }
+    ]
+    """.data(using: .utf8)!
+
+    let betaUpdate = AppUpdateChecker.parseLatestUpdate(
+        from: releasesJSON,
+        currentVersion: "0.1.0-beta.7",
+        preferredArch: "arm64"
+    )
+    let betaSameVersion = AppUpdateChecker.parseLatestUpdate(
+        from: releasesJSON,
+        currentVersion: "0.1.0-beta.9",
+        preferredArch: "arm64"
+    )
+    let stableIgnoresBeta = AppUpdateChecker.parseLatestUpdate(
+        from: releasesJSON,
+        currentVersion: "0.1.0",
+        preferredArch: "arm64"
+    )
+
+    let mixedStableJSON = """
+    [
+      {
+        "tag_name": "v0.3.0-beta.1",
+        "html_url": "https://github.com/GitxHui/iRing/releases/tag/v0.3.0-beta.1",
+        "draft": false,
+        "prerelease": true,
+        "assets": []
+      },
+      {
+        "tag_name": "v0.2.0",
+        "html_url": "https://github.com/GitxHui/iRing/releases/tag/v0.2.0",
+        "draft": false,
+        "prerelease": false,
+        "body": "Stable release with Apple notarization",
+        "assets": [
+          {"name": "iRing-v0.2.0-macOS-arm64.dmg", "browser_download_url": "https://example.com/v0.2.0-arm64.dmg"}
+        ]
+      }
+    ]
+    """.data(using: .utf8)!
+
+    let stableUpdate = AppUpdateChecker.parseLatestUpdate(
+        from: mixedStableJSON,
+        currentVersion: "0.1.0",
+        preferredArch: "arm64"
+    )
+
+    let defaultSettings = StageSettings()
+    var disabledUpdateSettings = StageSettings()
+    disabledUpdateSettings.autoCheckForUpdates = false
+    let encodedDisabled = try JSONEncoder().encode(disabledUpdateSettings)
+    let decodedDisabled = try JSONDecoder().decode(StageSettings.self, from: encodedDisabled)
+    let legacyDecodedAuto = try JSONDecoder().decode(StageSettings.self, from: "{}".data(using: .utf8)!)
+
+    let parserOK = betaUpdate?.displayVersion == "0.1.0-beta.9"
+        && betaUpdate?.downloadURL.absoluteString == "https://example.com/arm64.dmg"
+        && betaUpdate?.notesSummary == "Added Developer ID notarization & in-app update checker"
+        && betaSameVersion == nil
+        && stableIgnoresBeta == nil
+        && stableUpdate?.displayVersion == "0.2.0"
+        && stableUpdate?.downloadURL.absoluteString == "https://example.com/v0.2.0-arm64.dmg"
+        && defaultSettings.autoCheckForUpdates == true
+        && decodedDisabled.autoCheckForUpdates == false
+        && legacyDecodedAuto.autoCheckForUpdates == true
+
+    expect(
+        semverOK && parserOK,
+        "SemanticVersion ordering, GitHub Releases JSON parsing (arch DMG preference & prerelease filtering), and autoCheckForUpdates settings persistence pass cleanly"
+    )
+}
+
+// MARK: - Glass Material Metrics & Window Strip Anchoring / Warm Switch Tests
+
+do {
+    let baseGlass = StageSettings.resolvedGlassSurfaceMetrics(
+        theme: .appleGlass,
+        frost: 0.18,
+        isDark: false,
+        isCompanion: false,
+        reduceTransparency: false,
+        increaseContrast: false
+    )
+    let companionLight = StageSettings.resolvedGlassSurfaceMetrics(
+        theme: .appleGlass,
+        frost: 0.18,
+        isDark: false,
+        isCompanion: true,
+        reduceTransparency: false,
+        increaseContrast: false
+    )
+    let reducedTrans = StageSettings.resolvedGlassSurfaceMetrics(
+        theme: .appleGlass,
+        frost: 0.18,
+        isDark: false,
+        isCompanion: false,
+        reduceTransparency: true,
+        increaseContrast: false
+    )
+    let highContrast = StageSettings.resolvedGlassSurfaceMetrics(
+        theme: .appleGlass,
+        frost: 0.18,
+        isDark: true,
+        isCompanion: false,
+        reduceTransparency: false,
+        increaseContrast: true
+    )
+    let obsidianContrast = StageSettings.resolvedGlassSurfaceMetrics(
+        theme: .obsidian,
+        frost: 0.18,
+        isDark: true,
+        isCompanion: false,
+        reduceTransparency: false,
+        increaseContrast: true
+    )
+
+    let glassOK = baseGlass.usesBlurBackdrop
+        && !baseGlass.isOpaqueFallback
+        && companionLight.lightVeilTop > baseGlass.lightVeilTop
+        && !reducedTrans.usesBlurBackdrop
+        && reducedTrans.isOpaqueFallback
+        && reducedTrans.clearBlurOpacity == 0
+        && highContrast.outerBorderWidth > baseGlass.outerBorderWidth
+        && obsidianContrast.isOpaqueFallback
+        && !obsidianContrast.usesBlurBackdrop
+        && obsidianContrast.outerBorderWidth > 1.0
+
+    let stripFrame = CGRect(x: 400, y: 500, width: 400, height: 74)
+    let ratioCenter = AppWindowInspector.windowStripAnchorRatioX(anchorIconCenterX: 600, stripVisualFrame: stripFrame)
+    let ratioLeftClamp = AppWindowInspector.windowStripAnchorRatioX(anchorIconCenterX: 390, stripVisualFrame: stripFrame)
+    let ratioRightClamp = AppWindowInspector.windowStripAnchorRatioX(anchorIconCenterX: 820, stripVisualFrame: stripFrame)
+
+    let warmSwitchSame = AppWindowInspector.shouldInstantSwitchWindowStrip(
+        isCurrentlyVisible: true,
+        currentBundleID: "com.apple.Safari",
+        nextBundleID: "com.apple.Safari"
+    )
+    let warmSwitchOther = AppWindowInspector.shouldInstantSwitchWindowStrip(
+        isCurrentlyVisible: true,
+        currentBundleID: "com.apple.Safari",
+        nextBundleID: "com.microsoft.VSCode"
+    )
+    let coldSwitch = AppWindowInspector.shouldInstantSwitchWindowStrip(
+        isCurrentlyVisible: false,
+        currentBundleID: "com.apple.Safari",
+        nextBundleID: "com.microsoft.VSCode"
+    )
+
+    let stripOK = abs(ratioCenter - 0.5) < 0.001
+        && ratioLeftClamp == 0.08
+        && ratioRightClamp == 0.92
+        && !warmSwitchSame
+        && warmSwitchOther
+        && !coldSwitch
+
+    expect(
+        glassOK && stripOK,
+        "Resolved glass accessibility/companion metrics and window strip anchor ratio & warm-switch gating work cleanly"
+    )
+}
+
+// MARK: - 4-Edge Window Strip Geometry, Idle Monitor/Polling Gating & Secure Input Diagnostics
+
+do {
+    let screenVis = CGRect(x: 0, y: 0, width: 1512, height: 944)
+    let leftCapsule = CGRect(x: 8, y: 260, width: 64, height: 420)
+    let rightCapsule = CGRect(x: 1440, y: 260, width: 64, height: 420)
+    let topCapsule = CGRect(x: 500, y: 880, width: 512, height: 56)
+
+    let leftStrip = AppWindowInspector.windowStripLayout(
+        anchorIconCenterAppKit: CGPoint(x: 40, y: 470),
+        capsuleFrameAppKit: leftCapsule,
+        cardCount: 3,
+        screenVisibleAppKit: screenVis,
+        preferredEdge: .left
+    )
+    let rightStrip = AppWindowInspector.windowStripLayout(
+        anchorIconCenterAppKit: CGPoint(x: 1472, y: 470),
+        capsuleFrameAppKit: rightCapsule,
+        cardCount: 3,
+        screenVisibleAppKit: screenVis,
+        preferredEdge: .right
+    )
+    let topStrip = AppWindowInspector.windowStripLayout(
+        anchorIconCenterAppKit: CGPoint(x: 756, y: 908),
+        capsuleFrameAppKit: topCapsule,
+        cardCount: 3,
+        screenVisibleAppKit: screenVis,
+        preferredEdge: .top
+    )
+
+    let edgePlacementOK = leftStrip.placement == .trailing
+        && leftStrip.visualFrame.minX > leftCapsule.maxX
+        && rightStrip.placement == .leading
+        && rightStrip.visualFrame.maxX < rightCapsule.minX
+        && topStrip.placement == .below
+        && topStrip.visualFrame.maxY < topCapsule.minY
+
+    let leftAnchorRect = CGRect(x: 16, y: 446, width: 48, height: 48)
+    let leftCorridorMid = CGPoint(x: (leftAnchorRect.maxX + leftStrip.visualFrame.minX) * 0.5, y: 470)
+    let leftCorridorFarOutside = CGPoint(x: leftCorridorMid.x, y: 120)
+    let ratioYCenter = AppWindowInspector.windowStripAnchorRatioY(anchorIconCenterY: leftStrip.visualFrame.midY, stripVisualFrame: leftStrip.visualFrame)
+    let ratioYTopClamp = AppWindowInspector.windowStripAnchorRatioY(anchorIconCenterY: leftStrip.visualFrame.maxY + 20, stripVisualFrame: leftStrip.visualFrame)
+
+    let horizontalCorridorOK = AppWindowInspector.isPointInSafeCorridor(
+        point: leftCorridorMid,
+        anchorIconRectAppKit: leftAnchorRect,
+        stripVisualFrameAppKit: leftStrip.visualFrame,
+        placement: .trailing
+    ) && !AppWindowInspector.isPointInSafeCorridor(
+        point: leftCorridorFarOutside,
+        anchorIconRectAppKit: leftAnchorRect,
+        stripVisualFrameAppKit: leftStrip.visualFrame,
+        placement: .trailing
+    ) && abs(ratioYCenter - 0.5) < 0.001 && ratioYTopClamp == 0.08
+
+    let idleRadialOff = !StageCoordinator.shouldRunPeriodicRuntimePolling(
+        dockShape: .radialOnly,
+        isStageHidden: false,
+        isCursorIslandVisible: false,
+        isDisplayAsleep: false
+    )
+    let cursorIslandOpenOn = StageCoordinator.shouldRunPeriodicRuntimePolling(
+        dockShape: .radialOnly,
+        isStageHidden: false,
+        isCursorIslandVisible: true,
+        isDisplayAsleep: false
+    )
+    let edgeIslandOn = StageCoordinator.shouldRunPeriodicRuntimePolling(
+        dockShape: .dynamicIsland,
+        isStageHidden: false,
+        isCursorIslandVisible: false,
+        isDisplayAsleep: false
+    )
+    let asleepOff = !StageCoordinator.shouldRunPeriodicRuntimePolling(
+        dockShape: .dynamicIsland,
+        isStageHidden: false,
+        isCursorIslandVisible: true,
+        isDisplayAsleep: true
+    )
+    let monitorsOffRadial = !StageCoordinator.shouldAttachEdgeIslandMouseMonitors(
+        dockShape: .radialOnly,
+        isStageHidden: false,
+        isDisplayAsleep: false
+    )
+    let monitorsOffHidden = !StageCoordinator.shouldAttachEdgeIslandMouseMonitors(
+        dockShape: .dynamicIsland,
+        isStageHidden: true,
+        isDisplayAsleep: false
+    )
+    let monitorsOnEdge = StageCoordinator.shouldAttachEdgeIslandMouseMonitors(
+        dockShape: .dynamicIsland,
+        isStageHidden: false,
+        isDisplayAsleep: false
+    )
+
+    let secureSnap = DiagnosticSnapshot(
+        appVersion: "0.1.0-beta.7 (50)",
+        macOSVersion: "Version 15.2",
+        isAccessibilityTrusted: true,
+        isSecureEventInputActive: true,
+        isLoopEventTapActive: true,
+        isSnapEventTapActive: true,
+        dockShape: .radialOnly,
+        cursorIslandEnabled: true,
+        excludedAppsCount: 0,
+        screenSummaries: [],
+        recentEvents: []
+    )
+    let secureText = DiagnosticReportBuilder.buildPlainText(from: secureSnap)
+    let secureDiagOK = secureText.contains("Secure Event Input: Active") && !secureText.contains("·")
+
+    expect(
+        edgePlacementOK && horizontalCorridorOK
+            && idleRadialOff && cursorIslandOpenOn && edgeIslandOn && asleepOff
+            && monitorsOffRadial && monitorsOffHidden && monitorsOnEdge
+            && secureDiagOK,
+        "4-edge window strip placement & corridors, idle/sleep monitor gating, and Secure Event Input diagnostics work cleanly"
+    )
+}
+
+// Plan A: Multi-monitor seam protection & two-tier physical edge dwell timing
+do {
+    let scrPrimary = DisplayGeometry.ScreenInfo(
+        id: "plan-a-primary",
+        frameAppKit: CGRect(x: 0, y: 0, width: 1512, height: 982),
+        visibleFrameAppKit: CGRect(x: 0, y: 0, width: 1512, height: 944),
+        primaryHeight: 982
+    )
+    let scrLeft = DisplayGeometry.ScreenInfo(
+        id: "plan-a-left",
+        frameAppKit: CGRect(x: -1920, y: 0, width: 1920, height: 1080),
+        visibleFrameAppKit: CGRect(x: -1920, y: 0, width: 1920, height: 1055),
+        primaryHeight: 982
+    )
+    let all = [scrPrimary, scrLeft]
+
+    let adjPrimaryLeft = DisplayGeometry.screenEdgeHasAdjacentDisplay(isLeftEdge: true, on: scrPrimary, allScreens: all)
+    let adjPrimaryRight = DisplayGeometry.screenEdgeHasAdjacentDisplay(isLeftEdge: false, on: scrPrimary, allScreens: all)
+    let adjLeftRight = DisplayGeometry.screenEdgeHasAdjacentDisplay(isLeftEdge: false, on: scrLeft, allScreens: all)
+    let adjLeftOuter = DisplayGeometry.screenEdgeHasAdjacentDisplay(isLeftEdge: true, on: scrLeft, allScreens: all)
+    let adjacencyOK = adjPrimaryLeft && !adjPrimaryRight && adjLeftRight && !adjLeftOuter
+
+    let centerStart = CGPoint(x: 600, y: 400)
+    let outerBezelDelay = DisplayGeometry.windowDragEdgeSnapTriggerDelay(
+        atQuartzPoint: CGPoint(x: scrPrimary.frameQuartz.maxX - 2, y: 400),
+        dragStartQuartz: centerStart,
+        on: scrPrimary,
+        allScreens: all,
+        edgeZone: .rightHalf
+    )
+    let nearComfortDelay = DisplayGeometry.windowDragEdgeSnapTriggerDelay(
+        atQuartzPoint: CGPoint(x: scrPrimary.frameQuartz.maxX - 36, y: 400),
+        dragStartQuartz: centerStart,
+        on: scrPrimary,
+        allScreens: all,
+        edgeZone: .rightHalf
+    )
+    let sharedSeamDelay = DisplayGeometry.windowDragEdgeSnapTriggerDelay(
+        atQuartzPoint: CGPoint(x: scrPrimary.frameQuartz.minX + 12, y: 400),
+        dragStartQuartz: centerStart,
+        on: scrPrimary,
+        allScreens: all,
+        edgeZone: .leftHalf
+    )
+    let nearEdgeStart = CGPoint(x: scrPrimary.frameQuartz.maxX - 30, y: 400)
+    let nearEdgeInward = DisplayGeometry.windowDragEdgeSnapTriggerDelay(
+        atQuartzPoint: CGPoint(x: scrPrimary.frameQuartz.maxX - 38, y: 400),
+        dragStartQuartz: nearEdgeStart,
+        on: scrPrimary,
+        allScreens: all,
+        edgeZone: .rightHalf
+    )
+    let nearEdgeOutwardPush = DisplayGeometry.windowDragEdgeSnapTriggerDelay(
+        atQuartzPoint: CGPoint(x: scrPrimary.frameQuartz.maxX - 22, y: 400),
+        dragStartQuartz: nearEdgeStart,
+        on: scrPrimary,
+        allScreens: all,
+        edgeZone: .rightHalf
+    )
+    let nearEdgeBezelPush = DisplayGeometry.windowDragEdgeSnapTriggerDelay(
+        atQuartzPoint: CGPoint(x: scrPrimary.frameQuartz.maxX - 2, y: 400),
+        dragStartQuartz: nearEdgeStart,
+        on: scrPrimary,
+        allScreens: all,
+        edgeZone: .rightHalf
+    )
+
+    let timingOK = (
+        outerBezelDelay == 0.035
+            && nearComfortDelay == 0.055
+            && sharedSeamDelay == 0.18
+            && nearEdgeInward == nil
+            && nearEdgeOutwardPush == 0.055
+            && nearEdgeBezelPush == 0.035
+    )
+
+    expect(
+        adjacencyOK && timingOK,
+        "Edge snap bezel fast trigger (35ms), near-edge comfort band (55ms), multi-monitor seam dwell (180ms), and drag-away guard work cleanly"
+    )
+}
+
+// 200pt default Cursor-Only edge snap & compact 46x46 / 104x46 icon-only Island action orb placement
+do {
+    let scr = DisplayGeometry.ScreenInfo(
+        id: "edge-200-primary",
+        frameAppKit: CGRect(x: 0, y: 0, width: 1512, height: 982),
+        visibleFrameAppKit: CGRect(x: 0, y: 0, width: 1512, height: 944),
+        primaryHeight: 982
+    )
+    let vis = scr.visibleFrameQuartz
+
+    let hit185 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 185, y: vis.midY), on: scr) == .leftHalf
+    let miss220 = DisplayGeometry.windowDragEdgeSnapZone(atQuartzPoint: CGPoint(x: vis.minX + 220, y: vis.midY), on: scr) == nil
+    let comfort185Delay = DisplayGeometry.windowDragEdgeSnapTriggerDelay(
+        atQuartzPoint: CGPoint(x: vis.minX + 185, y: vis.midY),
+        dragStartQuartz: CGPoint(x: vis.midX, y: vis.midY),
+        on: scr,
+        allScreens: [scr],
+        edgeZone: .leftHalf
+    ) == 0.055
+
+    let islandFrame = CGRect(x: 500, y: 860, width: 512, height: 60)
+    let singleOrb = DisplayGeometry.islandUnpinZoneRectAppKit(
+        forIslandFrameAppKit: islandFrame,
+        edge: .top,
+        screen: scr
+    )
+    let dualOrbs = DisplayGeometry.islandUnpinZoneRectAppKit(
+        forIslandFrameAppKit: islandFrame,
+        edge: .top,
+        screen: scr,
+        zoneSize: CGSize(width: 104, height: 46)
+    )
+    let orbsOK = singleOrb.size == CGSize(width: 46, height: 46)
+        && dualOrbs.size == CGSize(width: 104, height: 46)
+        && abs(singleOrb.midX - islandFrame.midX) <= 1
+        && abs(dualOrbs.midX - islandFrame.midX) <= 1
+        && scr.visibleFrameAppKit.contains(singleOrb)
+        && scr.visibleFrameAppKit.contains(dualOrbs)
+
+    expect(
+        hit185 && miss220 && comfort185Delay && orbsOK,
+        "200pt default Cursor-Only edge snap and compact 46x46 / 104x46 icon-only Island action orbs behave cleanly"
     )
 }
 

@@ -1,6 +1,7 @@
 import iRingCore
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 private enum SettingsTab: String, CaseIterable, Identifiable {
     case controls = "controls"
@@ -14,7 +15,7 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .controls: return L10n.t("操控", "Controls")
-        case .dynamicIsland: return L10n.t("双岛", "Islands")
+        case .dynamicIsland: return L10n.t("浮岛", "Islands")
         case .radialRing: return L10n.t("圆环", "Loop Ring")
         case .split: return L10n.t("分屏", "Split")
         case .general: return L10n.t("通用", "General")
@@ -333,12 +334,12 @@ public struct SettingsView: View {
         let hasEdgeIsland = (coordinator.settings.dockShape == .dynamicIsland)
         let showsAppearanceControls = hasEdgeIsland || coordinator.settings.cursorIslandEnabled
 
-        Section(L10n.t("双岛形态", "Island Mode")) {
+        Section(L10n.t("浮岛形态", "Island Mode")) {
             HStack {
-                Text(L10n.t("边缘岛", "Edge Island"))
+                Text(L10n.t("光标岛", "Cursor Island"))
                 Spacer()
-                Picker(L10n.t("边缘岛", "Edge Island"), selection: edgeIslandSegmentBinding) {
-                    ForEach(EdgeIslandSegment.allCases) { seg in
+                Picker(L10n.t("光标岛", "Cursor Island"), selection: cursorIslandSegmentBinding) {
+                    ForEach(CursorIslandSegment.allCases) { seg in
                         Text(seg.label).tag(seg)
                     }
                 }
@@ -348,10 +349,10 @@ public struct SettingsView: View {
             }
 
             HStack {
-                Text(L10n.t("光标岛", "Cursor Island"))
+                Text(L10n.t("边缘岛", "Edge Island"))
                 Spacer()
-                Picker(L10n.t("光标岛", "Cursor Island"), selection: cursorIslandSegmentBinding) {
-                    ForEach(CursorIslandSegment.allCases) { seg in
+                Picker(L10n.t("边缘岛", "Edge Island"), selection: edgeIslandSegmentBinding) {
+                    ForEach(EdgeIslandSegment.allCases) { seg in
                         Text(seg.label).tag(seg)
                     }
                 }
@@ -386,8 +387,8 @@ public struct SettingsView: View {
 
             Text(
                 L10n.t(
-                    "边缘岛保持完整原生 Dock 视觉；光标岛与分屏引导条默认使用「双行分层」，未启动应用以暗影待机并在鼠标悬停时恢复全彩，也可随时切回「单行 Dock」。",
-                    "Edge Island keeps full native Dock styling; Cursor Island and Split Snap Assist default to 2-Row Split with dormant dark icons that wake to full color on hover, or switch anytime to 1-Row Dock."
+                    "默认开启光标岛，边缘岛可随时按需打开。",
+                    "Cursor Island is on by default; enable Edge Island anytime."
                 )
             )
             .font(.caption)
@@ -395,7 +396,7 @@ public struct SettingsView: View {
         }
 
         if showsAppearanceControls {
-            Section(L10n.t("双岛应用", "Island Apps")) {
+            Section(L10n.t("浮岛应用", "Island Apps")) {
                 IslandsVisualAppsEditor(coordinator: coordinator)
             }
 
@@ -490,37 +491,37 @@ public struct SettingsView: View {
                         .frame(maxWidth: .infinity)
                     }
                     .padding(.vertical, 2)
+                }
 
-                    if hasEdgeIsland {
-                        Picker(L10n.t("边缘位置", "Edge Position"), selection: Binding(
-                            get: { coordinator.settings.islandPosition },
-                            set: { val in coordinator.updateSettings { $0.islandPosition = val } }
-                        )) {
-                            ForEach(DockEdgePosition.allCases) { pos in
-                                Text(pos.label).tag(pos)
-                            }
+                if hasEdgeIsland {
+                    Picker(L10n.t("边缘位置", "Edge Position"), selection: Binding(
+                        get: { coordinator.settings.islandPosition },
+                        set: { val in coordinator.updateSettings { $0.islandPosition = val } }
+                    )) {
+                        ForEach(DockEdgePosition.allCases) { pos in
+                            Text(pos.label).tag(pos)
                         }
-
-                        Toggle(L10n.t("固定展开", "Keep Island Expanded"), isOn: Binding(
-                            get: { coordinator.settings.dynamicIslandPinned },
-                            set: { val in coordinator.updateSettings { $0.dynamicIslandPinned = val } }
-                        ))
                     }
 
-                    Toggle(L10n.t("未读红点", "Unread Badges"), isOn: Binding(
-                        get: { coordinator.settings.showNotificationBadges },
-                        set: { val in
-                            coordinator.updateSettings { $0.showNotificationBadges = val }
-                            coordinator.refreshRuntimeInfo()
-                        }
+                    Toggle(L10n.t("固定展开", "Keep Island Expanded"), isOn: Binding(
+                        get: { coordinator.settings.dynamicIslandPinned },
+                        set: { val in coordinator.updateSettings { $0.dynamicIslandPinned = val } }
                     ))
+                }
 
-                    if coordinator.settings.cursorIslandEnabled {
-                        Toggle(L10n.t("光标岛音效", "Cursor Island Sound"), isOn: Binding(
-                            get: { coordinator.settings.cursorIslandSoundEffects },
-                            set: { val in coordinator.updateSettings { $0.cursorIslandSoundEffects = val } }
-                        ))
+                Toggle(L10n.t("未读红点", "Unread Badges"), isOn: Binding(
+                    get: { coordinator.settings.showNotificationBadges },
+                    set: { val in
+                        coordinator.updateSettings { $0.showNotificationBadges = val }
+                        coordinator.refreshRuntimeInfo()
                     }
+                ))
+
+                if coordinator.settings.cursorIslandEnabled {
+                    Toggle(L10n.t("光标岛音效", "Cursor Island Sound"), isOn: Binding(
+                        get: { coordinator.settings.cursorIslandSoundEffects },
+                        set: { val in coordinator.updateSettings { $0.cursorIslandSoundEffects = val } }
+                    ))
                 }
             }
         }
@@ -663,10 +664,18 @@ public struct SettingsView: View {
     @ViewBuilder
     private var splitSections: some View {
         Section(L10n.t("分屏方式", "Split Modes")) {
-            Toggle(L10n.t("拖拽贴边分屏", "Drag to Snap Windows"), isOn: Binding(
-                get: { coordinator.settings.windowDragSnapEnabled },
-                set: { val in coordinator.updateSettings { $0.windowDragSnapEnabled = val } }
-            ))
+            VStack(alignment: .leading, spacing: 3) {
+                Toggle(L10n.t("拖拽贴边分屏", "Drag to Snap Windows"), isOn: Binding(
+                    get: { coordinator.settings.windowDragSnapEnabled },
+                    set: { val in coordinator.updateSettings { $0.windowDragSnapEnabled = val } }
+                ))
+                Text(L10n.t(
+                    "鼠标移近左右边缘即可吸附，松手自动分屏；回拉、按 Esc 或点右键可取消",
+                    "Move cursor near left or right edge and release to snap; pull back, press Esc, or right-click to cancel"
+                ))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
 
             if coordinator.settings.windowDragSnapEnabled {
                 VStack(alignment: .leading, spacing: 3) {
@@ -675,8 +684,8 @@ public struct SettingsView: View {
                         set: { val in coordinator.updateSettings { $0.windowDragSnapTopBarEnabled = val } }
                     ))
                     Text(L10n.t(
-                        "拖窗至屏幕顶中滑出多布局与 100% 全屏，全屏后双击顶栏空白处即可还原",
-                        "Drag to top-center for multi-pane & 100% Full Screen; double-click empty top bar to exit"
+                        "拖到屏幕顶中滑出多布局；全屏后双击顶栏空白处还原",
+                        "Drag to top-center for layouts; double-click top bar to exit full screen"
                     ))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -701,8 +710,8 @@ public struct SettingsView: View {
                     set: { val in coordinator.updateSettings { $0.splitAutoFillEnabled = val } }
                 ))
                 Text(L10n.t(
-                    "单侧分屏后，贴边弹选或切换应用自动填满空侧",
-                    "Prompts or auto-fills the open half when one side is already split"
+                    "单侧分屏后自动填满另一半空间",
+                    "Auto-fills the open half when one side is already split"
                 ))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -714,8 +723,8 @@ public struct SettingsView: View {
                     set: { val in coordinator.updateSettings { $0.hideInactiveStagedApps = val } }
                 ))
                 Text(L10n.t(
-                    "自动隐藏无关后台窗口，已配对分屏双窗整组保留",
-                    "Hides background windows while keeping paired split windows together"
+                    "隐藏无关后台窗口，配对分屏双窗保留",
+                    "Hides unrelated background windows while keeping split pairs"
                 ))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -856,6 +865,10 @@ public struct SettingsView: View {
                 set: { val in coordinator.updateSettings { $0.radialHapticsEnabled = val } }
             ))
         }
+
+        excludedAppsSection
+
+        statusAndDiagnosticsSection
     }
 
     // MARK: - Tab 1: Controls & Shortcuts
@@ -1311,6 +1324,8 @@ public struct SettingsView: View {
                 }
             }
         }
+
+        quickActionsSection
     }
 
     // MARK: - Unified Interactive Radial Workbench
@@ -1848,6 +1863,7 @@ private struct MouseButtonRecorderPill: View {
         } label: {
             Text(isRecording ? L10n.t("请按鼠标键…", "Press Button…") : displayString)
                 .font(.system(.callout, design: .rounded).weight(.medium))
+                .monospacedDigit()
                 .foregroundStyle(isRecording ? Color.accentColor : Color.primary)
                 .fixedSize()
                 .padding(.horizontal, 10)
@@ -2298,7 +2314,7 @@ private enum EdgeIslandSegment: String, CaseIterable, Identifiable {
     }
 }
 
-private enum CursorIslandSegment: String, CaseIterable, Identifiable {
+    private enum CursorIslandSegment: String, CaseIterable, Identifiable {
     case off
     case running
     case all
@@ -2310,6 +2326,319 @@ private enum CursorIslandSegment: String, CaseIterable, Identifiable {
         case .off: return L10n.t("关闭", "Off")
         case .running: return L10n.t("运行中", "Running")
         case .all: return L10n.t("全部", "All")
+        }
+    }
+}
+
+private extension SettingsView {
+    @ViewBuilder
+    var excludedAppsSection: some View {
+        Section(L10n.t("在指定应用中停用", "Disable in Specific Apps")) {
+            Text(L10n.t(
+                "切换到这些应用时暂时停用 iRing，避免影响画布中键、游戏或远程桌面。",
+                "Temporarily disable iRing in these apps (e.g., canvas middle-click, games, or remote desktop)."
+            ))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+            if coordinator.settings.excludedAppBundleIDs.isEmpty {
+                HStack {
+                    Text(L10n.t("未设置", "None"))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    addExcludedAppMenu
+                }
+            } else {
+                ForEach(coordinator.settings.excludedAppBundleIDs, id: \.self) { bid in
+                    let resolved = resolveExcludedAppDisplay(bundleID: bid)
+                    HStack(spacing: 10) {
+                        if let icon = resolved.icon {
+                            Image(nsImage: icon)
+                                .resizable()
+                                .interpolation(.high)
+                                .frame(width: 20, height: 20)
+                                .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                        } else {
+                            Image(systemName: "app.dashed")
+                                .font(.system(size: 16))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 20, height: 20)
+                        }
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(resolved.name)
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                            if resolved.name != bid {
+                                Text(bid)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+
+                        Spacer()
+
+                        Button {
+                            coordinator.setAppExcluded(false, bundleID: bid)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 14))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(L10n.t("移除", "Remove"))
+                    }
+                }
+
+                HStack {
+                    Spacer()
+                    addExcludedAppMenu
+                }
+            }
+        }
+    }
+
+    var addExcludedAppMenu: some View {
+        let runningCandidates = coordinator.runningRegularApps.filter {
+            !coordinator.isAppExcluded($0.bundleIdentifier)
+        }
+        let recommendedCandidates = StageSettings.recommendedExcludedApps.filter {
+            !coordinator.isAppExcluded($0.bundleID)
+        }
+
+        return Menu {
+            if !runningCandidates.isEmpty {
+                Section(L10n.t("正在运行", "Running")) {
+                    ForEach(runningCandidates, id: \.bundleIdentifier) { app in
+                        Button(app.displayName) {
+                            coordinator.setAppExcluded(true, bundleID: app.bundleIdentifier)
+                        }
+                    }
+                }
+            }
+
+            if !recommendedCandidates.isEmpty {
+                Section(L10n.t("常见画布与远程应用", "Design, 3D & Remote")) {
+                    ForEach(recommendedCandidates, id: \.bundleID) { rec in
+                        Button(rec.displayName) {
+                            coordinator.setAppExcluded(true, bundleID: rec.bundleID)
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            Button(L10n.t("选择其他应用…", "Choose App…")) {
+                pickExcludedApplicationFromDisk()
+            }
+        } label: {
+            Label(L10n.t("添加应用", "Add App"), systemImage: "plus")
+        }
+        .controlSize(.small)
+    }
+
+    func resolveExcludedAppDisplay(bundleID: String) -> (name: String, icon: NSImage?) {
+        if let known = coordinator.apps.first(where: { $0.bundleIdentifier.caseInsensitiveCompare(bundleID) == .orderedSame })
+            ?? coordinator.runningRegularApps.first(where: { $0.bundleIdentifier.caseInsensitiveCompare(bundleID) == .orderedSame }) {
+            return (known.displayName, coordinator.discovery.icon(for: known))
+        }
+        if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID),
+           let item = coordinator.discovery.appItem(from: appURL) {
+            return (item.displayName, coordinator.discovery.icon(for: item))
+        }
+        if let rec = StageSettings.recommendedExcludedApps.first(where: { $0.bundleID.caseInsensitiveCompare(bundleID) == .orderedSame }) {
+            return (rec.displayName, nil)
+        }
+        return (bundleID, nil)
+    }
+
+    func pickExcludedApplicationFromDisk() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.prompt = L10n.t("添加", "Add")
+        panel.begin { response in
+            guard response == .OK else { return }
+            for url in panel.urls {
+                if let bid = Bundle(url: url)?.bundleIdentifier {
+                    coordinator.setAppExcluded(true, bundleID: bid)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    var quickActionsSection: some View {
+        Section(L10n.t("快捷操作", "Quick Actions")) {
+            quickActionRow(
+                title: L10n.t("多窗切换", "Switch Windows"),
+                hint: L10n.t("停在浮岛图标上滚轮或双指滑动", "Scroll or swipe on Island icon")
+            )
+            quickActionRow(
+                title: L10n.t("快速退出", "Quick Quit"),
+                hint: L10n.t("圆环或浮岛悬停按 Q", "Hover in Ring or Island, press Q")
+            )
+        }
+    }
+
+    func quickActionRow(title: String, hint: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(hint)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: iRingDesignTokens.Radius.xs, style: .continuous)
+                        .fill(Color.secondary.opacity(0.12))
+                )
+        }
+    }
+
+    @ViewBuilder
+    var statusAndDiagnosticsSection: some View {
+        let healthy = coordinator.isRuntimeHealthy
+        let statusColor: Color = healthy
+            ? iRingDesignTokens.successGreen(dark: true)
+            : iRingDesignTokens.warnOrange(dark: true)
+        let statusTitle: String = {
+            if healthy {
+                return L10n.t("运行正常", "Running Normally")
+            }
+            if !coordinator.isAccessibilityTrusted {
+                return L10n.t("辅助功能未授权", "Accessibility Required")
+            }
+            return L10n.t("系统权限需刷新，建议重启生效", "Permission needs refresh — relaunch recommended")
+        }()
+
+        Section(L10n.t("版本与运行状态", "Version & Status")) {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 8, height: 8)
+                Text(statusTitle)
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                if !coordinator.isAccessibilityTrusted {
+                    Button(L10n.t("前往授权", "Authorize")) {
+                        coordinator.requestAccessibilityPermission()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                if !healthy {
+                    Button(L10n.t("重启生效", "Relaunch")) {
+                        coordinator.relaunchSelf()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            .onAppear {
+                coordinator.refreshSecureEventInputStatus()
+            }
+
+            if healthy && coordinator.isSecureEventInputActive {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(iRingDesignTokens.warnOrange(dark: true))
+                        .frame(width: 8, height: 8)
+                    Text(L10n.t(
+                        "当前处于密码输入保护状态，长按修饰键暂被系统暂停（离开密码框即恢复）",
+                        "Password input protection active; modifier-hold paused by macOS until leaving password field"
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(L10n.t("刷新", "Refresh")) {
+                        coordinator.refreshSecureEventInputStatus()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.t("当前版本 v\(coordinator.currentAppVersionString)", "Version v\(coordinator.currentAppVersionString)"))
+                        .monospacedDigit()
+                    switch coordinator.updateCheckStatus {
+                    case .updateAvailable(let rel):
+                        Text(L10n.t("发现新版本 v\(rel.displayVersion)", "New version v\(rel.displayVersion) available"))
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(Color.accentColor)
+                    case .upToDate:
+                        Text(L10n.t("已是最新版本", "Up to date"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    case .failed:
+                        Text(L10n.t("检查失败，请稍后重试", "Check failed, try again later"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    case .checking:
+                        Text(L10n.t("正在检查更新…", "Checking for updates…"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    case .idle:
+                        EmptyView()
+                    }
+                }
+                Spacer()
+                if coordinator.availableUpdate != nil {
+                    Button(L10n.t("下载更新", "Download")) {
+                        coordinator.openAvailableUpdateDownload()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                Button(L10n.t("检查更新", "Check")) {
+                    coordinator.checkForUpdates(manual: true)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(coordinator.isCheckingForUpdates)
+            }
+
+            Toggle(L10n.t("启动时自动检查更新", "Check for Updates on Launch"), isOn: Binding(
+                get: { coordinator.settings.autoCheckForUpdates },
+                set: { val in coordinator.updateSettings { $0.autoCheckForUpdates = val } }
+            ))
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.t("本地诊断信息", "Local Diagnostics"))
+                    Text(L10n.t(
+                        "仅含版本、屏幕布局与最近异常，不联网、不含隐私内容",
+                        "Version, display layout & recent events only; offline & privacy-safe"
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(L10n.t("复制诊断信息", "Copy Diagnostics")) {
+                    let report = coordinator.buildDiagnosticReportText()
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(report, forType: .string)
+                    FloatingCalloutToastController.shared.show(
+                        icon: "doc.on.clipboard.fill",
+                        text: L10n.t("已复制诊断信息", "Diagnostics Copied"),
+                        appearanceMode: coordinator.settings.appearanceMode,
+                        theme: coordinator.settings.dynamicIslandTheme,
+                        glassOpacity: coordinator.settings.clampedGlassOpacity
+                    )
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
         }
     }
 }

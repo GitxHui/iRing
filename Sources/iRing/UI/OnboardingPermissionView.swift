@@ -8,6 +8,7 @@ import SwiftUI
 
 public enum OnboardingWindowPresentationMode: Equatable, Sendable {
     case centeredStartCard
+    case accessibilityGuide(CGPoint?)
     case floatingCoachCapsule
     case centeredFinaleCard
 
@@ -15,6 +16,8 @@ public enum OnboardingWindowPresentationMode: Equatable, Sendable {
         switch self {
         case .centeredStartCard:
             return CGSize(width: 528, height: 422)
+        case .accessibilityGuide:
+            return AccessibilityDragGuide.size
         case .floatingCoachCapsule:
             return CGSize(width: 676, height: 174)
         case .centeredFinaleCard:
@@ -26,58 +29,14 @@ public enum OnboardingWindowPresentationMode: Equatable, Sendable {
 // MARK: - Design Tokens (Absorbed Apple Action Discipline + Linear Dark Ladder)
 
 private enum OnboardingCraftTokens {
-    static func accentBlue(dark: Bool) -> Color {
-        dark
-            ? Color(red: 0.16, green: 0.59, blue: 1.0)     // #2997FF
-            : Color(red: 0.0, green: 0.40, blue: 0.80)     // #0066CC
-    }
-
-    static func successGreen(dark: Bool) -> Color {
-        dark
-            ? Color(red: 0.19, green: 0.82, blue: 0.35)    // #30D158
-            : Color(red: 0.15, green: 0.65, blue: 0.27)    // #27A644
-    }
-
-    static func shellSurface(dark: Bool) -> Color {
-        dark
-            ? Color(red: 0.047, green: 0.055, blue: 0.071) // #0C0E12
-            : Color(red: 0.965, green: 0.969, blue: 0.976) // #F6F7F9
-    }
-
-    static func recessedStage(dark: Bool) -> Color {
-        dark
-            ? Color(red: 0.027, green: 0.031, blue: 0.043) // #07080B
-            : Color(red: 0.925, green: 0.933, blue: 0.949)
-    }
-
-    static func cardSurface(dark: Bool) -> Color {
-        dark
-            ? Color(red: 0.086, green: 0.098, blue: 0.125) // #161920
-            : Color.white
-    }
-
-    static func keycapSurface(dark: Bool, pressed: Bool) -> Color {
-        if pressed {
-            return accentBlue(dark: dark).opacity(dark ? 0.24 : 0.14)
-        }
-        return dark
-            ? Color(red: 0.125, green: 0.141, blue: 0.180) // #20242E
-            : Color(red: 0.945, green: 0.953, blue: 0.969)
-    }
-
-    static func hairline(dark: Bool) -> Color {
-        dark ? Color.white.opacity(0.11) : Color.black.opacity(0.09)
-    }
-
-    static func topCatchLight(dark: Bool) -> LinearGradient {
-        LinearGradient(
-            colors: dark
-                ? [Color.white.opacity(0.26), Color.white.opacity(0.05), Color.clear]
-                : [Color.white.opacity(0.92), Color.white.opacity(0.35), Color.black.opacity(0.06)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
+    static func accentBlue(dark: Bool) -> Color { iRingDesignTokens.actionBlue(dark: dark) }
+    static func successGreen(dark: Bool) -> Color { iRingDesignTokens.successGreen(dark: dark) }
+    static func shellSurface(dark: Bool) -> Color { iRingDesignTokens.shellSurface(dark: dark) }
+    static func recessedStage(dark: Bool) -> Color { iRingDesignTokens.recessedCanvas(dark: dark) }
+    static func cardSurface(dark: Bool) -> Color { iRingDesignTokens.cardSurface(dark: dark) }
+    static func keycapSurface(dark: Bool, pressed: Bool) -> Color { iRingDesignTokens.keycapSurface(dark: dark, pressed: pressed) }
+    static func hairline(dark: Bool) -> Color { iRingDesignTokens.hairline(dark: dark) }
+    static func topCatchLight(dark: Bool) -> LinearGradient { iRingDesignTokens.topCatchLight(dark: dark) }
 }
 
 private struct OnboardingPressButtonStyle: ButtonStyle {
@@ -391,7 +350,7 @@ public struct OnboardingPermissionView: View {
     @State private var stepEnteredAt: Date = Date()
     @State private var secondsInStep: Int = 0
 
-    @State private var permissionUnlocked: Bool = false
+    @State private var guidePlacement: AccessibilityDragGuide.Placement?
     @State private var selectedDevice: OnboardingDevicePreset = .trackpad
     @State private var launchAtLoginEnabled: Bool = false
 
@@ -456,7 +415,7 @@ public struct OnboardingPermissionView: View {
     private var hapticsEnabled: Bool { coordinator.settings.radialHapticsEnabled }
 
     public var body: some View {
-        let mode = currentStep.presentationMode
+        let mode = guidePlacement.map { OnboardingWindowPresentationMode.accessibilityGuide($0.origin) } ?? currentStep.presentationMode
         let targetSize = mode.preferredSize
         let cornerRadius: CGFloat = (mode == .floatingCoachCapsule) ? 24 : 22
 
@@ -481,7 +440,19 @@ public struct OnboardingPermissionView: View {
             ZStack {
                 switch currentStep {
                 case .start:
-                    startCardView
+                    if let placement = guidePlacement {
+                        AccessibilityDragGuide(
+                            accent: accentBlue,
+                            placement: placement,
+                            move: { guidePlacement = $0 },
+                            reopen: openAccessibilityGuide,
+                            back: { guidePlacement = nil }
+                        )
+                    } else if coordinator.isAccessibilityTrusted {
+                        startCardView
+                    } else {
+                        accessibilityWelcome
+                    }
                 case .ringPractice:
                     coachContainer(
                         stepTitle: L10n.t("呼出快捷圆环，实战切窗与分屏", "Summon Loop Ring to Switch & Tile"),
@@ -527,14 +498,13 @@ public struct OnboardingPermissionView: View {
         .preferredColorScheme(isDark ? .dark : .light)
         .onAppear {
             isViewAlive = true
-            permissionUnlocked = coordinator.isAccessibilityTrusted
             selectedDevice = (coordinator.settings.inputControlMode == .mouse || coordinator.settings.radialTrigger == .middleClickDrag)
                 ? .mouse
                 : .trackpad
             launchAtLoginEnabled = coordinator.settings.launchAtLogin
             seededSummary = coordinator.bootstrapOnboardingAppsIfNeeded()
             captureBaselines()
-            inputMonitor.start()
+            if coordinator.isAccessibilityTrusted { inputMonitor.start() }
             onPresentationModeChange(currentStep.presentationMode)
         }
         .onDisappear {
@@ -547,18 +517,29 @@ public struct OnboardingPermissionView: View {
             stepEnteredAt = Date()
             secondsInStep = 0
 
-            // Poll permission on .start and tick step dwell clock every 500ms
+            // Recheck both grant and revocation while the walkthrough is visible.
             while !Task.isCancelled {
-                if currentStep == .start && !permissionUnlocked && AXWindowController.isAccessibilityTrusted(promptIfNeeded: false) {
-                    handlePermissionGranted()
-                }
+                coordinator.refreshAccessibilityTrust()
                 secondsInStep = Int(Date().timeIntervalSince(stepEnteredAt))
                 try? await Task.sleep(for: .milliseconds(550))
             }
         }
+        .onChange(of: guidePlacement) { _, _ in
+            onPresentationModeChange(mode)
+        }
         .onChange(of: coordinator.isAccessibilityTrusted) { _, trusted in
-            if trusted && !permissionUnlocked {
-                handlePermissionGranted()
+            if trusted {
+                guidePlacement = nil
+                inputMonitor.start()
+                OnboardingAudioFeedback.shared.playStepCheck(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
+            } else {
+                inputMonitor.stop()
+                cancelAllScheduledOnboardingTasks()
+                coordinator.stopAllOnboardingShowcases()
+                if currentStep != .start {
+                    currentStep = .start
+                    onPresentationModeChange(.centeredStartCard)
+                }
             }
         }
         .onChange(of: coordinator.onboardingAppRingSwitchCount) { _, newVal in
@@ -650,6 +631,75 @@ public struct OnboardingPermissionView: View {
 
     // MARK: - Step 1: Compact Centered Start Card
 
+    private var accessibilityWelcome: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                Circle()
+                    .fill(RadialGradient(colors: [accentBlue.opacity(0.20), .clear], center: .center, startRadius: 10, endRadius: 100))
+                    .frame(width: 200, height: 200)
+                Circle()
+                    .stroke(accentBlue.opacity(0.24), lineWidth: 1)
+                    .frame(width: 148, height: 148)
+                ForEach(0..<6, id: \.self) { index in
+                    let angle = Double(index) * .pi / 3
+                    Image(systemName: ["safari.fill", "message.fill", "calendar", "folder.fill", "terminal.fill", "music.note"][index])
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(accentBlue)
+                        .frame(width: 34, height: 34)
+                        .background(OnboardingCraftTokens.cardSurface(dark: isDark), in: Circle())
+                        .overlay(Circle().strokeBorder(OnboardingCraftTokens.hairline(dark: isDark)))
+                        .shadow(color: .black.opacity(0.07), radius: 4, y: 2)
+                        .offset(x: 74 * cos(angle), y: 74 * sin(angle))
+                }
+                OnboardingAppLogoView().frame(width: 84, height: 84)
+            }
+            .accessibilityHidden(true)
+
+            Text(L10n.t("欢迎使用 iRing", "Welcome to iRing"))
+                .font(.system(size: 26, weight: .semibold))
+                .tracking(-0.6)
+            Text(L10n.t("在光标旁切换应用、移动窗口和分屏。\n请先在系统设置中允许 iRing 使用辅助功能。",
+                        "Switch apps and arrange windows at your cursor.\nAllow iRing to use Accessibility in System Settings."))
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .lineSpacing(3)
+                .padding(.top, 9)
+
+            Button(action: openAccessibilityGuide) {
+                HStack(spacing: 7) {
+                    Text(L10n.t("打开系统设置", "Open System Settings"))
+                    Image(systemName: "arrow.up.forward")
+                }
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 22)
+                .frame(height: 38)
+                .background(accentBlue, in: Capsule())
+            }
+            .buttonStyle(OnboardingPressButtonStyle())
+            .keyboardShortcut(.defaultAction)
+            .padding(.top, 25)
+
+            Button(L10n.t("跳过引导", "Skip walkthrough")) {
+                finishOnboardingAndClose(openSettingsAfter: false)
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .padding(.top, 14)
+        }
+    }
+
+    private func openAccessibilityGuide() {
+        // A bare SwiftPM executable cannot be dragged into the application list.
+        let canDrag = Bundle.main.bundleURL.pathExtension == "app"
+        coordinator.requestAccessibilityPermission(promptIfNeeded: !canDrag)
+        if canDrag && !coordinator.isAccessibilityTrusted {
+            guidePlacement = AccessibilityDragGuide.settingsPlacement() ?? .init()
+        }
+    }
+
     private var startCardView: some View {
         let seededText: String = {
             if seededSummary.didSeedIsland || seededSummary.didSeedRing {
@@ -709,63 +759,14 @@ public struct OnboardingPermissionView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(accentBlue.opacity(isDark ? 0.11 : 0.08), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
 
-            // 1. Accessibility Permission Row
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill((permissionUnlocked ? successGreen : accentBlue).opacity(0.14))
-                        .frame(width: 38, height: 38)
-                    Image(systemName: permissionUnlocked ? "checkmark.shield.fill" : "hand.raised.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(permissionUnlocked ? successGreen : accentBlue)
-                        .contentTransition(.symbolEffect(.replace))
-                }
+            Label(L10n.t("辅助功能已开启", "Accessibility enabled"), systemImage: "checkmark.circle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(successGreen)
+                .padding(.vertical, 8)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.t("辅助功能权限", "Accessibility Permission"))
-                        .font(.system(size: 13.5, weight: .semibold))
-                    Text(
-                        permissionUnlocked
-                            ? L10n.t("已授权，全局热键与无按键分屏已就绪", "Enabled — hotkeys and window snapping are active")
-                            : L10n.t("仅用于本机读取和排布窗口尺寸，零网络采集", "Local only — needed to move and tile your windows")
-                    )
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                if permissionUnlocked {
-                    Label(L10n.t("已就绪", "Ready"), systemImage: "checkmark.circle.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(successGreen)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(successGreen.opacity(0.13), in: Capsule())
-                } else {
-                    Button {
-                        coordinator.requestAccessibilityPermission()
-                    } label: {
-                        Text(L10n.t("前往开启", "Enable Now"))
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 13)
-                            .padding(.vertical, 7)
-                            .background(accentBlue, in: Capsule())
-                    }
-                    .buttonStyle(OnboardingPressButtonStyle())
-                }
-            }
-            .padding(12)
-            .background(OnboardingCraftTokens.cardSurface(dark: isDark), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(OnboardingCraftTokens.hairline(dark: isDark), lineWidth: 0.8)
-            )
-
-            // 2. Primary Device Selector
+            // Primary Device Selector
             VStack(alignment: .leading, spacing: 8) {
-                Text(L10n.t("选择主力操控方式（决定后续上手提示）", "Choose Your Primary Input"))
+                Text(L10n.t("选择常用的操作方式", "Choose your input device"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
 
@@ -774,13 +775,13 @@ public struct OnboardingPermissionView: View {
                         preset: .trackpad,
                         icon: "laptopcomputer",
                         title: L10n.t("触控板 + 键盘", "Trackpad + Keys"),
-                        detail: L10n.t("长按左 ⌥ 呼圆环 / ⌥ Space 光标岛", "Hold ⌥ Ring / ⌥ Space Cursor Island")
+                        detail: L10n.t("长按左 ⌥ 呼出圆环\n⌥ 空格唤出光标岛", "Hold left ⌥ for the Ring\n⌥ Space for Cursor Island")
                     )
                     deviceChoiceCard(
                         preset: .mouse,
                         icon: "computermouse.fill",
                         title: L10n.t("鼠标为主", "Mouse Focused"),
-                        detail: L10n.t("长按中键呼圆环 / 轻点右键切招", "Hold Middle Ring / Tap Right Action")
+                        detail: L10n.t("长按中键呼出圆环\n轻点右键切换操作", "Hold middle for the Ring\nRight-click to switch actions")
                     )
                 }
             }
@@ -806,7 +807,7 @@ public struct OnboardingPermissionView: View {
                     advanceStep(fromAffirmedPractice: true)
                 } label: {
                     HStack(spacing: 6) {
-                        Text(L10n.t("开始真机上手", "Start Live Practice"))
+                        Text(L10n.t("开始练习", "Start Practice"))
                             .font(.system(size: 13.5, weight: .semibold))
                         Image(systemName: "arrow.right")
                             .font(.system(size: 12, weight: .semibold))
@@ -848,14 +849,17 @@ public struct OnboardingPermissionView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.primary)
                     Text(detail)
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .multilineTextAlignment(.leading)
+                        .lineSpacing(3)
+                        .padding(.top, 4)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.vertical, 17)
             .frame(maxWidth: .infinity)
             .background(
                 isSelected ? accentBlue.opacity(isDark ? 0.14 : 0.08) : OnboardingCraftTokens.cardSurface(dark: isDark),
@@ -1443,15 +1447,6 @@ public struct OnboardingPermissionView: View {
     }
 
     // MARK: - Actions & Progression Logic
-
-    private func handlePermissionGranted() {
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.76)) {
-            permissionUnlocked = true
-        }
-        coordinator.isAccessibilityTrusted = true
-        coordinator.onAccessibilityTrustChanged?(true)
-        OnboardingAudioFeedback.shared.playStepCheck(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
-    }
 
     private func captureBaselines() {
         baseAppRingSummon = coordinator.onboardingAppRingSummonCount

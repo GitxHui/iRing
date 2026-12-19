@@ -18,7 +18,6 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         if let button = statusItem.button {
             let img = Self.makeMenuBarLogoImage()
             button.image = img
-            button.toolTip = L10n.t("iRing — 灵动岛与快捷圆环", "iRing — Dynamic Island & Radial Ring")
         }
 
         menu.delegate = self
@@ -27,11 +26,26 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         coordinator.onMenuBarVisibilityShouldChange = { [weak self] visible in
             self?.statusItem.isVisible = visible
         }
+        coordinator.onExcludedAppPauseStateChanged = { [weak self] _ in
+            self?.updateStatusButtonAppearance()
+        }
+        updateStatusButtonAppearance()
+    }
+
+    private func updateStatusButtonAppearance() {
+        guard let button = statusItem.button else { return }
+        if coordinator.isAutoPausedForExcludedApp, let front = coordinator.currentFrontmostExternalApp {
+            button.appearsDisabled = true
+            button.toolTip = L10n.t("iRing — 当前应用已停用（\(front.name)）", "iRing — Disabled in \(front.name)")
+        } else {
+            button.appearsDisabled = false
+            button.toolTip = L10n.t("iRing — 快捷圆环与光标浮岛", "iRing — Radial Ring & Cursor Island")
+        }
     }
 
     public func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        statusItem.button?.toolTip = L10n.t("iRing — 灵动岛与快捷圆环", "iRing — Dynamic Island & Radial Ring")
+        updateStatusButtonAppearance()
 
         // 1. Core Island & Screen Controls
         if coordinator.settings.cursorIslandEnabled {
@@ -50,8 +64,8 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
         if coordinator.settings.dockShape == .dynamicIsland {
             let toggleBase = coordinator.isStageHidden
-                ? L10n.t("显示灵动岛", "Show Dynamic Island")
-                : L10n.t("隐藏灵动岛", "Hide Dynamic Island")
+                ? L10n.t("显示边缘岛", "Show Edge Island")
+                : L10n.t("隐藏边缘岛", "Hide Edge Island")
             let toggleTitle = coordinator.settings.effectiveToggleShortcut.map { "\(toggleBase)  (\($0.displayString))" } ?? toggleBase
             let toggleItem = NSMenuItem(
                 title: toggleTitle,
@@ -62,7 +76,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             menu.addItem(toggleItem)
 
             let pinItem = NSMenuItem(
-                title: L10n.t("固定展开灵动岛", "Keep Island Expanded"),
+                title: L10n.t("固定展开边缘岛", "Keep Edge Island Expanded"),
                 action: #selector(handleTogglePinned),
                 keyEquivalent: ""
             )
@@ -79,7 +93,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             menu.addItem(showEdgeItem)
         }
 
-        if NSScreen.screens.count > 1 {
+        if NSScreen.screens.count > 1 && coordinator.settings.dockShape == .dynamicIsland {
             let moveShortcut = coordinator.settings.effectiveMoveScreenShortcut.displayString
             let moveScreen = NSMenuItem(
                 title: L10n.t("移到下一块显示器  (\(moveShortcut))", "Move to Next Display  (\(moveShortcut))"),
@@ -115,6 +129,26 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         guideItem.target = self
         menu.addItem(guideItem)
 
+        if let update = coordinator.availableUpdate {
+            let updateItem = NSMenuItem(
+                title: L10n.t("发现新版本 v\(update.displayVersion)…", "Update Available: v\(update.displayVersion)…"),
+                action: #selector(handleOpenUpdateDownload),
+                keyEquivalent: ""
+            )
+            updateItem.target = self
+            updateItem.image = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: nil)
+            menu.addItem(updateItem)
+        } else {
+            let checkItem = NSMenuItem(
+                title: L10n.t("检查更新…", "Check for Updates…"),
+                action: #selector(handleCheckForUpdates),
+                keyEquivalent: ""
+            )
+            checkItem.target = self
+            checkItem.isEnabled = !coordinator.isCheckingForUpdates
+            menu.addItem(checkItem)
+        }
+
         if !coordinator.isAccessibilityTrusted {
             menu.addItem(.separator())
             let permItem = NSMenuItem(
@@ -147,71 +181,44 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         let size = NSSize(width: 18, height: 18)
         let img = NSImage(size: size, flipped: false) { rect in
             let px = rect.width
-            let inset = px * 0.05
-            let card = rect.insetBy(dx: inset, dy: inset)
-            let radius = card.width * 0.24
+            let center = NSPoint(x: px * 0.50, y: px * 0.52)
+            let radius = px * 0.345
+            let stroke = px * 0.108
 
-            // Match desktop AppIcon.icns dark navy squircle gradient & subtle specular rim
-            let cardPath = NSBezierPath(roundedRect: card, xRadius: radius, yRadius: radius)
-            let gradient = NSGradient(colors: [
-                NSColor(calibratedRed: 0.14, green: 0.20, blue: 0.38, alpha: 1.0),
-                NSColor(calibratedRed: 0.08, green: 0.11, blue: 0.22, alpha: 1.0)
-            ])!
-            gradient.draw(in: cardPath, angle: -55)
-
-            NSColor.white.withAlphaComponent(0.28).setStroke()
-            cardPath.lineWidth = 0.65
-            cardPath.stroke()
-
-            // Combined iRing "i + Ring" emblem (matching desktop AppIcon geometry)
-            let ringCenter = NSPoint(x: px * 0.50, y: px * 0.555)
-            let ringRadius = px * 0.242
-            let ringStroke = px * 0.112
-            let halfStroke = ringStroke * 0.5
-            let azure = NSColor(calibratedRed: 0.05, green: 0.48, blue: 0.96, alpha: 1.0)
-            let crispWhite = NSColor(calibratedRed: 0.96, green: 0.97, blue: 0.99, alpha: 0.98)
+            // Crisp native monochrome template silhouette: open iRing arc + centered "i" dot & stem
+            NSColor.labelColor.setStroke()
+            NSColor.labelColor.setFill()
 
             let openRing = NSBezierPath()
-            openRing.appendArc(withCenter: ringCenter, radius: ringRadius, startAngle: 306.5, endAngle: 233.5, clockwise: false)
-            openRing.lineWidth = ringStroke
+            openRing.appendArc(withCenter: center, radius: radius, startAngle: 122, endAngle: 58, clockwise: false)
+            openRing.lineWidth = stroke
             openRing.lineCapStyle = .round
-            crispWhite.setStroke()
             openRing.stroke()
 
-            let dotRadius = px * 0.050
-            let dotCenterY = px * 0.353
+            // Top 12 o'clock notch dot (slightly accented for instant recognition)
+            let dotR = px * 0.068
             let dotRect = NSRect(
-                x: ringCenter.x - dotRadius,
-                y: dotCenterY - dotRadius,
-                width: dotRadius * 2,
-                height: dotRadius * 2
+                x: center.x - dotR,
+                y: center.y + radius - dotR,
+                width: dotR * 2,
+                height: dotR * 2
             )
-            azure.setFill()
             NSBezierPath(ovalIn: dotRect).fill()
 
-            let stemWidth = px * 0.098
-            let stemTop = px * 0.276
-            let stemHeight = px * 0.128
+            // Centered inner "i" pillar
+            let stemW = px * 0.11
+            let stemH = px * 0.24
             let stemRect = NSRect(
-                x: ringCenter.x - stemWidth * 0.5,
-                y: stemTop - stemHeight,
-                width: stemWidth,
-                height: stemHeight
+                x: center.x - stemW * 0.5,
+                y: center.y - stemH * 0.55,
+                width: stemW,
+                height: stemH
             )
-            crispWhite.setFill()
-            NSBezierPath(roundedRect: stemRect, xRadius: stemWidth * 0.5, yRadius: stemWidth * 0.5).fill()
-
-            // Flush 12 o'clock azure accent sector
-            let wedgePath = NSBezierPath()
-            wedgePath.appendArc(withCenter: ringCenter, radius: ringRadius + halfStroke, startAngle: 59, endAngle: 121, clockwise: false)
-            wedgePath.appendArc(withCenter: ringCenter, radius: max(0.8, ringRadius - halfStroke), startAngle: 121, endAngle: 59, clockwise: true)
-            wedgePath.close()
-            azure.setFill()
-            wedgePath.fill()
+            NSBezierPath(roundedRect: stemRect, xRadius: stemW * 0.5, yRadius: stemW * 0.5).fill()
 
             return true
         }
-        img.isTemplate = false
+        img.isTemplate = true
         return img
     }
 
@@ -250,6 +257,14 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleReplayOnboarding() {
         dockController.showOnboardingWindow(force: true)
+    }
+
+    @objc private func handleCheckForUpdates() {
+        coordinator.checkForUpdates(manual: true)
+    }
+
+    @objc private func handleOpenUpdateDownload() {
+        coordinator.openAvailableUpdateDownload()
     }
 
     @objc private func handleRequestPermission() {

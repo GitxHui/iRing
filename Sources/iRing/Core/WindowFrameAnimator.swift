@@ -76,7 +76,7 @@ public final class WindowFrameAnimator {
         guard let active = activeAnimations.removeValue(forKey: pid) else { return }
         active.timer.cancel()
         if active.restoredEnhancedUI {
-            let axApp = AXUIElementCreateApplication(pid)
+            let axApp = AXWindowController.applicationElement(for: pid)
             AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
         }
         active.completion?(false)
@@ -100,10 +100,11 @@ public final class WindowFrameAnimator {
     ) {
         cancel(pid: pid)
 
+        AXUIElementSetMessagingTimeout(window, 0.04)
         let targetRounded = targetFrameQuartz.integral
         guard duration > 0.02, let startFrame = AXWindowController.frame(of: window) else {
-            AXWindowController.setFrame(targetRounded, of: window, pid: pid)
-            completion?(true)
+            let placed = AXWindowController.setFrame(targetRounded, of: window, pid: pid)
+            completion?(placed)
             return
         }
 
@@ -114,8 +115,8 @@ public final class WindowFrameAnimator {
             abs(startFrame.size.height - targetRounded.size.height)
         )
         if delta < 6.0 {
-            AXWindowController.setFrame(targetRounded, of: window, pid: pid)
-            completion?(true)
+            let placed = AXWindowController.setFrame(targetRounded, of: window, pid: pid)
+            completion?(placed)
             return
         }
 
@@ -123,12 +124,12 @@ public final class WindowFrameAnimator {
         let srcScreenID = DisplayGeometry.screen(containingQuartzRect: startFrame, screens: screens)?.id
         let dstScreenID = DisplayGeometry.screen(containingQuartzRect: targetRounded, screens: screens)?.id
         if let srcScreenID, let dstScreenID, srcScreenID != dstScreenID {
-            AXWindowController.setFrame(targetRounded, of: window, pid: pid)
-            completion?(true)
+            let placed = AXWindowController.setFrame(targetRounded, of: window, pid: pid)
+            completion?(placed)
             return
         }
 
-        let axApp = AXUIElementCreateApplication(pid)
+        let axApp = AXWindowController.applicationElement(for: pid)
         var enhancedRef: CFTypeRef?
         var disabledEnhanced = false
         if AXUIElementCopyAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, &enhancedRef) == .success,
@@ -139,13 +140,13 @@ public final class WindowFrameAnimator {
 
         let isChromium = Self.isChromiumOrElectron(app: runningApp)
         let interval = isChromium ? (1.0 / 30.0) : (1.0 / 60.0)
-        let startTime = Date()
+        let startTime = ProcessInfo.processInfo.systemUptime
 
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now(), repeating: interval, leeway: .milliseconds(2))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            let elapsed = Date().timeIntervalSince(startTime)
+            let elapsed = ProcessInfo.processInfo.systemUptime - startTime
             let progress = min(1.0, elapsed / duration)
             let currentTarget = Self.interpolatedFrame(from: startFrame, to: targetRounded, progress: progress).integral
 
@@ -154,7 +155,9 @@ public final class WindowFrameAnimator {
                 return
             }
 
-            Self.applyDirectAXFrame(currentTarget, to: window)
+            if !Self.applyDirectAXFrame(currentTarget, to: window) {
+                self.cancel(pid: pid)
+            }
         }
 
         activeAnimations[pid] = ActiveAnimation(
@@ -169,25 +172,29 @@ public final class WindowFrameAnimator {
     private func finish(pid: pid_t, window: AXUIElement, finalFrame: CGRect) {
         guard let active = activeAnimations.removeValue(forKey: pid) else { return }
         active.timer.cancel()
-        _ = AXWindowController.setFrame(finalFrame, of: window, pid: nil)
+        let placed = AXWindowController.setFrame(finalFrame, of: window, pid: nil)
         if active.restoredEnhancedUI {
-            let axApp = AXUIElementCreateApplication(pid)
+            let axApp = AXWindowController.applicationElement(for: pid)
             AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
         }
-        active.completion?(true)
+        active.completion?(placed)
     }
 
-    private static func applyDirectAXFrame(_ frame: CGRect, to window: AXUIElement) {
+    private static func applyDirectAXFrame(_ frame: CGRect, to window: AXUIElement) -> Bool {
         var sz = frame.size
         var pt = frame.origin
-        if let axSize = AXValueCreate(.cgSize, &sz) {
-            AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, axSize)
+        guard let axSize = AXValueCreate(.cgSize, &sz),
+              let axPos = AXValueCreate(.cgPoint, &pt) else { return false }
+
+        // A fixed-size window may still move. Stop immediately when the app stops responding.
+        func canContinue(_ error: AXError) -> Bool {
+            error != .cannotComplete && error != .apiDisabled && error != .invalidUIElement
         }
-        if let axPos = AXValueCreate(.cgPoint, &pt) {
-            AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, axPos)
-        }
-        if let axSize = AXValueCreate(.cgSize, &sz) {
-            AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, axSize)
-        }
+        let size = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, axSize)
+        guard canContinue(size) else { return false }
+        let position = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, axPos)
+        guard canContinue(position) else { return false }
+        let finalSize = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, axSize)
+        return canContinue(finalSize) && (position == .success || size == .success || finalSize == .success)
     }
 }

@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 import Combine
 import Foundation
 import ServiceManagement
@@ -17,12 +18,41 @@ public final class StageCoordinator: ObservableObject {
     @Published public var activeBundleID: String?
     @Published public var splitSecondaryBundleID: String?
     @Published public var launchingBundleIDs: Set<String> = []
-    @Published public var isStageHidden: Bool = false
-    @Published public var isAccessibilityTrusted: Bool = false
+    @Published public var isStageHidden: Bool = false {
+        didSet {
+            if hasStartedCoordinator && oldValue != isStageHidden {
+                updatePollingAndMonitorState()
+            }
+        }
+    }
+    @Published public var isAccessibilityTrusted: Bool = false {
+        didSet {
+            guard oldValue != isAccessibilityTrusted else { return }
+            if !isAccessibilityTrusted {
+                hotkeyManager.unregisterAll()
+                cachedAXBadgeSnapshot = AXWindowController.DockBadgeSnapshot()
+                setLoopEventTapActive(false)
+                setSnapEventTapActive(false)
+            } else if hasStartedCoordinator {
+                applyHotkeys()
+            }
+            onAccessibilityTrustChanged?(isAccessibilityTrusted)
+            if !isAccessibilityTrusted { cancelActiveWindowAnimations() }
+            if hasStartedCoordinator { updatePollingAndMonitorState() }
+        }
+    }
+    @Published public private(set) var isSecureEventInputActive: Bool = false
+    @Published public private(set) var isDisplayAsleep: Bool = false
     @Published public var layoutMode: StageLayoutMode = .monocleStack
     @Published public var pinnedScreenID: String?
     @Published public private(set) var customDockOriginQuartz: CGPoint?
-    @Published public var settings: StageSettings = StageSettings()
+    @Published public var settings: StageSettings = StageSettings() {
+        didSet {
+            if hasStartedCoordinator && oldValue.dockShape != settings.dockShape {
+                updatePollingAndMonitorState()
+            }
+        }
+    }
     @Published public var isDynamicIslandExpanded: Bool = false
     @Published public var isAutoHideRevealed: Bool = false
     @Published public var activeDockPopDirection: DisplayGeometry.DockPopDirection = .up
@@ -297,7 +327,23 @@ public final class StageCoordinator: ObservableObject {
         }
     }
 
-    @Published public var isCursorIslandVisible: Bool = false
+    @Published public var isCursorIslandVisible: Bool = false {
+        didSet {
+            if hasStartedCoordinator && oldValue != isCursorIslandVisible {
+                updatePollingAndMonitorState()
+            }
+        }
+    }
+    @Published public private(set) var frontmostExternalBundleID: String? = nil
+    @Published public private(set) var frontmostExternalAppName: String? = nil
+    @Published public private(set) var isLoopEventTapActive: Bool = false
+    @Published public private(set) var isSnapEventTapActive: Bool = false
+    @Published public private(set) var availableUpdate: AvailableRelease? = nil
+    @Published public private(set) var updateCheckStatus: UpdateCheckStatus = .idle
+    public private(set) var diagnosticEvents: [DiagnosticEvent] = []
+    public var isRuntimeHealthy: Bool { isAccessibilityTrusted && isLoopEventTapActive && isSnapEventTapActive }
+    public var currentAppVersionString: String { AppUpdateChecker.currentAppVersion }
+    public var isCheckingForUpdates: Bool { updateCheckStatus == .checking }
     public var activePairedSplitGroup: PairedSplitGroup? = nil
 
     public func registerPairedSplitGroup(
@@ -350,6 +396,7 @@ public final class StageCoordinator: ObservableObject {
     public var onSplitLayoutAutoFilled: ((String, CGFloat) -> Void)?
     public var onSnapOverlaysDismissRequested: (() -> Void)?
     public var onCursorIslandKeyEvent: ((Int, NSEvent.ModifierFlags) -> Bool)?
+    public var onCursorIslandScrollEvent: ((_ rawDeltaX: CGFloat, _ rawDeltaY: CGFloat, _ precise: Bool, _ isDirectionInverted: Bool, _ isMomentum: Bool, _ isBegan: Bool, _ flags: NSEvent.ModifierFlags) -> Bool)?
     public var onOpenSettingsRequested: (() -> Void)?
     public var onOpenAddAppRequested: ((AppManagerTab) -> Void)?
     public var onReplayOnboardingRequested: (() -> Void)?
@@ -357,6 +404,9 @@ public final class StageCoordinator: ObservableObject {
     public var onOnboardingCursorIslandShowcaseChanged: ((Bool) -> Void)?
     public var onOnboardingTopBarShowcaseChanged: ((Bool) -> Void)?
     public var onAccessibilityTrustChanged: ((Bool) -> Void)?
+    public var onExcludedAppPauseStateChanged: ((Bool) -> Void)?
+    public var onUpdateCheckFeedback: ((String, String) -> Void)?
+    public var onEdgeIslandMonitorActiveShouldChange: ((Bool) -> Void)?
 
     // MARK: - Services
 
@@ -379,6 +429,7 @@ public final class StageCoordinator: ObservableObject {
     private var onboardingShouldCloseEdgeIslandOnStop: Bool = false
     private var switchInFlightUntil: TimeInterval = 0
     private var windowAlignGeneration: UInt64 = 0
+    private var updateCheckTask: Task<Void, Never>?
     public private(set) var isHotkeysSuspended: Bool = false
     public var isExternalWindowDragActive: Bool = false
     private var statusTimer: Timer?
@@ -387,6 +438,7 @@ public final class StageCoordinator: ObservableObject {
     private var cachedLSBadgeSnapshot = AXWindowController.DockBadgeSnapshot()
     private var cachedAXBadgeSnapshot = AXWindowController.DockBadgeSnapshot()
     private var isFetchingLSBadges = false
+    private var hasStartedCoordinator = false
 
     private static let excludedBundleIDs: Set<String> = []
 
@@ -411,13 +463,15 @@ public final class StageCoordinator: ObservableObject {
     // MARK: - Lifecycle
 
     public func start() {
+        hasStartedCoordinator = true
         isAccessibilityTrusted = AXWindowController.isAccessibilityTrusted(promptIfNeeded: false)
+        refreshSecureEventInputStatus()
         syncAppearanceFromSystemDockIfEnabled()
         refreshRuntimeInfo()
         installWorkspaceObservers()
         installAccessibilityObserver()
         applyHotkeys()
-        startTimers()
+        updatePollingAndMonitorState()
 
         // Ensure pinnedScreenID points to a valid connected display
         _ = resolvedScreen()
@@ -441,9 +495,22 @@ public final class StageCoordinator: ObservableObject {
         onDockVisibilityShouldChange?(settings.dockShape != .radialOnly)
 
         if let front = NSWorkspace.shared.frontmostApplication {
+            if let bid = front.bundleIdentifier,
+               bid != Bundle.main.bundleIdentifier,
+               bid != "com.iring.mac" {
+                frontmostExternalBundleID = bid
+                frontmostExternalAppName = front.localizedName ?? bid
+            }
             updateZOrderForFrontmostApp(front)
         } else {
             onDockZOrderShouldUpdate?(.floatingFront)
+        }
+        onExcludedAppPauseStateChanged?(isAutoPausedForExcludedApp)
+
+        if settings.autoCheckForUpdates && Bundle.main.bundleURL.pathExtension == "app" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { [weak self] in
+                self?.checkForUpdates(manual: false)
+            }
         }
     }
 
@@ -700,16 +767,13 @@ public final class StageCoordinator: ObservableObject {
             isAccessibilityTrusted = AXWindowController.isAccessibilityTrusted(promptIfNeeded: false)
         }
 
-        frameAnimator.cancelAll()
+        cancelActiveWindowAnimations()
 
         if let targetScreenID, targetScreenID != pinnedScreenID {
             pinnedScreenID = targetScreenID
             customDockOriginQuartz = nil
         }
 
-        pendingHideWork?.cancel()
-        pendingHideWork = nil
-        windowAlignGeneration &+= 1
         let gen = windowAlignGeneration
         switchInFlightUntil = ProcessInfo.processInfo.systemUptime + 0.35
 
@@ -973,10 +1037,7 @@ public final class StageCoordinator: ObservableObject {
             lastSwitchedBundleID = bid
         }
 
-        frameAnimator.cancelAll()
-        pendingHideWork?.cancel()
-        pendingHideWork = nil
-        windowAlignGeneration &+= 1
+        cancelActiveWindowAnimations()
         let gen = windowAlignGeneration
 
         let pid = front.processIdentifier
@@ -997,9 +1058,10 @@ public final class StageCoordinator: ObservableObject {
                 runningApp: front,
                 to: targetQuartz,
                 duration: duration
-            ) { [weak self] _ in
+            ) { [weak self] finished in
+                guard finished, let self, self.windowAlignGeneration == gen, self.isAccessibilityTrusted else { return }
                 AXWindowController.raise(win)
-                self?.scheduleFrameVerification(pid: pid, targetFrame: targetQuartz, generation: gen)
+                self.scheduleFrameVerification(pid: pid, targetFrame: targetQuartz, generation: gen)
             }
         } else {
             AXWindowController.setFrame(targetQuartz, of: win, pid: pid)
@@ -1028,10 +1090,11 @@ public final class StageCoordinator: ObservableObject {
 
     /// Stops any in-flight animated window resize or post-commit frame verification (e.g. before live divider dragging).
     public func cancelActiveWindowAnimations() {
-        frameAnimator.cancelAll()
+        // cancelAll invokes completions synchronously. Invalidate their work first.
+        windowAlignGeneration &+= 1
         pendingHideWork?.cancel()
         pendingHideWork = nil
-        windowAlignGeneration &+= 1
+        frameAnimator.cancelAll()
     }
 
     /// Moves and resizes a specific running window (found under cursor) without hiding other windows.
@@ -1059,10 +1122,7 @@ public final class StageCoordinator: ObservableObject {
             lastSwitchedBundleID = bid
         }
 
-        frameAnimator.cancelAll()
-        pendingHideWork?.cancel()
-        pendingHideWork = nil
-        windowAlignGeneration &+= 1
+        cancelActiveWindowAnimations()
         let gen = windowAlignGeneration
 
         guard let win = AXWindowController.focusedOrMatchingWindow(for: pid, matchingFrameQuartz: preferredWindowFrameQuartz),
@@ -1085,9 +1145,10 @@ public final class StageCoordinator: ObservableObject {
                 runningApp: running,
                 to: frameQuartz,
                 duration: duration
-            ) { [weak self] _ in
+            ) { [weak self] finished in
+                guard finished, let self, self.windowAlignGeneration == gen, self.isAccessibilityTrusted else { return }
                 AXWindowController.raise(win)
-                self?.scheduleFrameVerification(
+                self.scheduleFrameVerification(
                     pid: pid,
                     window: win,
                     targetFrame: frameQuartz,
@@ -1117,6 +1178,149 @@ public final class StageCoordinator: ObservableObject {
         warpCursorToCenterIfNeeded(of: frameQuartz)
     }
 
+    public func updateCachedWindowCount(bundleID: String, count: Int) {
+        guard var info = runtimeInfo[bundleID], info.windowCount != count else { return }
+        info.windowCount = count
+        runtimeInfo[bundleID] = info
+    }
+
+    public func focusSpecificWindow(
+        bundleID: String,
+        pid: pid_t,
+        window: AXUIElement?,
+        fallbackFrameQuartz: CGRect?
+    ) {
+        if bundleID == Bundle.main.bundleIdentifier || bundleID == "com.iring.mac" {
+            onOpenSettingsRequested?()
+            return
+        }
+        guard let running = NSRunningApplication(processIdentifier: pid)
+            ?? AXWindowController.runningApp(bundleIdentifier: bundleID)
+        else { return }
+
+        let targetWindow = window ?? AXWindowController.window(for: pid, matchingFrameQuartz: fallbackFrameQuartz)
+        guard let win = targetWindow else {
+            switchToApp(bundleID: bundleID)
+            return
+        }
+
+        recordAppUsage(bundleID: bundleID)
+        if !isAccessibilityTrusted {
+            isAccessibilityTrusted = AXWindowController.isAccessibilityTrusted(promptIfNeeded: false)
+        }
+
+        cancelActiveWindowAnimations()
+        switchInFlightUntil = ProcessInfo.processInfo.systemUptime + 0.35
+
+        layoutMode = .monocleStack
+        splitSecondaryBundleID = nil
+        activeBundleID = bundleID
+        lastSwitchedBundleID = bundleID
+        switchBounceTick &+= 1
+
+        AXWindowController.focusSpecificWindow(win, app: running)
+        if let frame = AXWindowController.frame(of: win), frame.width > 1, frame.height > 1 {
+            warpCursorToCenterIfNeeded(of: frame)
+        }
+        scheduleSave()
+    }
+
+    @discardableResult
+    public func closeSpecificWindow(
+        bundleID: String,
+        pid: pid_t,
+        window: AXUIElement?,
+        fallbackFrameQuartz: CGRect?
+    ) -> Bool {
+        guard let win = window ?? AXWindowController.window(for: pid, matchingFrameQuartz: fallbackFrameQuartz) else {
+            return false
+        }
+        let closed = AXWindowController.closeSpecificWindow(win)
+        if closed {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+                self?.refreshRuntimeInfo()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+                self?.refreshRuntimeInfo()
+            }
+        }
+        return closed
+    }
+
+    public func applyFrameToSpecificWindow(
+        bundleID: String,
+        pid: pid_t,
+        window: AXUIElement?,
+        fallbackFrameQuartz: CGRect?,
+        frameQuartz: CGRect,
+        screenID: String?,
+        isSplitLayout: Bool
+    ) {
+        if !isAccessibilityTrusted {
+            isAccessibilityTrusted = AXWindowController.isAccessibilityTrusted(promptIfNeeded: false)
+        }
+        guard isAccessibilityTrusted else {
+            NSLog("[iRing] Specific-window split skipped: Accessibility permission not trusted")
+            return
+        }
+        guard let running = NSRunningApplication(processIdentifier: pid)
+            ?? AXWindowController.runningApp(bundleIdentifier: bundleID),
+              running.bundleIdentifier != Bundle.main.bundleIdentifier
+        else { return }
+
+        let targetWin = window
+            ?? AXWindowController.focusedOrMatchingWindow(for: pid, matchingFrameQuartz: fallbackFrameQuartz)
+        guard let win = targetWin, !AXWindowController.isFullScreen(win) else { return }
+
+        AXWindowController.unminimizeIfNeeded(win)
+        recordAppUsage(bundleID: bundleID)
+
+        if let screenID, screenID != pinnedScreenID {
+            pinnedScreenID = screenID
+            customDockOriginQuartz = nil
+        }
+
+        cancelActiveWindowAnimations()
+        let gen = windowAlignGeneration
+        switchInFlightUntil = ProcessInfo.processInfo.systemUptime + 0.35
+
+        layoutMode = .monocleStack
+        splitSecondaryBundleID = nil
+        activeBundleID = bundleID
+        lastSwitchedBundleID = bundleID
+        switchBounceTick &+= 1
+
+        AXWindowController.setFrame(frameQuartz, of: win, pid: pid)
+        AXWindowController.focusSpecificWindow(win, app: running)
+        scheduleFrameVerification(
+            pid: pid,
+            window: win,
+            targetFrame: frameQuartz,
+            generation: gen,
+            delays: [0.08, 0.24, 0.45]
+        )
+
+        if isSplitLayout {
+            let screens = DisplayGeometry.allScreens()
+            if let scr = DisplayGeometry.screen(containingQuartzRect: frameQuartz, screens: screens) {
+                let vis = scr.visibleFrameQuartz
+                let isFullH = frameQuartz.height >= vis.height * 0.75 && abs(frameQuartz.minY - vis.minY) <= 28
+                let isSplitW = frameQuartz.width >= vis.width * 0.22 && frameQuartz.width <= vis.width * 0.78
+                let onLeft = abs(frameQuartz.minX - vis.minX) <= 16
+                let onRight = abs(frameQuartz.maxX - vis.maxX) <= 16
+                if isFullH && isSplitW && (onLeft != onRight) {
+                    let seamX = onLeft ? frameQuartz.maxX : frameQuartz.minX
+                    onSplitLayoutAutoFilled?(scr.id, seamX)
+                }
+            }
+        } else {
+            clearPairedSplitGroup()
+            onSnapOverlaysDismissRequested?()
+        }
+        warpCursorToCenterIfNeeded(of: frameQuartz)
+        scheduleSave()
+    }
+
     /// Square all running staged apps to the exact same locked stage rectangle in one click.
     public func alignAllRunningAppsToLockedStage() {
         guard isAccessibilityTrusted else {
@@ -1124,8 +1328,7 @@ public final class StageCoordinator: ObservableObject {
             return
         }
 
-        pendingHideWork?.cancel()
-        pendingHideWork = nil
+        cancelActiveWindowAnimations()
         switchInFlightUntil = ProcessInfo.processInfo.systemUptime + 0.35
 
         layoutMode = .monocleStack
@@ -1162,7 +1365,7 @@ public final class StageCoordinator: ObservableObject {
               leftBundleID != rightBundleID
         else { return }
 
-        windowAlignGeneration &+= 1
+        cancelActiveWindowAnimations()
         let gen = windowAlignGeneration
 
         layoutMode = .split2
@@ -2120,12 +2323,8 @@ public final class StageCoordinator: ObservableObject {
         scheduleSave()
     }
 
-    public func requestAccessibilityPermission() {
-        let wasTrusted = isAccessibilityTrusted
-        isAccessibilityTrusted = AXWindowController.isAccessibilityTrusted(promptIfNeeded: true)
-        if !wasTrusted && isAccessibilityTrusted {
-            onAccessibilityTrustChanged?(true)
-        }
+    public func requestAccessibilityPermission(promptIfNeeded: Bool = true) {
+        isAccessibilityTrusted = AXWindowController.isAccessibilityTrusted(promptIfNeeded: promptIfNeeded)
         if !isAccessibilityTrusted,
            let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
@@ -2206,6 +2405,7 @@ public final class StageCoordinator: ObservableObject {
                         Task { @MainActor in
                             guard let self else { return }
                             await self.pollUntilWindowReady(
+                                generation: gen,
                                 bundleID: item.bundleIdentifier,
                                 pidHint: running.processIdentifier,
                                 targetFrame: frame,
@@ -2230,6 +2430,7 @@ public final class StageCoordinator: ObservableObject {
         }
 
         launchAndWaitForWindow(
+            generation: gen,
             item: item,
             targetFrame: frame,
             hideOthersAfter: hideOthersAfter,
@@ -2264,8 +2465,8 @@ public final class StageCoordinator: ObservableObject {
                 runningApp: running,
                 to: frame,
                 duration: animDuration
-            ) { [weak self] _ in
-                guard let self,
+            ) { [weak self] finished in
+                guard finished, let self, self.isAccessibilityTrusted,
                       self.windowAlignGeneration == generation,
                       self.activeBundleID == item.bundleIdentifier
                 else { return }
@@ -2476,6 +2677,7 @@ public final class StageCoordinator: ObservableObject {
     }
 
     private func launchAndWaitForWindow(
+        generation: UInt64,
         item: StageAppItem,
         targetFrame: CGRect,
         hideOthersAfter: Bool,
@@ -2497,6 +2699,7 @@ public final class StageCoordinator: ObservableObject {
                 }
                 let pid = app?.processIdentifier
                 await self.pollUntilWindowReady(
+                    generation: generation,
                     bundleID: item.bundleIdentifier,
                     pidHint: pid,
                     targetFrame: targetFrame,
@@ -2512,6 +2715,7 @@ public final class StageCoordinator: ObservableObject {
     }
 
     private func pollUntilWindowReady(
+        generation: UInt64,
         bundleID: String,
         pidHint: pid_t?,
         targetFrame: CGRect,
@@ -2520,12 +2724,16 @@ public final class StageCoordinator: ObservableObject {
         extraKeepBundleIDs: Set<String> = [],
         pendingSplitDivider: (screenID: String, dividerXQuartz: CGFloat)? = nil
     ) async {
+        guard generation == windowAlignGeneration, isAccessibilityTrusted else { return }
         for idx in 0..<70 {
             let intervalNs: UInt64 = (idx < 25) ? 20_000_000 : 80_000_000
-            try? await Task.sleep(nanoseconds: intervalNs)
+            do {
+                try await Task.sleep(nanoseconds: intervalNs)
+            } catch { return }
+            guard generation == windowAlignGeneration, isAccessibilityTrusted else { return }
             let running = AXWindowController.runningApp(bundleIdentifier: bundleID)
             let pid = running?.processIdentifier ?? pidHint
-            if let pid = pid, isAccessibilityTrusted, let win = AXWindowController.primaryWindow(for: pid) {
+            if let pid = pid, let win = AXWindowController.primaryWindow(for: pid) {
                 AXWindowController.unminimizeIfNeeded(win)
                 AXWindowController.setFrame(targetFrame, of: win, pid: pid)
                 if let running = running {
@@ -2560,16 +2768,10 @@ public final class StageCoordinator: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                Task { @MainActor in
-                    guard let self = self else { return }
-                    let wasTrusted = self.isAccessibilityTrusted
-                    self.isAccessibilityTrusted = AXWindowController.isAccessibilityTrusted(promptIfNeeded: false)
-                    if !wasTrusted && self.isAccessibilityTrusted {
-                        self.onAccessibilityTrustChanged?(true)
-                    }
-                    self.refreshRuntimeInfo()
-                }
+            MainActor.assumeIsolated { self?.refreshAccessibilityTrust() }
+            // TCC may still be publishing its new value when the notification arrives.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+                self?.refreshRuntimeInfo()
             }
         }
     }
@@ -2615,17 +2817,56 @@ public final class StageCoordinator: ObservableObject {
             }
         }
 
-        workspaceObservers = [actToken, launchToken, termToken]
+        let sleepToken = nc.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.isDisplayAsleep = true
+                self?.updatePollingAndMonitorState()
+            }
+        }
+
+        let wakeToken = nc.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isDisplayAsleep = false
+                self.refreshSecureEventInputStatus()
+                self.refreshRuntimeInfo()
+                self.updatePollingAndMonitorState()
+            }
+        }
+
+        workspaceObservers = [actToken, launchToken, termToken, sleepToken, wakeToken]
     }
 
     private func handleFrontmostAppChanged(_ app: NSRunningApplication?) {
+        refreshSecureEventInputStatus()
+        refreshAccessibilityTrust()
         guard let app = app, let bid = app.bundleIdentifier else { return }
+
+        let isSelf = (bid == Bundle.main.bundleIdentifier || bid == "com.iring.mac")
+        if !isSelf {
+            frontmostExternalBundleID = bid
+            frontmostExternalAppName = app.localizedName ?? bid
+            let paused = isAutoPausedForExcludedApp
+            onExcludedAppPauseStateChanged?(paused)
+            if paused {
+                onRadialCancelPendingSession?()
+                onCursorIslandDismissRequested?()
+                onSnapOverlaysDismissRequested?()
+            }
+        }
 
         if ProcessInfo.processInfo.systemUptime < switchInFlightUntil && bid != activeBundleID {
             return
         }
 
-        let isSelf = (bid == Bundle.main.bundleIdentifier || bid == "com.iring.mac")
         if !isSelf,
            app.activationPolicy == .regular,
            !Self.excludedBundleIDs.contains(bid),
@@ -2699,14 +2940,15 @@ public final class StageCoordinator: ObservableObject {
         return combined
     }
 
+    public func refreshAccessibilityTrust() {
+        let trusted = AXWindowController.isAccessibilityTrusted()
+        if trusted != isAccessibilityTrusted { isAccessibilityTrusted = trusted }
+    }
+
     public func refreshRuntimeInfo() {
-        let trustedNow = AXWindowController.isAccessibilityTrusted(promptIfNeeded: false)
-        if trustedNow != isAccessibilityTrusted {
-            isAccessibilityTrusted = trustedNow
-            if trustedNow {
-                onAccessibilityTrustChanged?(true)
-            }
-        }
+        refreshSecureEventInputStatus()
+        refreshAccessibilityTrust()
+        let trustedNow = isAccessibilityTrusted
 
         let selfBID = Bundle.main.bundleIdentifier
         var liveRunningItems: [String: (app: NSRunningApplication, item: StageAppItem)] = [:]
@@ -2752,6 +2994,7 @@ public final class StageCoordinator: ObservableObject {
             badgeSnapshot = nil
         }
 
+        let visibleCounts = AXWindowController.visibleStandardWindowCountsByPID()
         let candidates = allCandidateAppItems()
         var next: [String: AppRuntimeInfo] = [:]
         var runningBundleIDs: [String] = []
@@ -2771,17 +3014,23 @@ public final class StageCoordinator: ObservableObject {
                 let mem = AppDiscoveryService.memoryUsageMB(for: pid)
                 let prevMem = runtimeInfo[item.bundleIdentifier]?.memoryMB ?? 0
                 let stableMem = (prevMem > 0 && abs(mem - prevMem) < 32) ? prevMem : mem
+                let cgCount = visibleCounts[pid, default: 0]
+                let winCount = isCursorIslandVisible
+                    ? max(cgCount, runtimeInfo[item.bundleIdentifier]?.windowCount ?? 0)
+                    : cgCount
                 next[item.bundleIdentifier] = AppRuntimeInfo(
                     isRunning: true,
                     pid: pid,
                     memoryMB: stableMem,
                     windowTitle: "",
-                    badgeLabel: badge
+                    badgeLabel: badge,
+                    windowCount: winCount
                 )
             } else {
                 next[item.bundleIdentifier] = AppRuntimeInfo(
                     isRunning: false,
-                    badgeLabel: badge
+                    badgeLabel: badge,
+                    windowCount: 0
                 )
             }
         }
@@ -2805,13 +3054,15 @@ public final class StageCoordinator: ObservableObject {
             let freshLS = bundleIDs.isEmpty
                 ? AXWindowController.DockBadgeSnapshot()
                 : AXWindowController.readLaunchServicesBadges(forBundleIDs: bundleIDs)
-            let freshAX = readAXDock
+            // Permissions may have changed while waiting for lsappinfo.
+            let dockSnapshot = readAXDock && AXWindowController.isAccessibilityTrusted()
                 ? AXWindowController.readDockBadges()
                 : AXWindowController.DockBadgeSnapshot()
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.isFetchingLSBadges = false
                 guard self.settings.showNotificationBadges else { return }
+                let freshAX = self.isAccessibilityTrusted ? dockSnapshot : AXWindowController.DockBadgeSnapshot()
                 guard freshLS.byBundleID != self.cachedLSBadgeSnapshot.byBundleID
                     || freshAX != self.cachedAXBadgeSnapshot
                 else { return }
@@ -2878,6 +3129,158 @@ public final class StageCoordinator: ObservableObject {
         }
     }
 
+    public var currentFrontmostExternalApp: (bundleID: String, name: String)? {
+        if let front = NSWorkspace.shared.frontmostApplication,
+           let bid = front.bundleIdentifier,
+           !bid.isEmpty,
+           bid != Bundle.main.bundleIdentifier,
+           bid != "com.iring.mac" {
+            return (bid, front.localizedName ?? bid)
+        }
+        if let cachedBID = frontmostExternalBundleID, !cachedBID.isEmpty {
+            return (cachedBID, frontmostExternalAppName ?? cachedBID)
+        }
+        return nil
+    }
+
+    public var isAutoPausedForExcludedApp: Bool {
+        StageSettings.isAppExcluded(
+            bundleID: currentFrontmostExternalApp?.bundleID,
+            excludedBundleIDs: settings.excludedAppBundleIDs
+        )
+    }
+
+    public var isGlobalInterceptionPaused: Bool {
+        !isAccessibilityTrusted || isHotkeysSuspended || isAutoPausedForExcludedApp
+    }
+
+    public func isAppExcluded(_ bundleID: String) -> Bool {
+        StageSettings.isAppExcluded(bundleID: bundleID, excludedBundleIDs: settings.excludedAppBundleIDs)
+    }
+
+    public func setAppExcluded(_ excluded: Bool, bundleID: String) {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "com.iring.mac", trimmed != Bundle.main.bundleIdentifier else { return }
+        let lowered = trimmed.lowercased()
+        updateSettings { s in
+            var next = s.excludedAppBundleIDs.filter {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != lowered
+            }
+            if excluded {
+                next.append(trimmed)
+            }
+            s.excludedAppBundleIDs = next
+        }
+        let paused = isAutoPausedForExcludedApp
+        if paused {
+            onRadialCancelPendingSession?()
+            onCursorIslandDismissRequested?()
+            onSnapOverlaysDismissRequested?()
+        }
+        onExcludedAppPauseStateChanged?(paused)
+    }
+
+    public func toggleAppExcluded(_ bundleID: String) {
+        setAppExcluded(!isAppExcluded(bundleID), bundleID: bundleID)
+    }
+
+    public func setLoopEventTapActive(_ active: Bool) {
+        if isLoopEventTapActive && !active && isAccessibilityTrusted {
+            recordDiagnosticEvent(category: "loop_tap", detail: "Event tap became inactive")
+        }
+        if isLoopEventTapActive != active {
+            isLoopEventTapActive = active
+        }
+    }
+
+    public func setSnapEventTapActive(_ active: Bool) {
+        if isSnapEventTapActive && !active && isAccessibilityTrusted {
+            recordDiagnosticEvent(category: "snap_tap", detail: "Event tap became inactive")
+        }
+        if isSnapEventTapActive != active {
+            isSnapEventTapActive = active
+        }
+    }
+
+    public func recordDiagnosticEvent(category: String, detail: String) {
+        diagnosticEvents.append(DiagnosticEvent(category: category, detail: detail))
+        if diagnosticEvents.count > 12 {
+            diagnosticEvents.removeFirst(diagnosticEvents.count - 12)
+        }
+    }
+
+    public func buildDiagnosticReportText() -> String {
+        let shortVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+        let buildNum = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
+        let appVersion = "\(shortVer) (\(buildNum))"
+        let macVer = ProcessInfo.processInfo.operatingSystemVersionString
+        let screens = DiagnosticReportBuilder.summarizeScreens(DisplayGeometry.allScreens())
+
+        let snapshot = DiagnosticSnapshot(
+            appVersion: appVersion,
+            macOSVersion: macVer,
+            isAccessibilityTrusted: isAccessibilityTrusted,
+            isSecureEventInputActive: isSecureEventInputActive,
+            isLoopEventTapActive: isLoopEventTapActive,
+            isSnapEventTapActive: isSnapEventTapActive,
+            dockShape: settings.dockShape,
+            cursorIslandEnabled: settings.cursorIslandEnabled,
+            excludedAppsCount: settings.excludedAppBundleIDs.count,
+            screenSummaries: screens,
+            recentEvents: diagnosticEvents
+        )
+        return DiagnosticReportBuilder.buildPlainText(from: snapshot)
+    }
+
+    public func checkForUpdates(manual: Bool) {
+        guard updateCheckStatus != .checking else { return }
+        updateCheckStatus = .checking
+        let currentVersion = AppUpdateChecker.currentAppVersion
+        updateCheckTask?.cancel()
+        updateCheckTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let update = try await AppUpdateChecker.fetchLatestUpdate(currentVersion: currentVersion)
+                guard !Task.isCancelled else { return }
+                if let update {
+                    self.availableUpdate = update
+                    self.updateCheckStatus = .updateAvailable(update)
+                    self.recordDiagnosticEvent(category: "update", detail: "Update available: v\(update.displayVersion)")
+                    if manual {
+                        self.onUpdateCheckFeedback?(
+                            "arrow.down.circle.fill",
+                            L10n.t("发现新版本 v\(update.displayVersion)", "Update available: v\(update.displayVersion)")
+                        )
+                    }
+                } else {
+                    self.availableUpdate = nil
+                    self.updateCheckStatus = .upToDate(Date())
+                    if manual {
+                        self.onUpdateCheckFeedback?(
+                            "checkmark.circle.fill",
+                            L10n.t("已是最新版本（v\(currentVersion)）", "Up to date (v\(currentVersion))")
+                        )
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.updateCheckStatus = .failed(error.localizedDescription)
+                self.recordDiagnosticEvent(category: "update", detail: "Check failed: \(error.localizedDescription)")
+                if manual {
+                    self.onUpdateCheckFeedback?(
+                        "exclamationmark.triangle.fill",
+                        L10n.t("检查更新失败，请检查网络后重试", "Update check failed")
+                    )
+                }
+            }
+        }
+    }
+
+    public func openAvailableUpdateDownload() {
+        guard let url = availableUpdate?.downloadURL ?? availableUpdate?.releasePageURL else { return }
+        NSWorkspace.shared.open(url)
+    }
+
     public func setHotkeysSuspended(_ suspended: Bool) {
         isHotkeysSuspended = suspended
         if suspended {
@@ -2888,7 +3291,7 @@ public final class StageCoordinator: ObservableObject {
     }
 
     private func applyHotkeys() {
-        guard !isHotkeysSuspended else { return }
+        guard isAccessibilityTrusted, !isHotkeysSuspended else { return }
         hotkeyManager.configure(
             toggleShortcut: settings.effectiveToggleShortcut,
             cursorIslandShortcut: settings.effectiveCursorIslandShortcut,
@@ -2898,7 +3301,7 @@ public final class StageCoordinator: ObservableObject {
             numberModifiers: settings.effectiveNumberSwitchModifiers
         ) { [weak self] action in
             Task { @MainActor in
-                guard let self = self else { return }
+                guard let self = self, !self.isGlobalInterceptionPaused else { return }
                 switch action {
                 case .toggleStage:
                     self.onRadialCancelPendingSession?()
@@ -2926,12 +3329,62 @@ public final class StageCoordinator: ObservableObject {
         }
     }
 
-    private func startTimers() {
-        statusTimer?.invalidate()
-        statusTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.refreshRuntimeInfo()
+    nonisolated public static func shouldRunPeriodicRuntimePolling(
+        dockShape: DockShapeMode,
+        isStageHidden: Bool,
+        isCursorIslandVisible: Bool,
+        isDisplayAsleep: Bool
+    ) -> Bool {
+        guard !isDisplayAsleep else { return false }
+        let edgeActive = (dockShape != .radialOnly) && !isStageHidden
+        return edgeActive || isCursorIslandVisible
+    }
+
+    nonisolated public static func shouldAttachEdgeIslandMouseMonitors(
+        dockShape: DockShapeMode,
+        isStageHidden: Bool,
+        isDisplayAsleep: Bool
+    ) -> Bool {
+        !isDisplayAsleep && (dockShape != .radialOnly) && !isStageHidden
+    }
+
+    public func refreshSecureEventInputStatus() {
+        let active = IsSecureEventInputEnabled()
+        if active != isSecureEventInputActive {
+            isSecureEventInputActive = active
+            if active {
+                recordDiagnosticEvent(category: "secure_input", detail: "macOS Secure Event Input active")
             }
+        }
+    }
+
+    private func updatePollingAndMonitorState() {
+        let wantMonitors = Self.shouldAttachEdgeIslandMouseMonitors(
+            dockShape: settings.dockShape,
+            isStageHidden: isStageHidden,
+            isDisplayAsleep: isDisplayAsleep
+        )
+        onEdgeIslandMonitorActiveShouldChange?(isAccessibilityTrusted && wantMonitors)
+
+        let wantTimer = Self.shouldRunPeriodicRuntimePolling(
+            dockShape: settings.dockShape,
+            isStageHidden: isStageHidden,
+            isCursorIslandVisible: isCursorIslandVisible,
+            isDisplayAsleep: isDisplayAsleep
+        )
+        if wantTimer {
+            if statusTimer == nil {
+                let timer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
+                    Task { @MainActor in
+                        self?.refreshRuntimeInfo()
+                    }
+                }
+                timer.tolerance = 0.6
+                statusTimer = timer
+            }
+        } else {
+            statusTimer?.invalidate()
+            statusTimer = nil
         }
     }
 

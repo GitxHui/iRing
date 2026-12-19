@@ -62,6 +62,17 @@ final class iRingAppDelegate: NSObject, NSApplicationDelegate {
         coordinator.onCursorIslandKeyEvent = { [weak self] keyCode, flags in
             self?.cursorIslandController.handleKeyEvent(keyCode: keyCode, flags: flags) ?? false
         }
+        coordinator.onCursorIslandScrollEvent = { [weak self] dx, dy, precise, isInverted, isMomentum, isBegan, flags in
+            self?.cursorIslandController.handleGlobalScrollEvent(
+                rawDeltaX: dx,
+                rawDeltaY: dy,
+                precise: precise,
+                isDirectionInverted: isInverted,
+                isMomentum: isMomentum,
+                isBegan: isBegan,
+                flags: flags
+            ) ?? false
+        }
         coordinator.onOnboardingCursorIslandShowcaseChanged = { [weak self] active in
             self?.cursorIslandController.setOnboardingCursorIslandShowcase(active: active)
         }
@@ -85,7 +96,21 @@ final class iRingAppDelegate: NSObject, NSApplicationDelegate {
             if trusted {
                 self?.loopRadialController.refreshEventTapIfTrusted()
                 self?.windowDragSnapController.refreshEventTapIfTrusted()
+            } else {
+                self?.loopRadialController.stopInputMonitoring()
+                self?.windowDragSnapController.stopInputMonitoring()
+                self?.cursorIslandController.dismiss(animated: false)
             }
+        }
+        coordinator.onUpdateCheckFeedback = { [weak self] icon, text in
+            guard let self else { return }
+            FloatingCalloutToastController.shared.show(
+                icon: icon,
+                text: text,
+                appearanceMode: self.coordinator.settings.appearanceMode,
+                theme: self.coordinator.settings.dynamicIslandTheme,
+                glassOpacity: self.coordinator.settings.clampedGlassOpacity
+            )
         }
         menuBarController = MenuBarController(coordinator: coordinator, dockController: dockController)
         coordinator.start()
@@ -105,6 +130,9 @@ final class iRingAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        loopRadialController?.stopInputMonitoring()
+        windowDragSnapController?.stopInputMonitoring()
+        coordinator?.cancelActiveWindowAnimations()
         coordinator?.saveImmediately()
     }
 }

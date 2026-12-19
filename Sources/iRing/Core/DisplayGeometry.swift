@@ -147,6 +147,19 @@ public enum DisplayGeometry {
         }
     }
 
+    /// Keep the drag source beside System Settings. On narrow screens overlap the sidebar first.
+    public static func accessibilityGuideFrame(settings: CGRect, visible: CGRect, size: CGSize) -> CGRect {
+        let gap: CGFloat = 12
+        let left = settings.minX - gap - size.width
+        let right = settings.maxX + gap
+        let x = right + size.width <= visible.maxX - gap ? right : left
+        return CGRect(
+            x: round(max(visible.minX + gap, min(x, visible.maxX - size.width - gap))),
+            y: round(max(visible.minY + gap, min(settings.midY - size.height / 2, visible.maxY - size.height - gap))),
+            width: size.width, height: size.height
+        )
+    }
+
     public static func nextScreen(after currentScreenID: String?, screens: [ScreenInfo]) -> ScreenInfo? {
         guard !screens.isEmpty else { return nil }
         let ordered = screens.sorted {
@@ -970,7 +983,7 @@ public enum DisplayGeometry {
         forIslandFrameAppKit islandFrame: CGRect,
         edge: DockEdgePosition,
         screen: ScreenInfo,
-        zoneSize: CGSize = CGSize(width: 184, height: 42),
+        zoneSize: CGSize = CGSize(width: 46, height: 46),
         gap: CGFloat = 14
     ) -> CGRect {
         var origin: CGPoint
@@ -1177,24 +1190,25 @@ public enum DisplayGeometry {
         )
     ]
 
-    /// Detects screen-edge/corner snap zones during a keyless window drag.
-    /// Triggers when either the pointer enters the outer 8% edge strip (floored at 48pt) OR
-    /// the dragged window body protrudes off the left/right screen edge by ~9% (28–72pt).
-    /// Top/bottom 18% of each edge map to 1/4 quarters; the middle 64% maps to 1/2 half.
+    /// Detects screen-edge/corner snap zones during a keyless window drag (strictly Cursor-Only).
+    /// Triggers when the pointer enters the outer `edgeStrip` band (default 200pt, with 14pt pullback hysteresis).
+    /// Window-body overflow is intentionally ignored so wide windows placed near center never snap accidentally.
+    /// Top/bottom 25% of each edge map to 1/4 quarters; the middle 50% maps to 1/2 half.
     /// Deliberately excludes top-center maximize to respect macOS double-click zoom and Spaces gesture.
     public static func windowDragEdgeSnapZone(
         atQuartzPoint point: CGPoint,
         on screen: ScreenInfo,
-        edgeStrip: CGFloat = 48,
-        edgeWidthFraction: CGFloat = 0.08,
-        cornerFraction: CGFloat = 0.18,
+        edgeStrip: CGFloat = 200,
+        edgeWidthFraction: CGFloat = 0,
+        cornerFraction: CGFloat = 0.25,
         currentZone: WindowSnapZone? = nil,
         windowFrameQuartz: CGRect? = nil
     ) -> WindowSnapZone? {
+        _ = windowFrameQuartz
         let vis = screen.visibleFrameQuartz
         guard vis.width > 1, vis.height > 1 else { return nil }
         let cornerH = vis.height * cornerFraction
-        let hysteresis: CGFloat = 16
+        let hysteresis: CGFloat = 14
         let effectiveEdgeStrip = max(edgeStrip, vis.width * edgeWidthFraction)
         let wasLeftEdge = currentZone.map { $0.isLeftSide || $0 == .topLeftQuarter || $0 == .bottomLeftQuarter } ?? false
         let wasRightEdge = currentZone.map { $0.isRightSide || $0 == .topRightQuarter || $0 == .bottomRightQuarter } ?? false
@@ -1202,13 +1216,7 @@ public enum DisplayGeometry {
         let leftThreshold = vis.minX + effectiveEdgeStrip + (wasLeftEdge ? hysteresis : 0)
         let rightThreshold = vis.maxX - effectiveEdgeStrip - (wasRightEdge ? hysteresis : 0)
 
-        let leftOverflow: CGFloat = windowFrameQuartz.map { max(0, vis.minX - $0.minX) } ?? 0
-        let rightOverflow: CGFloat = windowFrameQuartz.map { max(0, $0.maxX - vis.maxX) } ?? 0
-        let baseOverflow: CGFloat = windowFrameQuartz.map { min(72, max(28, $0.width * 0.09)) } ?? .greatestFiniteMagnitude
-        let leftOverflowThreshold = wasLeftEdge ? (baseOverflow * 0.65) : baseOverflow
-        let rightOverflowThreshold = wasRightEdge ? (baseOverflow * 0.65) : baseOverflow
-
-        if point.x <= leftThreshold || leftOverflow >= leftOverflowThreshold {
+        if point.x <= leftThreshold {
             if point.y <= vis.minY + cornerH {
                 return .topLeftQuarter
             }
@@ -1220,7 +1228,7 @@ public enum DisplayGeometry {
             }
             return .leftHalf
         }
-        if point.x >= rightThreshold || rightOverflow >= rightOverflowThreshold {
+        if point.x >= rightThreshold {
             if point.y <= vis.minY + cornerH {
                 return .topRightQuarter
             }
@@ -1233,6 +1241,67 @@ public enum DisplayGeometry {
             return .rightHalf
         }
         return nil
+    }
+
+    /// Returns true when another display shares the given left or right vertical boundary of `screen`.
+    public static func screenEdgeHasAdjacentDisplay(
+        isLeftEdge: Bool,
+        on screen: ScreenInfo,
+        allScreens: [ScreenInfo]
+    ) -> Bool {
+        let full = screen.frameQuartz
+        for other in allScreens where other.id != screen.id {
+            let otherFull = other.frameQuartz
+            let verticalOverlap = min(full.maxY, otherFull.maxY) - max(full.minY, otherFull.minY)
+            guard verticalOverlap > 24 else { continue }
+            if isLeftEdge {
+                if abs(otherFull.maxX - full.minX) <= 8 { return true }
+            } else {
+                if abs(otherFull.minX - full.maxX) <= 8 { return true }
+            }
+        }
+        return false
+    }
+
+    /// Trigger delay for left/right screen-edge window snap:
+    /// - Rejects drags that started near the same edge unless the user pushes outward >= 4pt or hits the physical bezel.
+    /// - Shared multi-monitor seam: `0.18s` dwell so cross-monitor drags pass silently.
+    /// - Outer screen physical bezel (`<= 6pt`): `0.035s`; outer near-edge comfort band: `0.055s`.
+    public static func windowDragEdgeSnapTriggerDelay(
+        atQuartzPoint point: CGPoint,
+        dragStartQuartz: CGPoint,
+        on screen: ScreenInfo,
+        allScreens: [ScreenInfo],
+        edgeZone: WindowSnapZone,
+        edgeStrip: CGFloat = 200
+    ) -> TimeInterval? {
+        let vis = screen.visibleFrameQuartz
+        let full = screen.frameQuartz
+        let isLeft = edgeZone.isLeftSide || edgeZone == .topLeftQuarter || edgeZone == .bottomLeftQuarter
+        let nearStartBand = max(18, edgeStrip + 4)
+
+        let isAtPhysicalBezel: Bool
+        if isLeft {
+            isAtPhysicalBezel = point.x <= full.minX + 6
+            let startedNearEdge = full.contains(dragStartQuartz) && dragStartQuartz.x <= vis.minX + nearStartBand
+            let pushedOutward = (dragStartQuartz.x - point.x) >= 4
+            if startedNearEdge && !pushedOutward && !isAtPhysicalBezel {
+                return nil
+            }
+        } else {
+            isAtPhysicalBezel = point.x >= full.maxX - 6
+            let startedNearEdge = full.contains(dragStartQuartz) && dragStartQuartz.x >= vis.maxX - nearStartBand
+            let pushedOutward = (point.x - dragStartQuartz.x) >= 4
+            if startedNearEdge && !pushedOutward && !isAtPhysicalBezel {
+                return nil
+            }
+        }
+
+        let hasAdjacent = screenEdgeHasAdjacentDisplay(isLeftEdge: isLeft, on: screen, allScreens: allScreens)
+        if hasAdjacent {
+            return 0.18
+        }
+        return isAtPhysicalBezel ? 0.035 : 0.055
     }
 
     public static func windowSnapFrameQuartz(

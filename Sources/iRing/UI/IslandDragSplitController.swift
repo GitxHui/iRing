@@ -84,10 +84,27 @@ public enum IslandDragCommitKind: Equatable, Sendable {
     case quit
 }
 
+public struct IslandDragTargetWindow {
+    public let pid: pid_t
+    public let axWindow: AXUIElement?
+    public let fallbackFrameQuartz: CGRect?
+    public let title: String
+
+    public init(pid: pid_t, axWindow: AXUIElement?, fallbackFrameQuartz: CGRect?, title: String) {
+        self.pid = pid
+        self.axWindow = axWindow
+        self.fallbackFrameQuartz = fallbackFrameQuartz
+        self.title = title
+    }
+}
+
 @MainActor
 final class IslandDragOverlayState: ObservableObject {
     @Published var draggedItem: StageAppItem? = nil
     @Published var draggedIcon: NSImage? = nil
+    @Published var draggedWindowTitle: String? = nil
+    @Published var islandTheme: DynamicIslandTheme = .obsidian
+    @Published var glassOpacity: Double = 0.18
     @Published var isUnpinVisible: Bool = false
     @Published var canUnpinDraggedItem: Bool = false
     @Published var canQuitDraggedItem: Bool = false
@@ -149,6 +166,7 @@ public final class IslandDragSplitController {
 
     private var activeItem: StageAppItem?
     private var activeIcon: NSImage?
+    private var activeTargetWindow: IslandDragTargetWindow?
     private var unpinZoneFrameAppKit: CGRect = .zero
     private var quitZoneFrameAppKit: CGRect = .zero
     private var activeSplitCommit: (screenID: String, layout: RadialLayoutTarget, frameQuartz: CGRect)?
@@ -165,8 +183,8 @@ public final class IslandDragSplitController {
     nonisolated(unsafe) private var globalMouseUpMonitor: Any?
     private var dragWatchdogTimer: Timer?
 
-    private let ghostPanelSide: CGFloat = 96
-    private let unpinPanelSize = CGSize(width: 196, height: 50)
+    private let ghostPanelSize = CGSize(width: 176, height: 112)
+    private let unpinPanelSize = CGSize(width: 82, height: 82)
     private let poofPanelSide: CGFloat = 240
 
     public init(coordinator: StageCoordinator, interactionState: DockInteractionState) {
@@ -180,11 +198,11 @@ public final class IslandDragSplitController {
             level: NSWindow.Level(rawValue: statusLevelRaw)
         )
         self.unpinPanel = IslandDragOverlayPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 196, height: 50),
+            contentRect: NSRect(x: 0, y: 0, width: 82, height: 82),
             level: .popUpMenu
         )
         self.ghostPanel = IslandDragOverlayPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 96, height: 96),
+            contentRect: NSRect(x: 0, y: 0, width: 176, height: 112),
             level: NSWindow.Level(rawValue: popMenuRaw + 1)
         )
         self.poofPanel = IslandDragOverlayPanel(
@@ -221,8 +239,10 @@ public final class IslandDragSplitController {
         startMouseAppKit: CGPoint,
         islandFrameAppKit: CGRect,
         panelFrameAppKit: CGRect,
-        islandEdge: DockEdgePosition
+        islandEdge: DockEdgePosition,
+        targetWindow: IslandDragTargetWindow? = nil
     ) {
+        guard coordinator.isAccessibilityTrusted else { return }
         if activeItem != nil {
             cleanupActiveDragOverlays(animated: false)
         }
@@ -233,12 +253,16 @@ public final class IslandDragSplitController {
         unpinHideWork = nil
 
         let icon = coordinator.discovery.icon(for: item)
-        let canUnpin = coordinator.isPinnedInIsland(item.bundleIdentifier)
-        let canQuit = coordinator.runtimeInfo[item.bundleIdentifier]?.isRunning == true
-            || AXWindowController.runningApp(bundleIdentifier: item.bundleIdentifier) != nil
+        let isSingleWindowDrag = (targetWindow != nil)
+        let canUnpin = !isSingleWindowDrag && coordinator.isPinnedInIsland(item.bundleIdentifier)
+        let canQuit = !isSingleWindowDrag && (
+            coordinator.runtimeInfo[item.bundleIdentifier]?.isRunning == true
+                || AXWindowController.runningApp(bundleIdentifier: item.bundleIdentifier) != nil
+        )
 
         activeItem = item
         activeIcon = icon
+        activeTargetWindow = targetWindow
         activeSplitCommit = nil
         lastMouseAppKit = startMouseAppKit
         lastReorderUptime = 0
@@ -247,6 +271,9 @@ public final class IslandDragSplitController {
 
         state.draggedItem = item
         state.draggedIcon = icon
+        state.draggedWindowTitle = targetWindow?.title
+        state.islandTheme = coordinator.settings.dynamicIslandTheme
+        state.glassOpacity = coordinator.settings.clampedGlassOpacity
         state.islandEdge = islandEdge
         state.canUnpinDraggedItem = canUnpin
         state.canQuitDraggedItem = canQuit
@@ -301,8 +328,8 @@ public final class IslandDragSplitController {
 
         // 1. Check floating Unpin / Quit Drop Zones
         let dualMode = state.canUnpinDraggedItem && state.canQuitDraggedItem
-        let padX: CGFloat = dualMode ? -4 : -10
-        let padY: CGFloat = dualMode ? -4 : -8
+        let padX: CGFloat = dualMode ? -5 : -10
+        let padY: CGFloat = dualMode ? -5 : -10
         let mouseInsideIsland = islandFrameAppKit.contains(mouseAppKit)
         let hitAction: IslandDropZoneAction = {
             if !unpinZoneFrameAppKit.isEmpty,
@@ -343,7 +370,9 @@ public final class IslandDragSplitController {
                 state.activeSplitTarget = nil
             }
             hidePreview()
-            attemptReorderIfNeeded(draggingBundleID: item.bundleIdentifier, mouseAppKit: mouseAppKit, panelFrameAppKit: panelFrameAppKit)
+            if activeTargetWindow == nil {
+                attemptReorderIfNeeded(draggingBundleID: item.bundleIdentifier, mouseAppKit: mouseAppKit, panelFrameAppKit: panelFrameAppKit)
+            }
             return
         }
 
@@ -420,15 +449,28 @@ public final class IslandDragSplitController {
             onCommitAction?(.quit)
             onDragFinished?()
         } else if let split = committedSplit {
+            let targetWin = activeTargetWindow
             cleanupActiveDragOverlays(animated: true)
             IslandDragAudioFeedback.shared.playSplitCommit(hapticsEnabled: coordinator.settings.radialHapticsEnabled)
             coordinator.onboardingSplitRingSummonCount &+= 1
-            coordinator.switchToApp(
-                bundleID: item.bundleIdentifier,
-                targetScreenID: split.screenID,
-                overrideFrameQuartz: split.frameQuartz,
-                isSplitLayout: split.layout.isSplitLayout
-            )
+            if let targetWin {
+                coordinator.applyFrameToSpecificWindow(
+                    bundleID: item.bundleIdentifier,
+                    pid: targetWin.pid,
+                    window: targetWin.axWindow,
+                    fallbackFrameQuartz: targetWin.fallbackFrameQuartz,
+                    frameQuartz: split.frameQuartz,
+                    screenID: split.screenID,
+                    isSplitLayout: split.layout.isSplitLayout
+                )
+            } else {
+                coordinator.switchToApp(
+                    bundleID: item.bundleIdentifier,
+                    targetScreenID: split.screenID,
+                    overrideFrameQuartz: split.frameQuartz,
+                    isSplitLayout: split.layout.isSplitLayout
+                )
+            }
             interactionState.draggingBundleID = nil
             onCommitAction?(.split)
             onDragFinished?()
@@ -491,8 +533,14 @@ public final class IslandDragSplitController {
     }
 
     private func positionGhostPanel(centeredAt mouseAppKit: CGPoint) {
-        let half = ghostPanelSide * 0.5
-        let rect = CGRect(x: mouseAppKit.x - half, y: mouseAppKit.y - half, width: ghostPanelSide, height: ghostPanelSide).integral
+        let halfW = ghostPanelSize.width * 0.5
+        let halfH = ghostPanelSize.height * 0.5
+        let rect = CGRect(
+            x: mouseAppKit.x - halfW,
+            y: mouseAppKit.y - halfH,
+            width: ghostPanelSize.width,
+            height: ghostPanelSize.height
+        ).integral
         ghostPanel.setFrame(rect, display: true)
         ghostPanel.contentView?.frame = NSRect(origin: .zero, size: rect.size)
     }
@@ -518,11 +566,16 @@ public final class IslandDragSplitController {
             ?? screens.first
         guard let scr else { return }
 
+        let orbSide: CGFloat = 46
+        let orbGap: CGFloat = 12
+        let dualSpan: CGFloat = orbSide * 2 + orbGap
         let dualMode = canUnpin && canQuit
         let zoneSize: CGSize = if dualMode {
-            edge.isVertical ? CGSize(width: 152, height: 92) : CGSize(width: 286, height: 42)
+            edge.isVertical
+                ? CGSize(width: orbSide, height: dualSpan)
+                : CGSize(width: dualSpan, height: orbSide)
         } else {
-            CGSize(width: 184, height: 42)
+            CGSize(width: orbSide, height: orbSide)
         }
 
         let zoneRect = DisplayGeometry.islandUnpinZoneRectAppKit(
@@ -535,12 +588,12 @@ public final class IslandDragSplitController {
 
         if dualMode {
             if edge.isVertical {
-                // AppKit Y increases upward: SwiftUI VStack's top capsule (unpin) sits at higher Y.
-                unpinZoneFrameAppKit = CGRect(x: zoneRect.minX, y: zoneRect.maxY - 42, width: zoneRect.width, height: 42)
-                quitZoneFrameAppKit = CGRect(x: zoneRect.minX, y: zoneRect.minY, width: zoneRect.width, height: 42)
+                // AppKit Y increases upward: top orb (unpin) sits at higher Y.
+                unpinZoneFrameAppKit = CGRect(x: zoneRect.minX, y: zoneRect.maxY - orbSide, width: orbSide, height: orbSide)
+                quitZoneFrameAppKit = CGRect(x: zoneRect.minX, y: zoneRect.minY, width: orbSide, height: orbSide)
             } else {
-                unpinZoneFrameAppKit = CGRect(x: zoneRect.minX, y: zoneRect.minY, width: 138, height: zoneRect.height)
-                quitZoneFrameAppKit = CGRect(x: zoneRect.minX + 148, y: zoneRect.minY, width: 138, height: zoneRect.height)
+                unpinZoneFrameAppKit = CGRect(x: zoneRect.minX, y: zoneRect.minY, width: orbSide, height: orbSide)
+                quitZoneFrameAppKit = CGRect(x: zoneRect.minX + orbSide + orbGap, y: zoneRect.minY, width: orbSide, height: orbSide)
             }
         } else if canUnpin {
             unpinZoneFrameAppKit = zoneRect
@@ -550,8 +603,8 @@ public final class IslandDragSplitController {
             quitZoneFrameAppKit = zoneRect
         }
 
-        let padX: CGFloat = 12
-        let padY: CGFloat = 10
+        let padX: CGFloat = 18
+        let padY: CGFloat = 18
         let panelRect = CGRect(
             x: zoneRect.minX - padX,
             y: zoneRect.minY - padY,
@@ -643,6 +696,7 @@ public final class IslandDragSplitController {
         removeEscapeMonitor()
         activeItem = nil
         activeIcon = nil
+        activeTargetWindow = nil
         activeSplitCommit = nil
         unpinZoneFrameAppKit = .zero
         quitZoneFrameAppKit = .zero
@@ -656,6 +710,7 @@ public final class IslandDragSplitController {
         ghostPanel.orderOut(nil)
         state.draggedItem = nil
         state.draggedIcon = nil
+        state.draggedWindowTitle = nil
 
         hidePreview(animated: animated)
 
@@ -777,6 +832,7 @@ public final class IslandDragSplitController {
 // MARK: - Overlay SwiftUI Views
 
 private struct IslandDragGhostView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var state: IslandDragOverlayState
 
     var body: some View {
@@ -785,8 +841,8 @@ private struct IslandDragGhostView: View {
                 let isArmed = state.armedAction != .none
                 let isQuitArmed = state.armedAction == .quit
                 let dangerColor = isQuitArmed
-                    ? Color(red: 0.88, green: 0.14, blue: 0.22)
-                    : Color(red: 0.96, green: 0.24, blue: 0.22)
+                    ? Color(red: 0.90, green: 0.16, blue: 0.24)
+                    : Color(red: 0.96, green: 0.45, blue: 0.15)
                 let scale: CGFloat = isArmed ? 0.78 : 1.08
                 let tilt: Double = isArmed ? -8.0 : state.ghostTiltDegrees
                 ZStack(alignment: .bottomTrailing) {
@@ -833,6 +889,31 @@ private struct IslandDragGhostView: View {
                 .rotationEffect(.degrees(tilt))
                 .animation(.spring(response: 0.20, dampingFraction: 0.72), value: state.armedAction)
                 .animation(.spring(response: 0.18, dampingFraction: 0.78), value: state.activeSplitTarget)
+                .overlay {
+                    if let title = state.draggedWindowTitle, !title.isEmpty {
+                        let isDarkPill = state.islandTheme != .appleGlass || colorScheme == .dark
+                        Text(title)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(iRingDesignTokens.inkPrimary(dark: isDarkPill))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background {
+                                iRingRoundedGlassSurface(
+                                    cornerRadius: 999,
+                                    theme: state.islandTheme,
+                                    glassOpacity: state.glassOpacity,
+                                    isCompanion: true
+                                )
+                            }
+                            .clipShape(Capsule(style: .continuous))
+                            .shadow(color: .black.opacity(isDarkPill ? 0.30 : 0.14), radius: 4, y: 2)
+                            .frame(maxWidth: 158)
+                            .offset(y: 38)
+                            .allowsHitTesting(false)
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -843,72 +924,70 @@ private struct IslandUnpinDropZoneView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var state: IslandDragOverlayState
 
-    private func actionPill(
-        title: String,
+    private let orbSide: CGFloat = 46
+    private let orbGap: CGFloat = 12
+
+    @ViewBuilder
+    private func actionOrb(
         symbol: String,
         armedSymbol: String,
-        baseColor: Color,
-        accentColor: Color,
-        width: CGFloat,
+        idleSymbolColor: Color,
+        armedTopColor: Color,
+        armedBottomColor: Color,
+        isDarkSurface: Bool,
         armed: Bool
     ) -> some View {
-        HStack(spacing: 7) {
-            ZStack {
-                Circle()
-                    .fill(armed ? Color.white.opacity(0.24) : baseColor.opacity(0.22))
-                    .frame(width: 24, height: 24)
-                Image(systemName: armed ? armedSymbol : symbol)
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(armed ? Color.white : accentColor)
-                    .symbolEffect(.bounce, value: armed)
-            }
-
-            Text(title)
-                .font(.system(size: 12.2, weight: .semibold))
-                .foregroundStyle(armed ? Color.white : Color.primary)
-                .lineLimit(1)
-        }
-        .frame(width: width, height: 42)
-        .background {
+        ZStack {
             if armed {
-                Capsule()
+                Circle()
                     .fill(
                         LinearGradient(
-                            colors: [accentColor, baseColor],
+                            colors: [armedTopColor, armedBottomColor],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     )
-            } else {
-                Capsule()
-                    .fill(.ultraThinMaterial)
                     .overlay(
-                        Capsule().fill(
-                            colorScheme == .dark
-                                ? Color.black.opacity(0.28)
-                                : baseColor.opacity(0.10)
-                        )
+                        Circle()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(0.78),
+                                        Color.white.opacity(0.28)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 1.25
+                            )
                     )
-            }
-        }
-        .overlay(
-            Capsule()
-                .strokeBorder(
-                    armed
-                        ? Color.white.opacity(colorScheme == .dark ? 0.46 : 0.68)
-                        : accentColor.opacity(colorScheme == .dark ? 0.42 : 0.55),
-                    lineWidth: armed ? 1.4 : 1.0
+            } else {
+                iRingRoundedGlassSurface(
+                    cornerRadius: 999,
+                    theme: state.islandTheme,
+                    glassOpacity: state.glassOpacity,
+                    isCompanion: false
                 )
-        )
+                Circle()
+                    .fill(isDarkSurface ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
+                    .padding(5)
+            }
+
+            Image(systemName: armed ? armedSymbol : symbol)
+                .font(.system(size: armed ? 17.5 : 16.5, weight: armed ? .bold : .semibold))
+                .foregroundStyle(armed ? Color.white : idleSymbolColor)
+                .symbolEffect(.bounce, value: armed)
+        }
+        .frame(width: orbSide, height: orbSide)
         .shadow(
             color: armed
-                ? baseColor.opacity(colorScheme == .dark ? 0.36 : 0.48)
-                : Color.black.opacity(colorScheme == .dark ? 0.42 : 0.22),
-            radius: armed ? 14 : 8,
-            y: armed ? 4 : 2
+                ? armedBottomColor.opacity(isDarkSurface ? 0.52 : 0.44)
+                : Color.black.opacity(isDarkSurface ? 0.38 : 0.16),
+            radius: armed ? 13 : 9,
+            y: armed ? 4 : 3
         )
-        .scaleEffect(armed ? 1.06 : 1.0)
-        .animation(.spring(response: 0.22, dampingFraction: 0.72), value: armed)
+        .scaleEffect(armed ? 1.14 : 1.0)
+        .animation(.spring(response: 0.20, dampingFraction: 0.74), value: armed)
     }
 
     var body: some View {
@@ -917,92 +996,92 @@ private struct IslandUnpinDropZoneView: View {
         let dualMode = canUnpin && canQuit
         let unpinArmed = state.armedAction == .unpin
         let quitArmed = state.armedAction == .quit
+        let isDarkSurface = (state.islandTheme == .obsidian) || (colorScheme == .dark)
 
-        let unpinBase = Color(red: 0.96, green: 0.24, blue: 0.22)
-        let unpinAccent = Color(red: 1.0, green: 0.42, blue: 0.34)
-        let quitBase = Color(red: 0.82, green: 0.12, blue: 0.22)
-        let quitAccent = Color(red: 0.96, green: 0.24, blue: 0.36)
+        let unpinIdleInk = iRingDesignTokens.inkPrimary(dark: isDarkSurface).opacity(0.84)
+        let quitIdleInk = Color(red: 0.95, green: 0.27, blue: 0.30).opacity(isDarkSurface ? 0.92 : 0.84)
 
-        let singleW: CGFloat = 184
-        let dualPillW: CGFloat = state.islandEdge.isVertical ? 152 : 138
+        let unpinTop = Color(red: 1.00, green: 0.58, blue: 0.16)
+        let unpinBot = Color(red: 0.94, green: 0.36, blue: 0.14)
+        let quitTop = Color(red: 1.00, green: 0.31, blue: 0.35)
+        let quitBot = Color(red: 0.86, green: 0.14, blue: 0.24)
 
         ZStack {
             if dualMode {
-                let content = Group {
+                Group {
                     if state.islandEdge.isVertical {
-                        VStack(spacing: 8) {
-                            actionPill(
-                                title: unpinArmed ? L10n.t("松手取消固定", "Release Unpin") : L10n.t("取消固定", "Unpin"),
+                        VStack(spacing: orbGap) {
+                            actionOrb(
                                 symbol: "pin.slash",
                                 armedSymbol: "pin.slash.fill",
-                                baseColor: unpinBase,
-                                accentColor: unpinAccent,
-                                width: dualPillW,
+                                idleSymbolColor: unpinIdleInk,
+                                armedTopColor: unpinTop,
+                                armedBottomColor: unpinBot,
+                                isDarkSurface: isDarkSurface,
                                 armed: unpinArmed
                             )
-                            actionPill(
-                                title: quitArmed ? L10n.t("松手退出应用", "Release Quit") : L10n.t("退出应用", "Quit App"),
+                            actionOrb(
                                 symbol: "power",
-                                armedSymbol: "power.circle.fill",
-                                baseColor: quitBase,
-                                accentColor: quitAccent,
-                                width: dualPillW,
+                                armedSymbol: "power",
+                                idleSymbolColor: quitIdleInk,
+                                armedTopColor: quitTop,
+                                armedBottomColor: quitBot,
+                                isDarkSurface: isDarkSurface,
                                 armed: quitArmed
                             )
                         }
                     } else {
-                        HStack(spacing: 10) {
-                            actionPill(
-                                title: unpinArmed ? L10n.t("松手取消", "Unpin!") : L10n.t("取消固定", "Unpin"),
+                        HStack(spacing: orbGap) {
+                            actionOrb(
                                 symbol: "pin.slash",
                                 armedSymbol: "pin.slash.fill",
-                                baseColor: unpinBase,
-                                accentColor: unpinAccent,
-                                width: dualPillW,
+                                idleSymbolColor: unpinIdleInk,
+                                armedTopColor: unpinTop,
+                                armedBottomColor: unpinBot,
+                                isDarkSurface: isDarkSurface,
                                 armed: unpinArmed
                             )
-                            actionPill(
-                                title: quitArmed ? L10n.t("松手退出", "Quit!") : L10n.t("退出应用", "Quit App"),
+                            actionOrb(
                                 symbol: "power",
-                                armedSymbol: "power.circle.fill",
-                                baseColor: quitBase,
-                                accentColor: quitAccent,
-                                width: dualPillW,
+                                armedSymbol: "power",
+                                idleSymbolColor: quitIdleInk,
+                                armedTopColor: quitTop,
+                                armedBottomColor: quitBot,
+                                isDarkSurface: isDarkSurface,
                                 armed: quitArmed
                             )
                         }
                     }
                 }
-                content
-                    .scaleEffect(state.isUnpinVisible ? 1.0 : 0.72)
-                    .opacity(state.isUnpinVisible ? 1.0 : 0.0)
-                    .animation(.spring(response: 0.24, dampingFraction: 0.78), value: state.isUnpinVisible)
+                .scaleEffect(state.isUnpinVisible ? 1.0 : 0.72)
+                .opacity(state.isUnpinVisible ? 1.0 : 0.0)
+                .animation(.spring(response: 0.24, dampingFraction: 0.80), value: state.isUnpinVisible)
             } else if canUnpin {
-                actionPill(
-                    title: unpinArmed ? L10n.t("松手取消固定", "Release to Unpin") : L10n.t("拖到此处取消固定", "Drop to Unpin"),
+                actionOrb(
                     symbol: "pin.slash",
                     armedSymbol: "pin.slash.fill",
-                    baseColor: unpinBase,
-                    accentColor: unpinAccent,
-                    width: singleW,
+                    idleSymbolColor: unpinIdleInk,
+                    armedTopColor: unpinTop,
+                    armedBottomColor: unpinBot,
+                    isDarkSurface: isDarkSurface,
                     armed: unpinArmed
                 )
                 .scaleEffect(state.isUnpinVisible ? 1.0 : 0.72)
                 .opacity(state.isUnpinVisible ? 1.0 : 0.0)
-                .animation(.spring(response: 0.24, dampingFraction: 0.78), value: state.isUnpinVisible)
+                .animation(.spring(response: 0.24, dampingFraction: 0.80), value: state.isUnpinVisible)
             } else if canQuit {
-                actionPill(
-                    title: quitArmed ? L10n.t("松手退出应用", "Release to Quit") : L10n.t("拖到此处退出应用", "Drop to Quit App"),
+                actionOrb(
                     symbol: "power",
-                    armedSymbol: "power.circle.fill",
-                    baseColor: quitBase,
-                    accentColor: quitAccent,
-                    width: singleW,
+                    armedSymbol: "power",
+                    idleSymbolColor: quitIdleInk,
+                    armedTopColor: quitTop,
+                    armedBottomColor: quitBot,
+                    isDarkSurface: isDarkSurface,
                     armed: quitArmed
                 )
                 .scaleEffect(state.isUnpinVisible ? 1.0 : 0.72)
                 .opacity(state.isUnpinVisible ? 1.0 : 0.0)
-                .animation(.spring(response: 0.24, dampingFraction: 0.78), value: state.isUnpinVisible)
+                .animation(.spring(response: 0.24, dampingFraction: 0.80), value: state.isUnpinVisible)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

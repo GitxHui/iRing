@@ -129,6 +129,7 @@ public final class CursorIslandController: NSObject {
     private let coordinator: StageCoordinator
     private let interactionState = DockInteractionState()
     private let dragController: IslandDragSplitController
+    private let windowStrip: IslandWindowStripController
     private let state = CursorIslandState()
     private let panel: CursorIslandPanel
 
@@ -166,12 +167,14 @@ public final class CursorIslandController: NSObject {
     ) {
         self.coordinator = coordinator
         self.dragController = IslandDragSplitController(coordinator: coordinator, interactionState: interactionState)
+        self.windowStrip = IslandWindowStripController(coordinator: coordinator)
         self.onOpenAddApp = onOpenAddApp
         self.onOpenSettings = onOpenSettings
         self.panel = CursorIslandPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 112))
         super.init()
 
         setupDragController()
+        setupWindowStripController()
         setupContent()
         setupMenuObservers()
         setupLiveAppsObservers()
@@ -197,8 +200,83 @@ public final class CursorIslandController: NSObject {
             }
         }
         dragController.onDragFinished = { [weak self] in
-            guard let self, self.coordinator.isCursorIslandVisible else { return }
+            guard let self else { return }
+            self.windowStrip.finishCardDragAndHide()
+            guard self.coordinator.isCursorIslandVisible else { return }
             self.updateHoverFromCurrentPointer(mouseAppKit: NSEvent.mouseLocation)
+        }
+    }
+
+    private func setupWindowStripController() {
+        windowStrip.onFocusWindow = { [weak self] app, win, ax in
+            guard let self else { return }
+            CursorIslandAudioFeedback.shared.playCommit(
+                soundEnabled: self.coordinator.settings.cursorIslandSoundEffects,
+                hapticsEnabled: self.coordinator.settings.radialHapticsEnabled
+            )
+            self.dismiss(animated: true, committed: true)
+            self.coordinator.focusSpecificWindow(
+                bundleID: app.bundleIdentifier,
+                pid: win.pid,
+                window: ax,
+                fallbackFrameQuartz: win.frameQuartz
+            )
+        }
+        windowStrip.onCloseWindow = { [weak self] app, win, ax in
+            guard let self else { return }
+            CursorIslandAudioFeedback.shared.playQuickQuit(
+                soundEnabled: self.coordinator.settings.cursorIslandSoundEffects,
+                hapticsEnabled: self.coordinator.settings.radialHapticsEnabled
+            )
+            self.coordinator.closeSpecificWindow(
+                bundleID: app.bundleIdentifier,
+                pid: win.pid,
+                window: ax,
+                fallbackFrameQuartz: win.frameQuartz
+            )
+        }
+        windowStrip.onBeginWindowDrag = { [weak self] app, win, ax, mouseAppKit in
+            guard let self else { return }
+            if self.coordinator.onboardingCursorIslandShowcaseActive {
+                self.coordinator.stopCursorIslandOnboardingShowcase()
+            }
+            let edge: DockEdgePosition = (self.capsuleFrameAppKit.midY > self.currentScreenVisibleAppKit.midY) ? .bottom : .top
+            self.activeHoldModifier = nil
+            self.state.holdModeActive = false
+            let target = IslandDragTargetWindow(
+                pid: win.pid,
+                axWindow: ax,
+                fallbackFrameQuartz: win.frameQuartz.isEmpty ? nil : win.frameQuartz,
+                title: win.displayTitle
+            )
+            self.dragController.beginDrag(
+                item: app,
+                startMouseAppKit: mouseAppKit,
+                islandFrameAppKit: self.capsuleFrameAppKit,
+                panelFrameAppKit: self.panel.frame,
+                islandEdge: edge,
+                targetWindow: target
+            )
+        }
+        windowStrip.onUpdateWindowDrag = { [weak self] mouseAppKit in
+            guard let self else { return }
+            self.dragController.updateDrag(
+                mouseAppKit: mouseAppKit,
+                islandFrameAppKit: self.capsuleFrameAppKit,
+                panelFrameAppKit: self.panel.frame
+            )
+        }
+        windowStrip.onEndWindowDrag = { [weak self] mouseAppKit in
+            self?.dragController.endDrag(mouseAppKit: mouseAppKit)
+        }
+        windowStrip.onHoverTick = { [weak self] in
+            guard let self else { return }
+            if self.hasUserAimed || self.state.holdModeActive {
+                CursorIslandAudioFeedback.shared.playHoverTick(
+                    soundEnabled: self.coordinator.settings.cursorIslandSoundEffects,
+                    hapticsEnabled: self.coordinator.settings.radialHapticsEnabled
+                )
+            }
         }
     }
 
@@ -246,6 +324,22 @@ public final class CursorIslandController: NSObject {
             currentPanelFrameAppKit: { [weak self] in self?.panel.frame ?? .zero },
             onSelectApp: { [weak self] item, isCmd, isOpt, sourceRect in
                 guard let self else { return }
+                if !isCmd, !isOpt,
+                   let selectedWin = self.windowStrip.activeHighlightedWindow(),
+                   selectedWin.item.bundleID == item.bundleIdentifier {
+                    CursorIslandAudioFeedback.shared.playCommit(
+                        soundEnabled: self.coordinator.settings.cursorIslandSoundEffects,
+                        hapticsEnabled: self.coordinator.settings.radialHapticsEnabled
+                    )
+                    self.dismiss(animated: true, committed: true)
+                    self.coordinator.focusSpecificWindow(
+                        bundleID: item.bundleIdentifier,
+                        pid: selectedWin.item.pid,
+                        window: selectedWin.axElement,
+                        fallbackFrameQuartz: selectedWin.item.frameQuartz
+                    )
+                    return
+                }
                 CursorIslandAudioFeedback.shared.playCommit(
                     soundEnabled: self.coordinator.settings.cursorIslandSoundEffects,
                     hapticsEnabled: self.coordinator.settings.radialHapticsEnabled
@@ -276,12 +370,26 @@ public final class CursorIslandController: NSObject {
                 let edge: DockEdgePosition = (self.capsuleFrameAppKit.midY > self.currentScreenVisibleAppKit.midY) ? .bottom : .top
                 self.activeHoldModifier = nil
                 self.state.holdModeActive = false
+                let selectedWin = self.windowStrip.activeHighlightedWindow()
+                let targetWindow: IslandDragTargetWindow? = if let selectedWin,
+                                                               selectedWin.item.bundleID == item.bundleIdentifier {
+                    IslandDragTargetWindow(
+                        pid: selectedWin.item.pid,
+                        axWindow: selectedWin.axElement,
+                        fallbackFrameQuartz: selectedWin.item.frameQuartz.isEmpty ? nil : selectedWin.item.frameQuartz,
+                        title: selectedWin.item.displayTitle
+                    )
+                } else {
+                    nil
+                }
+                self.windowStrip.hide(animated: false, force: true)
                 self.dragController.beginDrag(
                     item: item,
                     startMouseAppKit: mouseAppKit,
                     islandFrameAppKit: self.capsuleFrameAppKit,
                     panelFrameAppKit: self.panel.frame,
-                    islandEdge: edge
+                    islandEdge: edge,
+                    targetWindow: targetWindow
                 )
             },
             onUpdateIconDrag: { [weak self] mouseAppKit in
@@ -393,7 +501,7 @@ public final class CursorIslandController: NSObject {
             state.appearProgress = 1.0
         } else {
             state.appearProgress = 0.0
-            withAnimation(.spring(response: max(0.14, 0.24 * speed.springScale), dampingFraction: 0.76)) {
+            withAnimation(.spring(response: max(0.13, 0.20 * speed.springScale), dampingFraction: 0.94)) {
                 state.appearProgress = 1.0
             }
         }
@@ -405,6 +513,32 @@ public final class CursorIslandController: NSObject {
                   self.coordinator.isCursorIslandVisible
             else { return }
             self.coordinator.refreshRuntimeInfo()
+            let targets: [(bundleID: String, pid: pid_t)] = self.coordinator.cursorIslandDisplayedApps.compactMap { app in
+                guard let info = self.coordinator.runtimeInfo[app.bundleIdentifier],
+                      info.isRunning,
+                      let pid = info.pid
+                else { return nil }
+                return (app.bundleIdentifier, pid)
+            }
+            guard !targets.isEmpty else { return }
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                var counts: [String: Int] = [:]
+                for entry in targets {
+                    counts[entry.bundleID] = AXWindowController.standardWindowCountViaAX(
+                        for: entry.pid,
+                        bundleID: entry.bundleID
+                    )
+                }
+                DispatchQueue.main.async {
+                    guard let self,
+                          self.dismissGeneration == currentGen,
+                          self.coordinator.isCursorIslandVisible
+                    else { return }
+                    for (bid, cnt) in counts {
+                        self.coordinator.updateCachedWindowCount(bundleID: bid, count: cnt)
+                    }
+                }
+            }
         }
 
         CursorIslandAudioFeedback.shared.playSummon(
@@ -434,6 +568,7 @@ public final class CursorIslandController: NSObject {
         removeSessionMonitors()
         sweepEndWork?.cancel()
         sweepEndWork = nil
+        windowStrip.hide(animated: animated, force: true)
         dragController.cancelDrag()
 
         coordinator.isCursorIslandVisible = false
@@ -451,8 +586,8 @@ public final class CursorIslandController: NSObject {
         let speed = coordinator.settings.islandAnimationSpeed
         let shouldAnimate = animated && !speed.isInstant && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if shouldAnimate {
-            let fadeDuration = max(0.09, 0.14 * speed.springScale)
-            withAnimation(.easeIn(duration: fadeDuration)) {
+            let fadeDuration = max(0.08, 0.12 * speed.springScale)
+            withAnimation(.easeOut(duration: fadeDuration)) {
                 state.appearProgress = 0.0
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + fadeDuration + 0.02) { [weak self] in
@@ -469,6 +604,7 @@ public final class CursorIslandController: NSObject {
 
     private func relayoutIfVisible() {
         guard coordinator.isCursorIslandVisible else { return }
+        windowStrip.hide(animated: false)
         let validIDs = Set(coordinator.cursorIslandDisplayedApps.map(\.bundleIdentifier))
         if let hovered = state.hoveredBundleID, !validIDs.contains(hovered) {
             state.hoveredBundleID = nil
@@ -613,7 +749,8 @@ public final class CursorIslandController: NSObject {
                 if !self.interactionState.isDraggingAppIcon
                     && !self.isMenuTracking
                     && RunLoop.current.currentMode != .eventTracking
-                    && !self.panel.frame.contains(loc) {
+                    && !self.panel.frame.contains(loc)
+                    && !self.windowStrip.containsPanelPoint(loc) {
                     self.dismiss(animated: true, committed: false)
                 }
                 return event
@@ -636,7 +773,8 @@ public final class CursorIslandController: NSObject {
                     if !self.interactionState.isDraggingAppIcon
                         && !self.isMenuTracking
                         && RunLoop.current.currentMode != .eventTracking
-                        && !self.panel.frame.contains(loc) {
+                        && !self.panel.frame.contains(loc)
+                        && !self.windowStrip.containsPanelPoint(loc) {
                         self.dismiss(animated: true, committed: false)
                     }
                 default:
@@ -674,7 +812,28 @@ public final class CursorIslandController: NSObject {
         updateHoverFromCurrentPointer(mouseAppKit: mouseAppKit)
     }
 
+    private func anchorIconRectAppKit(for bundleID: String, isStoppedRow: Bool) -> CGRect {
+        let pFrame = panel.frame
+        let iconSz = CGFloat(coordinator.settings.iconSize)
+        let pill = (isStoppedRow ? min(38, max(26, round(iconSz * 0.76))) : iconSz) + 4
+        if let center = interactionState.cellCentersInPanel[bundleID], pFrame.width > 1 {
+            let cx = pFrame.minX + center.x
+            let cy = pFrame.maxY - center.y
+            return CGRect(x: cx - pill * 0.5, y: cy - pill * 0.5, width: pill, height: pill)
+        }
+        return CGRect(x: capsuleFrameAppKit.midX - pill * 0.5, y: capsuleFrameAppKit.midY - pill * 0.5, width: pill, height: pill)
+    }
+
     private func updateHoverFromCurrentPointer(mouseAppKit: CGPoint) {
+        if !interactionState.isDraggingAppIcon && windowStrip.containsVisualPoint(mouseAppKit) {
+            interactionState.pointerInPanel = nil
+            if let stripAppID = windowStrip.activeBundleID, state.hoveredBundleID != stripAppID {
+                state.hoveredBundleID = stripAppID
+            }
+            windowStrip.handlePointerMoved(mouseAppKit: mouseAppKit)
+            return
+        }
+
         let pFrame = panel.frame
         let inHitBand = capsuleFrameAppKit.insetBy(dx: -8, dy: -10).contains(mouseAppKit)
         if inHitBand && !interactionState.isDraggingAppIcon {
@@ -684,10 +843,18 @@ public final class CursorIslandController: NSObject {
             interactionState.pointerInPanel = nil
         }
 
+        if !interactionState.isDraggingAppIcon && !inHitBand && windowStrip.isInSafeCorridor(mouseAppKit) {
+            if let stripAppID = windowStrip.activeBundleID, state.hoveredBundleID != stripAppID {
+                state.hoveredBundleID = stripAppID
+            }
+            return
+        }
+
         guard inHitBand, !interactionState.isDraggingAppIcon else {
             if state.hoveredBundleID != nil {
                 state.hoveredBundleID = nil
             }
+            windowStrip.scheduleHide()
             return
         }
 
@@ -718,6 +885,23 @@ public final class CursorIslandController: NSObject {
             }
         }
 
+        // Preserve open strip while cursor glides diagonally across the corridor unless settled tightly near another cell's center.
+        if let stripAppID = windowStrip.activeBundleID,
+           windowStrip.isVisible,
+           bestID != stripAppID,
+           windowStrip.isInSafeCorridor(mouseAppKit) {
+            let settledOnOtherCell: Bool = {
+                guard let otherID = bestID,
+                      let center = interactionState.cellCentersInPanel[otherID]
+                else { return false }
+                let cellPill = (partitioned.isDualRow && stoppedIDs.contains(otherID)) ? botPillW : topPillW
+                return hypot(localX - center.x, localY - center.y) <= cellPill * 0.34
+            }()
+            if !settledOnOtherCell {
+                bestID = stripAppID
+            }
+        }
+
         if bestID != state.hoveredBundleID {
             state.hoveredBundleID = bestID
             if bestID != nil {
@@ -731,6 +915,23 @@ public final class CursorIslandController: NSObject {
                 }
             }
         }
+
+        if let hoveredID = bestID,
+           let item = coordinator.cursorIslandDisplayedApps.first(where: { $0.bundleIdentifier == hoveredID }),
+           coordinator.runtimeInfo[hoveredID]?.isRunning == true {
+            let iconRect = anchorIconRectAppKit(
+                for: hoveredID,
+                isStoppedRow: partitioned.isDualRow && stoppedIDs.contains(hoveredID)
+            )
+            windowStrip.scheduleShowIfMultiWindow(
+                for: item,
+                anchorIconRectAppKit: iconRect,
+                capsuleFrameAppKit: capsuleFrameAppKit,
+                screenVisibleAppKit: currentScreenVisibleAppKit
+            )
+        } else {
+            windowStrip.scheduleHide()
+        }
     }
 
     private func handleFlagsChanged(flags: NSEvent.ModifierFlags) {
@@ -741,7 +942,19 @@ public final class CursorIslandController: NSObject {
         state.holdModeActive = false
         let elapsed = ProcessInfo.processInfo.systemUptime - openUptime
 
-        if hasUserAimed, let targetID = state.hoveredBundleID {
+        if let targetWin = windowStrip.activeHighlightedWindow() {
+            CursorIslandAudioFeedback.shared.playCommit(
+                soundEnabled: coordinator.settings.cursorIslandSoundEffects,
+                hapticsEnabled: coordinator.settings.radialHapticsEnabled
+            )
+            dismiss(animated: true, committed: true)
+            coordinator.focusSpecificWindow(
+                bundleID: targetWin.item.bundleID,
+                pid: targetWin.item.pid,
+                window: targetWin.axElement,
+                fallbackFrameQuartz: targetWin.item.frameQuartz
+            )
+        } else if hasUserAimed, let targetID = state.hoveredBundleID {
             CursorIslandAudioFeedback.shared.playCommit(
                 soundEnabled: coordinator.settings.cursorIslandSoundEffects,
                 hapticsEnabled: coordinator.settings.radialHapticsEnabled
@@ -761,15 +974,21 @@ public final class CursorIslandController: NSObject {
         case 53: // Esc
             if interactionState.isDraggingAppIcon {
                 dragController.cancelDrag()
+            } else if windowStrip.isKeyboardFocused {
+                windowStrip.exitKeyboardFocus(hideStrip: true)
             } else {
                 dismiss(animated: true, committed: false)
             }
             return true
 
-        case 12: // Q -> instant quit hovered/selected running app
+        case 12: // Q -> close hovered/selected window in strip, or quit whole app on main island
             guard stdMods.isEmpty else { return false }
             if coordinator.onboardingCursorIslandShowcaseActive {
                 coordinator.stopCursorIslandOnboardingShowcase()
+            }
+            if let targetWin = windowStrip.activeHighlightedWindow() {
+                windowStrip.closeWindow(id: targetWin.item.id)
+                return true
             }
             guard let targetID = state.hoveredBundleID ?? state.keyboardSelectedBundleID,
                   coordinator.runtimeInfo[targetID]?.isRunning == true
@@ -788,6 +1007,12 @@ public final class CursorIslandController: NSObject {
             return true
 
         case 123, 124: // Left / Right arrow selection
+            let delta = (keyCode == 124) ? 1 : -1
+            if windowStrip.isKeyboardFocused {
+                windowStrip.stepKeyboardSelection(delta: delta)
+                return true
+            }
+            windowStrip.hide(animated: false)
             let partitioned = Self.partitionZoneGroups(
                 coordinator.cursorIslandZoneGroups,
                 layoutStyle: coordinator.settings.floatingIslandLayoutStyle
@@ -796,7 +1021,6 @@ public final class CursorIslandController: NSObject {
                 ? (partitioned.runningApps + partitioned.stoppedApps)
                 : coordinator.cursorIslandDisplayedApps
             guard !apps.isEmpty else { return true }
-            let delta = (keyCode == 124) ? 1 : -1
             let currentID = state.keyboardSelectedBundleID ?? state.hoveredBundleID
             let nextIdx: Int
             if let currentID, let curIdx = apps.firstIndex(where: { $0.bundleIdentifier == currentID }) {
@@ -814,7 +1038,32 @@ public final class CursorIslandController: NSObject {
             )
             return true
 
-        case 125, 126: // Down / Up arrow jumps between running row and stopped Dock row in dual-row mode
+        case 125, 126: // Up enters multi-window strip; Down exits strip; falls back to dual-row navigation
+            if keyCode == 126,
+               !windowStrip.isKeyboardFocused,
+               let targetID = state.keyboardSelectedBundleID ?? state.hoveredBundleID,
+               let item = coordinator.cursorIslandDisplayedApps.first(where: { $0.bundleIdentifier == targetID }),
+               coordinator.runtimeInfo[targetID]?.isRunning == true {
+                let partitioned = Self.partitionZoneGroups(
+                    coordinator.cursorIslandZoneGroups,
+                    layoutStyle: coordinator.settings.floatingIslandLayoutStyle
+                )
+                let isStopped = partitioned.isDualRow && partitioned.stoppedApps.contains(where: { $0.bundleIdentifier == targetID })
+                let iconRect = anchorIconRectAppKit(for: targetID, isStoppedRow: isStopped)
+                if windowStrip.enterKeyboardFocus(
+                    for: item,
+                    anchorIconRectAppKit: iconRect,
+                    capsuleFrameAppKit: capsuleFrameAppKit,
+                    screenVisibleAppKit: currentScreenVisibleAppKit
+                ) {
+                    return true
+                }
+            }
+            if keyCode == 125 && windowStrip.isKeyboardFocused {
+                windowStrip.exitKeyboardFocus(hideStrip: true)
+                return true
+            }
+
             let partitioned = Self.partitionZoneGroups(
                 coordinator.cursorIslandZoneGroups,
                 layoutStyle: coordinator.settings.floatingIslandLayoutStyle
@@ -835,7 +1084,21 @@ public final class CursorIslandController: NSObject {
             )
             return true
 
-        case 36: // Return -> commit
+        case 36: // Return -> commit highlighted window or app
+            if let targetWin = windowStrip.activeHighlightedWindow() {
+                CursorIslandAudioFeedback.shared.playCommit(
+                    soundEnabled: coordinator.settings.cursorIslandSoundEffects,
+                    hapticsEnabled: coordinator.settings.radialHapticsEnabled
+                )
+                dismiss(animated: true, committed: true)
+                coordinator.focusSpecificWindow(
+                    bundleID: targetWin.item.bundleID,
+                    pid: targetWin.item.pid,
+                    window: targetWin.axElement,
+                    fallbackFrameQuartz: targetWin.item.frameQuartz
+                )
+                return true
+            }
             guard let targetID = state.keyboardSelectedBundleID ?? state.hoveredBundleID else {
                 dismiss(animated: true, committed: false)
                 return true
@@ -853,7 +1116,77 @@ public final class CursorIslandController: NSObject {
         }
     }
 
+    public func handleGlobalScrollEvent(
+        rawDeltaX: CGFloat,
+        rawDeltaY: CGFloat,
+        precise: Bool,
+        isDirectionInverted: Bool,
+        isMomentum: Bool,
+        isBegan: Bool,
+        flags: NSEvent.ModifierFlags
+    ) -> Bool {
+        guard coordinator.isCursorIslandVisible, !interactionState.isDraggingAppIcon else { return false }
+        let mouseAppKit = NSEvent.mouseLocation
+
+        if windowStrip.isVisible,
+           windowStrip.containsVisualPoint(mouseAppKit)
+            || windowStrip.isInSafeCorridor(mouseAppKit)
+            || (state.hoveredBundleID != nil && state.hoveredBundleID == windowStrip.activeBundleID) {
+            return windowStrip.stepSelectionByScroll(
+                rawDeltaX: rawDeltaX,
+                rawDeltaY: rawDeltaY,
+                precise: precise,
+                isDirectionInverted: isDirectionInverted,
+                isMomentum: isMomentum,
+                isBegan: isBegan
+            )
+        }
+
+        if let hoveredID = state.hoveredBundleID,
+           coordinator.runtimeInfo[hoveredID]?.isRunning == true,
+           let item = coordinator.cursorIslandDisplayedApps.first(where: { $0.bundleIdentifier == hoveredID }) {
+            let partitioned = Self.partitionZoneGroups(
+                coordinator.cursorIslandZoneGroups,
+                layoutStyle: coordinator.settings.floatingIslandLayoutStyle
+            )
+            let isStopped = partitioned.isDualRow && partitioned.stoppedApps.contains(where: { $0.bundleIdentifier == hoveredID })
+            let iconRect = anchorIconRectAppKit(for: hoveredID, isStoppedRow: isStopped)
+            if windowStrip.openImmediatelyIfMultiWindow(
+                for: item,
+                anchorIconRectAppKit: iconRect,
+                capsuleFrameAppKit: capsuleFrameAppKit,
+                screenVisibleAppKit: currentScreenVisibleAppKit
+            ) {
+                return windowStrip.stepSelectionByScroll(
+                    rawDeltaX: rawDeltaX,
+                    rawDeltaY: rawDeltaY,
+                    precise: precise,
+                    isDirectionInverted: isDirectionInverted,
+                    isMomentum: isMomentum,
+                    isBegan: isBegan
+                )
+            }
+        }
+        return false
+    }
+
     private func handleScrollWheel(_ event: NSEvent) -> NSEvent? {
+        if event.window === panel || event.window === windowStrip.panel {
+            if handleGlobalScrollEvent(
+                rawDeltaX: event.scrollingDeltaX,
+                rawDeltaY: event.scrollingDeltaY,
+                precise: event.hasPreciseScrollingDeltas,
+                isDirectionInverted: event.isDirectionInvertedFromDevice,
+                isMomentum: !event.momentumPhase.isEmpty,
+                isBegan: event.phase.contains(.began),
+                flags: event.modifierFlags
+            ) {
+                return nil
+            }
+        }
+        if windowStrip.isVisible && event.window === windowStrip.panel {
+            return windowStrip.handleScrollWheel(event)
+        }
         guard coordinator.isCursorIslandVisible, event.window === panel else { return event }
 
         let optionHeld = event.modifierFlags.contains(.option)
@@ -1380,124 +1713,17 @@ private struct CursorIslandView: View {
         .environment(\.colorScheme, isAppleGlass ? systemColorScheme : .dark)
     }
 
-    // MARK: - Capsule Visual Shell (Exact Dynamic Island Liquid Glass / Obsidian Parity)
-
-    private func glassRimAngularGradient(peak: Double, mid: Double) -> AngularGradient {
-        AngularGradient(
-            gradient: Gradient(stops: [
-                .init(color: Color.white.opacity(mid), location: 0.00),
-                .init(color: Color.white.opacity(peak * 0.92), location: 0.125),
-                .init(color: Color.white.opacity(mid), location: 0.25),
-                .init(color: Color.white.opacity(peak * 0.72), location: 0.375),
-                .init(color: Color.white.opacity(mid * 1.1), location: 0.50),
-                .init(color: Color.white.opacity(peak), location: 0.625),
-                .init(color: Color.white.opacity(mid), location: 0.75),
-                .init(color: Color.white.opacity(peak * 0.78), location: 0.875),
-                .init(color: Color.white.opacity(mid), location: 1.00)
-            ]),
-            center: .center
-        )
-    }
+    // MARK: - Capsule Visual Shell (Shared Liquid Glass / Obsidian Parity)
 
     @ViewBuilder
     private func capsuleBackground(shape: RoundedRectangle, width: CGFloat, height: CGFloat) -> some View {
         ZStack {
-            if isAppleGlass {
-                let isDark = systemColorScheme == .dark
-                let frost = coordinator.settings.clampedGlassOpacity
-                let layers = StageSettings.glassLayerOpacities(forFrost: frost)
-                let rim = StageSettings.glassRimMetrics(forFrost: frost, isDark: isDark)
-                let bodySheenColors: [Color] = isDark
-                    ? NocturnalGlassPalette.glassBodySheenColors(tintVeil: layers.tintVeil)
-                    : [
-                        Color.white.opacity(0.14 + layers.tintVeil * 0.48),
-                        Color.white.opacity(0.05 + layers.tintVeil * 0.28),
-                        Color.white.opacity(0.11 + layers.tintVeil * 0.36)
-                    ]
-
-                if #available(macOS 26.0, *) {
-                    if layers.clearBlur > 0.005 {
-                        Color.clear
-                            .glassEffect(.clear, in: shape)
-                            .opacity(layers.clearBlur)
-                    }
-                    if layers.regularBlur > 0.005 {
-                        Color.clear
-                            .glassEffect(.regular, in: shape)
-                            .opacity(layers.regularBlur)
-                    }
-                } else if layers.clearBlur > 0.005 {
-                    let material: NSVisualEffectView.Material = switch StageSettings.derivedGlassStyle(forOpacity: frost) {
-                    case .clear: .underWindowBackground
-                    case .regular: .hudWindow
-                    case .frosted: .menu
-                    }
-                    let blurAlpha = CGFloat(layers.clearBlur * 0.55 + layers.regularBlur * 0.45)
-                    CursorIslandGlassBackdrop(
-                        cornerRadius: capsuleCornerRadius,
-                        material: material,
-                        blurAlpha: blurAlpha
-                    )
-                }
-
-                // Optical glass sheen + progressive milky tint matching Dynamic Island
-                shape
-                    .fill(
-                        LinearGradient(
-                            colors: bodySheenColors,
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-
-                // Layer 1: Soft inner glass-wall depth band
-                shape
-                    .inset(by: 1.3)
-                    .stroke(
-                        isDark
-                            ? NocturnalGlassPalette.rimAngularGradient(peak: rim.bevelPeakAlpha, mid: rim.bevelMidAlpha)
-                            : glassRimAngularGradient(peak: rim.bevelPeakAlpha, mid: rim.bevelMidAlpha),
-                        style: StrokeStyle(lineWidth: rim.bevelWidth, lineCap: .round, lineJoin: .round)
-                    )
-                    .blur(radius: rim.bevelBlur)
-                    .clipShape(shape)
-
-                // Layer 2: Directional curved-corner specular catch-lights
-                shape
-                    .inset(by: 0.75)
-                    .stroke(
-                        isDark
-                            ? NocturnalGlassPalette.rimAngularGradient(peak: rim.specularPeakAlpha, mid: rim.specularMidAlpha)
-                            : glassRimAngularGradient(peak: rim.specularPeakAlpha, mid: rim.specularMidAlpha),
-                        style: StrokeStyle(lineWidth: 1.05, lineCap: .round, lineJoin: .round)
-                    )
-                    .clipShape(shape)
-
-                // Layer 3: Delicate outer refractive contour
-                shape
-                    .inset(by: 0.3)
-                    .stroke(
-                        Color.black.opacity(rim.outerContactAlpha),
-                        style: StrokeStyle(lineWidth: 0.6, lineCap: .round, lineJoin: .round)
-                    )
-            } else {
-                shape
-                    .fill(
-                        LinearGradient(
-                            colors: NocturnalGlassPalette.obsidianBodyColors(opacity: 0.95),
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .overlay(
-                        shape
-                            .inset(by: 0.35)
-                            .stroke(
-                                Color.white.opacity(0.14),
-                                style: StrokeStyle(lineWidth: 0.75, lineCap: .round, lineJoin: .round)
-                            )
-                    )
-            }
+            iRingRoundedGlassSurface(
+                cornerRadius: capsuleCornerRadius,
+                theme: coordinator.settings.dynamicIslandTheme,
+                glassOpacity: coordinator.settings.clampedGlassOpacity,
+                isCompanion: false
+            )
 
             // One-shot diagonal specular glint sweeping across the rim on teleport arrival
             if state.arrivalSweepActive {
@@ -1848,32 +2074,5 @@ private struct CursorIslandView: View {
             }
         }
         .animation(.interactiveSpring(response: 0.16, dampingFraction: 0.78), value: effectiveScale)
-    }
-}
-
-// MARK: - Frosted Backdrop for Liquid Glass Cursor Island on macOS < 26
-
-private struct CursorIslandGlassBackdrop: NSViewRepresentable {
-    let cornerRadius: CGFloat
-    let material: NSVisualEffectView.Material
-    let blurAlpha: CGFloat
-
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = material
-        view.blendingMode = .behindWindow
-        view.state = .active
-        view.alphaValue = blurAlpha
-        view.wantsLayer = true
-        view.layer?.cornerRadius = cornerRadius
-        view.layer?.cornerCurve = .continuous
-        view.layer?.masksToBounds = true
-        return view
-    }
-
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        nsView.material = material
-        nsView.alphaValue = blurAlpha
-        nsView.layer?.cornerRadius = cornerRadius
     }
 }

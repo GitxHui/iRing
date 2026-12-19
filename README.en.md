@@ -16,10 +16,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.7/iRing-v0.1.0-beta.7-macOS-arm64.dmg"><img src="docs/media/btn-download-en.svg" alt="Download the Mac beta (.dmg)" /></a>
+  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.8/iRing-v0.1.0-beta.8-macOS-arm64.dmg"><img src="docs/media/btn-download-en.svg" alt="Download the Mac beta (.dmg)" /></a>
   <br />
-  <a href="https://gitxhui.github.io/iRing/?lang=en">Website</a> | <a href="#install">Homebrew</a> | <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.7/iRing-v0.1.0-beta.7-macOS-arm64.zip">ZIP</a><br />
-  <sub>Free public beta | macOS 15+ | Apple silicon | <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.7">Beta 7 release notes</a></sub>
+  <a href="https://gitxhui.github.io/iRing/?lang=en">Website</a> | <a href="#install">Homebrew</a> | <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.8/iRing-v0.1.0-beta.8-macOS-arm64.zip">ZIP</a><br />
+  <sub>Free public beta | macOS 15+ | Apple silicon | <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.8">Beta 8 release notes</a></sub>
 </p>
 
 <p align="center">
@@ -138,7 +138,7 @@ Tile windows effortlessly with just a drag:
 
 ## Quick start
 
-1. [Download iRing Beta 7](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.7/iRing-v0.1.0-beta.7-macOS-arm64.dmg) and drag **iRing.app** into **Applications**.
+1. [Download iRing Beta 8](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.8/iRing-v0.1.0-beta.8-macOS-arm64.dmg) and drag **iRing.app** into **Applications**.
 2. Open iRing, grant Accessibility permission, and run through the 5-layer **floating coach capsule** drills (pre-loaded from your Dock and top Spotlight apps).
 3. Try the three core moves: hold left **⌥** (or **middle mouse button**) for Loop Ring, press **`⌥ + Space`** for Cursor Island, and push a dragged window into the menu bar for the **Liquid Glass Top Snap Bar and double-click full-screen restore**.
 
@@ -243,8 +243,8 @@ Tile windows effortlessly with just a drag:
 
 ## Install
 
-- **Manual install.** Download from the [website](https://gitxhui.github.io/iRing/?lang=en) or get the [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.7/iRing-v0.1.0-beta.7-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.7/iRing-v0.1.0-beta.7-macOS-arm64.zip) directly. Drag **iRing.app** to **Applications**.
-- **Homebrew.** Install the same beta from the project's [tap](https://github.com/GitxHui/homebrew-tap).
+- **Manual install.** Download from the [website](https://gitxhui.github.io/iRing/?lang=en) or get the [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.8/iRing-v0.1.0-beta.8-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.8/iRing-v0.1.0-beta.8-macOS-arm64.zip) directly. Drag **iRing.app** to **Applications**.
+- **Homebrew.** Install the beta from the project's [tap](https://github.com/GitxHui/homebrew-tap).
 
 ```sh
 brew install --cask gitxhui/tap/iring
@@ -253,7 +253,7 @@ brew install --cask gitxhui/tap/iring
 Open iRing and enable it in **System Settings → Privacy &amp; Security → Accessibility**.
 
 > [!NOTE]
-> The beta is ad hoc signed and has yet to be notarized by Apple. If macOS blocks the first launch, first check the download against the SHA-256 checksum on the [release page](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.7). For a verified copy, run the following command and reopen the app.
+> The beta is ad hoc signed and has yet to be notarized by Apple. If macOS blocks the first launch, first check the download against the SHA-256 checksum on the [release page](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.8). For a verified copy, run the following command and reopen the app.
 >
 > ```bash
 > xattr -cr /Applications/iRing.app

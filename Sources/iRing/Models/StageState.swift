@@ -1594,6 +1594,8 @@ public struct StageSettings: Codable, Equatable, Sendable {
     }
     public var radialMaxAppCount: Int = 10
     public var ignoredRunningBundleIDs: [String] = []
+    public var excludedAppBundleIDs: [String] = []
+    public var autoCheckForUpdates: Bool = true
     public var indicatorStyle: IndicatorStyle = .dot
     public var indicatorColor: IndicatorColorPreset = .classic
     public var indicatorSize: Double = 4.5
@@ -1863,6 +1865,24 @@ public struct StageSettings: Codable, Equatable, Sendable {
 
     /// Composes the Dynamic Island sections from pinned Island apps (`pinInIsland`) and live transient running apps.
     /// Pinned Island apps preserve their exact fixed user order and never jump when apps launch or quit.
+    public static let recommendedExcludedApps: [(bundleID: String, displayName: String)] = [
+        ("com.figma.Desktop", "Figma"),
+        ("org.blenderfoundation.blender", "Blender"),
+        ("tv.parsec.www", "Parsec"),
+        ("com.moonlight-stream.Moonlight", "Moonlight"),
+        ("com.parallels.desktop.console", "Parallels Desktop"),
+        ("com.vmware.fusion", "VMware Fusion")
+    ]
+
+    public static func isAppExcluded(bundleID: String?, excludedBundleIDs: [String]) -> Bool {
+        guard let raw = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              raw != "com.iring.mac"
+        else { return false }
+        let lowered = raw.lowercased()
+        return excludedBundleIDs.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lowered }
+    }
+
     public static func composeIslandApps(
         pinnedApps: [StageAppItem],
         runningRegularApps: [StageAppItem],
@@ -2085,6 +2105,102 @@ public struct StageSettings: Codable, Equatable, Sendable {
                 outerContactAlpha: 0.24 - f * 0.12
             )
         }
+    }
+
+    public struct GlassSurfaceResolvedMetrics: Equatable, Sendable {
+        public let usesBlurBackdrop: Bool
+        public let isOpaqueFallback: Bool
+        public let clearBlurOpacity: Double
+        public let regularBlurOpacity: Double
+        public let legacyBlurAlpha: Double
+        public let lightVeilTop: Double
+        public let lightVeilMid: Double
+        public let lightVeilBottom: Double
+        public let darkTintVeil: Double
+        public let outerBorderOpacity: Double
+        public let outerBorderWidth: Double
+        public let bevelPeakAlpha: Double
+        public let bevelMidAlpha: Double
+        public let bevelWidth: Double
+        public let bevelBlur: Double
+        public let specularPeakAlpha: Double
+        public let specularMidAlpha: Double
+    }
+
+    public static func resolvedGlassSurfaceMetrics(
+        theme: DynamicIslandTheme,
+        frost: Double,
+        isDark: Bool,
+        isCompanion: Bool = false,
+        reduceTransparency: Bool = false,
+        increaseContrast: Bool = false
+    ) -> GlassSurfaceResolvedMetrics {
+        let clampedFrost = min(1.0, max(0.0, frost))
+        let layers = glassLayerOpacities(forFrost: clampedFrost)
+        let rim = glassRimMetrics(forFrost: clampedFrost, isDark: isDark)
+
+        if theme == .obsidian {
+            let borderAlpha = increaseContrast ? 0.34 : (reduceTransparency ? 0.22 : 0.14)
+            let borderWidth = increaseContrast ? 1.15 : 0.75
+            return GlassSurfaceResolvedMetrics(
+                usesBlurBackdrop: false,
+                isOpaqueFallback: true,
+                clearBlurOpacity: 0,
+                regularBlurOpacity: 0,
+                legacyBlurAlpha: 0,
+                lightVeilTop: 0,
+                lightVeilMid: 0,
+                lightVeilBottom: 0,
+                darkTintVeil: 0,
+                outerBorderOpacity: borderAlpha,
+                outerBorderWidth: borderWidth,
+                bevelPeakAlpha: 0,
+                bevelMidAlpha: 0,
+                bevelWidth: 0,
+                bevelBlur: 0,
+                specularPeakAlpha: 0,
+                specularMidAlpha: 0
+            )
+        }
+
+        let usesBlur = !reduceTransparency
+        let contrastBoost = increaseContrast ? 0.10 : 0.0
+        let companionLightLift = isCompanion ? 0.12 : 0.0
+        let companionDarkLift = isCompanion ? 0.08 : 0.0
+
+        let lightTop = min(0.92, (isCompanion ? 0.26 : 0.14) + layers.tintVeil * 0.46 + companionLightLift * 0.25 + contrastBoost)
+        let lightMid = min(0.86, (isCompanion ? 0.16 : 0.05) + layers.tintVeil * 0.28 + companionLightLift * 0.25 + contrastBoost)
+        let lightBottom = min(0.90, (isCompanion ? 0.22 : 0.11) + layers.tintVeil * 0.36 + companionLightLift * 0.25 + contrastBoost)
+        let darkVeil = min(0.92, layers.tintVeil + companionDarkLift + contrastBoost)
+
+        let outerAlpha: Double = if increaseContrast {
+            isDark ? 0.38 : 0.28
+        } else if reduceTransparency {
+            isDark ? 0.24 : 0.18
+        } else {
+            rim.outerContactAlpha
+        }
+        let outerWidth = increaseContrast ? 1.15 : (reduceTransparency ? 0.9 : 0.6)
+
+        return GlassSurfaceResolvedMetrics(
+            usesBlurBackdrop: usesBlur,
+            isOpaqueFallback: reduceTransparency,
+            clearBlurOpacity: usesBlur ? layers.clearBlur : 0,
+            regularBlurOpacity: usesBlur ? layers.regularBlur : 0,
+            legacyBlurAlpha: usesBlur ? (layers.clearBlur * 0.55 + layers.regularBlur * 0.45) : 0,
+            lightVeilTop: lightTop,
+            lightVeilMid: lightMid,
+            lightVeilBottom: lightBottom,
+            darkTintVeil: darkVeil,
+            outerBorderOpacity: outerAlpha,
+            outerBorderWidth: outerWidth,
+            bevelPeakAlpha: rim.bevelPeakAlpha,
+            bevelMidAlpha: rim.bevelMidAlpha,
+            bevelWidth: rim.bevelWidth,
+            bevelBlur: rim.bevelBlur,
+            specularPeakAlpha: rim.specularPeakAlpha,
+            specularMidAlpha: rim.specularMidAlpha
+        )
     }
 
     public mutating func syncLegacyMultiScreenPolicy() {
@@ -2358,6 +2474,8 @@ public struct StageSettings: Codable, Equatable, Sendable {
         let decodedMaxRing = try c.decodeIfPresent(Int.self, forKey: .radialMaxAppCount) ?? 10
         self.radialMaxAppCount = min(16, max(6, decodedMaxRing))
         self.ignoredRunningBundleIDs = try c.decodeIfPresent([String].self, forKey: .ignoredRunningBundleIDs) ?? []
+        self.excludedAppBundleIDs = try c.decodeIfPresent([String].self, forKey: .excludedAppBundleIDs) ?? []
+        self.autoCheckForUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckForUpdates) ?? true
         self.indicatorStyle = try c.decodeIfPresent(IndicatorStyle.self, forKey: .indicatorStyle) ?? .dot
         self.indicatorColor = try c.decodeIfPresent(IndicatorColorPreset.self, forKey: .indicatorColor) ?? .classic
         self.indicatorSize = try c.decodeIfPresent(Double.self, forKey: .indicatorSize) ?? 4.5

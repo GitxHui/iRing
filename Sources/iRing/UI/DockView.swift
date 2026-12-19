@@ -48,6 +48,8 @@ struct DockCellCentersKey: PreferenceKey {
 /// Focused Dock host rendering the notch-aware Dynamic Island (or EmptyView in Loop-only radial mode).
 public struct DockView: View {
     @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.accessibilityReduceTransparency) private var envReduceTransparency
+    @Environment(\.colorSchemeContrast) private var envContrast
     @ObservedObject var coordinator: StageCoordinator
     @ObservedObject var interactionState: DockInteractionState
     let currentDockSize: () -> CGSize
@@ -57,6 +59,7 @@ public struct DockView: View {
     let onBeginIconDrag: (StageAppItem, CGPoint) -> Void
     let onUpdateIconDrag: (CGPoint) -> Void
     let onEndIconDrag: (CGPoint) -> Void
+    var onSelectWindowOverride: ((StageAppItem) -> Bool)? = nil
 
     @Namespace private var glassSelectionNS
     @State private var hoveredBundleID: String?
@@ -275,124 +278,127 @@ public struct DockView: View {
         .allowsHitTesting(false)
     }
 
-    private func glassMaterial(for style: AppleGlassStyle) -> NSVisualEffectView.Material {
-        switch style {
-        case .clear: return .underWindowBackground
-        case .regular: return .hudWindow
-        case .frosted: return .menu
-        }
-    }
-
-    private func glassRimAngularGradient(peak: Double, mid: Double) -> AngularGradient {
-        AngularGradient(
-            gradient: Gradient(stops: [
-                .init(color: Color.white.opacity(mid), location: 0.00),
-                .init(color: Color.white.opacity(peak * 0.92), location: 0.125),
-                .init(color: Color.white.opacity(mid), location: 0.25),
-                .init(color: Color.white.opacity(peak * 0.72), location: 0.375),
-                .init(color: Color.white.opacity(mid * 1.1), location: 0.50),
-                .init(color: Color.white.opacity(peak), location: 0.625),
-                .init(color: Color.white.opacity(mid), location: 0.75),
-                .init(color: Color.white.opacity(peak * 0.78), location: 0.875),
-                .init(color: Color.white.opacity(mid), location: 1.00)
-            ]),
-            center: .center
-        )
-    }
-
     @ViewBuilder
     private func islandBackground(topFlare: CGFloat, bottomRadius: CGFloat, progress: CGFloat) -> some View {
         let t = Double(min(1, max(0, progress)))
         let shape = DynamicIslandShape(topFlare: topFlare, bottomRadius: bottomRadius, edge: islandEdge)
         let openRim = DynamicIslandShape(topFlare: topFlare, bottomRadius: bottomRadius, edge: islandEdge, closeAttachedEdge: false)
+        let reduceTransparency = envReduceTransparency || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let increaseContrast = (envContrast == .increased) || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        let isDark = !isAppleGlassIsland || (systemColorScheme == .dark)
+        let m = StageSettings.resolvedGlassSurfaceMetrics(
+            theme: coordinator.settings.dynamicIslandTheme,
+            frost: coordinator.settings.clampedGlassOpacity,
+            isDark: isDark,
+            isCompanion: false,
+            reduceTransparency: reduceTransparency,
+            increaseContrast: increaseContrast
+        )
+
         if isAppleGlassIsland {
-            let isDark = systemColorScheme == .dark
-            let frost = coordinator.settings.clampedGlassOpacity
-            let layers = StageSettings.glassLayerOpacities(forFrost: frost)
-            let rim = StageSettings.glassRimMetrics(forFrost: frost, isDark: isDark)
-            let bodySheenColors: [Color] = isDark
-                ? NocturnalGlassPalette.glassBodySheenColors(tintVeil: layers.tintVeil)
-                : [
-                    Color.white.opacity(0.14 + layers.tintVeil * 0.48),
-                    Color.white.opacity(0.05 + layers.tintVeil * 0.28),
-                    Color.white.opacity(0.11 + layers.tintVeil * 0.36)
-                ]
-
-            ZStack {
-                if #available(macOS 26.0, *) {
-                    if layers.clearBlur > 0.005 {
-                        Color.clear
-                            .glassEffect(.clear, in: shape)
-                            .opacity(layers.clearBlur)
-                    }
-                    if layers.regularBlur > 0.005 {
-                        Color.clear
-                            .glassEffect(.regular, in: shape)
-                            .opacity(layers.regularBlur)
-                    }
-                } else if layers.clearBlur > 0.005 {
-                    let material = glassMaterial(for: StageSettings.derivedGlassStyle(forOpacity: frost))
-                    let blurAlpha = CGFloat(layers.clearBlur * 0.55 + layers.regularBlur * 0.45)
-                    IslandFrostedBackdrop(
-                        topFlare: topFlare,
-                        bottomRadius: bottomRadius,
-                        edge: islandEdge,
-                        material: material,
-                        blurAlpha: blurAlpha
-                    )
-                }
-
-                // Optical glass sheen + progressive milky tint
+            if m.isOpaqueFallback {
                 shape
-                    .fill(
-                        LinearGradient(
-                            colors: bodySheenColors,
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+                    .fill(iRingDesignTokens.cardSurface(dark: isDark).opacity(0.97))
+                    .overlay(
+                        openRim
+                            .inset(by: 0.5)
+                            .stroke(iRingDesignTokens.topCatchLight(dark: isDark), lineWidth: 0.8)
+                    )
+                    .overlay(
+                        openRim
+                            .inset(by: 0.3)
+                            .stroke(
+                                (isDark ? Color.white : Color.black).opacity(m.outerBorderOpacity),
+                                style: StrokeStyle(lineWidth: m.outerBorderWidth, lineCap: .round, lineJoin: .round)
+                            )
+                    )
+            } else {
+                let frost = coordinator.settings.clampedGlassOpacity
+                let bodySheenColors: [Color] = isDark
+                    ? NocturnalGlassPalette.glassBodySheenColors(tintVeil: m.darkTintVeil)
+                    : [
+                        Color.white.opacity(m.lightVeilTop),
+                        Color.white.opacity(m.lightVeilMid),
+                        Color.white.opacity(m.lightVeilBottom)
+                    ]
+
+                ZStack {
+                    if #available(macOS 26.0, *) {
+                        if m.clearBlurOpacity > 0.005 {
+                            Color.clear
+                                .glassEffect(.clear, in: shape)
+                                .opacity(m.clearBlurOpacity)
+                        }
+                        if m.regularBlurOpacity > 0.005 {
+                            Color.clear
+                                .glassEffect(.regular, in: shape)
+                                .opacity(m.regularBlurOpacity)
+                        }
+                    } else if m.clearBlurOpacity > 0.005 {
+                        let material = iRingDesignTokens.legacyVisualEffectMaterial(
+                            for: StageSettings.derivedGlassStyle(forOpacity: frost)
                         )
-                    )
+                        IslandFrostedBackdrop(
+                            topFlare: topFlare,
+                            bottomRadius: bottomRadius,
+                            edge: islandEdge,
+                            material: material,
+                            blurAlpha: CGFloat(m.legacyBlurAlpha)
+                        )
+                    }
 
-                // Layer 1: Soft inner glass-wall depth band (blurred strictly inside shape)
-                openRim
-                    .inset(by: 1.3)
-                    .stroke(
-                        isDark
-                            ? NocturnalGlassPalette.rimAngularGradient(peak: rim.bevelPeakAlpha, mid: rim.bevelMidAlpha)
-                            : glassRimAngularGradient(peak: rim.bevelPeakAlpha, mid: rim.bevelMidAlpha),
-                        style: StrokeStyle(lineWidth: rim.bevelWidth, lineCap: .round, lineJoin: .round)
-                    )
-                    .blur(radius: rim.bevelBlur)
-                    .clipShape(shape)
+                    // Optical glass sheen + progressive milky tint
+                    shape
+                        .fill(
+                            LinearGradient(
+                                colors: bodySheenColors,
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
 
-                // Layer 2: Directional curved-corner specular catch-lights (adapts with clarity slider)
-                openRim
-                    .inset(by: 0.75)
-                    .stroke(
-                        isDark
-                            ? NocturnalGlassPalette.rimAngularGradient(peak: rim.specularPeakAlpha, mid: rim.specularMidAlpha)
-                            : glassRimAngularGradient(peak: rim.specularPeakAlpha, mid: rim.specularMidAlpha),
-                        style: StrokeStyle(lineWidth: 1.05, lineCap: .round, lineJoin: .round)
-                    )
-                    .clipShape(shape)
+                    // Layer 1: Soft inner glass-wall depth band (blurred strictly inside shape)
+                    openRim
+                        .inset(by: 1.3)
+                        .stroke(
+                            isDark
+                                ? NocturnalGlassPalette.rimAngularGradient(peak: m.bevelPeakAlpha, mid: m.bevelMidAlpha)
+                                : iRingDesignTokens.lightGlassRimAngularGradient(peak: m.bevelPeakAlpha, mid: m.bevelMidAlpha),
+                            style: StrokeStyle(lineWidth: m.bevelWidth, lineCap: .round, lineJoin: .round)
+                        )
+                        .blur(radius: m.bevelBlur)
+                        .clipShape(shape)
 
-                // Layer 3: Delicate outer dark-glass refractive contour (adapts with clarity slider)
-                openRim
-                    .inset(by: 0.3)
-                    .stroke(
-                        Color.black.opacity(rim.outerContactAlpha),
-                        style: StrokeStyle(lineWidth: 0.6, lineCap: .round, lineJoin: .round)
-                    )
+                    // Layer 2: Directional curved-corner specular catch-lights (adapts with clarity slider)
+                    openRim
+                        .inset(by: 0.75)
+                        .stroke(
+                            isDark
+                                ? NocturnalGlassPalette.rimAngularGradient(peak: m.specularPeakAlpha, mid: m.specularMidAlpha)
+                                : iRingDesignTokens.lightGlassRimAngularGradient(peak: m.specularPeakAlpha, mid: m.specularMidAlpha),
+                            style: StrokeStyle(lineWidth: 1.05, lineCap: .round, lineJoin: .round)
+                        )
+                        .clipShape(shape)
+
+                    // Layer 3: Delicate outer refractive contour (adapts with clarity & contrast)
+                    openRim
+                        .inset(by: 0.3)
+                        .stroke(
+                            (increaseContrast && isDark ? Color.white : Color.black).opacity(m.outerBorderOpacity),
+                            style: StrokeStyle(lineWidth: m.outerBorderWidth, lineCap: .round, lineJoin: .round)
+                        )
+                }
             }
         } else {
             // Interpolate everything with progress so rim never pops at a threshold.
             let isNotchTop = (islandEdge == .top && coordinator.screenHasNotch)
             let isCollapsedNotch = isNotchTop && t < 0.08
-            let rimAlpha = isNotchTop ? 0.14 * min(1, t * 2.5) : 0.14
+            let rimAlpha = isNotchTop ? m.outerBorderOpacity * min(1, t * 2.5) : m.outerBorderOpacity
             let obsidianFill: AnyShapeStyle = isCollapsedNotch
                 ? AnyShapeStyle(Color.black)
                 : AnyShapeStyle(
                     LinearGradient(
-                        colors: NocturnalGlassPalette.obsidianBodyColors(opacity: 0.95),
+                        colors: NocturnalGlassPalette.obsidianBodyColors(opacity: reduceTransparency ? 0.99 : 0.95),
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
@@ -404,7 +410,7 @@ public struct DockView: View {
                         .inset(by: 0.35)
                         .stroke(
                             Color.white.opacity(rimAlpha),
-                            style: StrokeStyle(lineWidth: 0.75, lineCap: .round, lineJoin: .round)
+                            style: StrokeStyle(lineWidth: m.outerBorderWidth, lineCap: .round, lineJoin: .round)
                         )
                 )
         }
@@ -845,6 +851,9 @@ public struct DockView: View {
             bounceTrigger: (coordinator.lastSwitchedBundleID == item.bundleIdentifier) ? coordinator.switchBounceTick : 0,
             glassNamespace: glassSelectionNS,
             onClick: { isCmd, isOpt in
+                if !isCmd, !isOpt, onSelectWindowOverride?(item) == true {
+                    return
+                }
                 let sourceIconRect: CGRect? = {
                     let panelFrame = currentPanelFrameAppKit()
                     guard panelFrame.width > 1,
@@ -1064,6 +1073,9 @@ struct DockAppIconCell: View {
             parts.append(runtime.memoryMB > 0
                 ? L10n.t("运行中 \(runtime.memoryMB) MB", "Running \(runtime.memoryMB) MB")
                 : L10n.t("运行中", "Running"))
+            if runtime.windowCount >= 2 {
+                parts.append(L10n.t("\(runtime.windowCount) 个窗口", "\(runtime.windowCount) windows"))
+            }
         } else {
             parts.append(L10n.t("未运行（点击启动）", "Not Running (Click to Launch)"))
         }
@@ -1288,6 +1300,7 @@ struct DockAppIconCell: View {
         let activeW = min(14, max(10, iconSize * 0.26))
         let activeH = max(3.0, min(3.8, adaptiveIndicatorSize * 0.74))
         let shouldShow = style != .hidden && (isPrimaryActive || runtime.isRunning || isLaunching || settings.showInactiveIndicator)
+        let isMultiWindow = runtime.isRunning && runtime.windowCount >= 2 && !isLaunching
 
         if shouldShow {
             let fillColor = resolvedIndicatorColor
@@ -1304,20 +1317,66 @@ struct DockAppIconCell: View {
                 : fillColor.opacity(runtime.isRunning ? 0.30 : 0.0)
             let haloRadius: CGFloat = isPrimaryActive ? 3.5 : (runtime.isRunning ? 1.5 : 0)
 
-            Capsule()
-                .fill(fillColor)
-                .overlay(
-                    Capsule()
-                        .strokeBorder(Color.white.opacity(isPrimaryActive ? 0.35 : 0.0), lineWidth: 0.5)
-                )
-                .frame(width: indW, height: indH)
-                .shadow(color: haloColor, radius: haloRadius)
-                .animation(
-                    settings.islandAnimationSpeed.isInstant
-                        ? nil
-                        : .spring(response: max(0.08, 0.26 * settings.islandAnimationSpeed.springScale), dampingFraction: 0.78),
-                    value: isPrimaryActive
-                )
+            if isMultiWindow {
+                let compactPrimaryW = max(7, activeW * 0.68)
+                let dotDiameter = isPrimaryActive ? activeH : max(3.2, baseSize * 0.88)
+                if verticalOrientation {
+                    VStack(spacing: 2.5) {
+                        Capsule()
+                            .fill(fillColor)
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(Color.white.opacity(isPrimaryActive ? 0.35 : 0.0), lineWidth: 0.5)
+                            )
+                            .frame(width: isPrimaryActive ? activeH : dotDiameter, height: isPrimaryActive ? compactPrimaryW : dotDiameter)
+                        Circle()
+                            .fill(fillColor.opacity(isPrimaryActive ? 0.78 : 0.92))
+                            .frame(width: dotDiameter, height: dotDiameter)
+                    }
+                    .shadow(color: haloColor, radius: haloRadius)
+                    .animation(
+                        settings.islandAnimationSpeed.isInstant
+                            ? nil
+                            : .spring(response: max(0.08, 0.26 * settings.islandAnimationSpeed.springScale), dampingFraction: 0.78),
+                        value: isPrimaryActive
+                    )
+                } else {
+                    HStack(spacing: 2.5) {
+                        Capsule()
+                            .fill(fillColor)
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(Color.white.opacity(isPrimaryActive ? 0.35 : 0.0), lineWidth: 0.5)
+                            )
+                            .frame(width: isPrimaryActive ? compactPrimaryW : dotDiameter, height: isPrimaryActive ? activeH : dotDiameter)
+                        Circle()
+                            .fill(fillColor.opacity(isPrimaryActive ? 0.78 : 0.92))
+                            .frame(width: dotDiameter, height: dotDiameter)
+                    }
+                    .shadow(color: haloColor, radius: haloRadius)
+                    .animation(
+                        settings.islandAnimationSpeed.isInstant
+                            ? nil
+                            : .spring(response: max(0.08, 0.26 * settings.islandAnimationSpeed.springScale), dampingFraction: 0.78),
+                        value: isPrimaryActive
+                    )
+                }
+            } else {
+                Capsule()
+                    .fill(fillColor)
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.white.opacity(isPrimaryActive ? 0.35 : 0.0), lineWidth: 0.5)
+                    )
+                    .frame(width: indW, height: indH)
+                    .shadow(color: haloColor, radius: haloRadius)
+                    .animation(
+                        settings.islandAnimationSpeed.isInstant
+                            ? nil
+                            : .spring(response: max(0.08, 0.26 * settings.islandAnimationSpeed.springScale), dampingFraction: 0.78),
+                        value: isPrimaryActive
+                    )
+            }
         } else {
             Color.clear.frame(
                 width: verticalOrientation ? baseSize : 1,

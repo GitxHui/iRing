@@ -103,6 +103,8 @@ public final class DockPanelController: NSObject {
     private var onboardingEdgeShowcasePanel: NSPanel?
     private var onboardingEdgeShowcaseDelayWork: DispatchWorkItem?
     private var islandDragController: IslandDragSplitController!
+    private let windowStrip: IslandWindowStripController
+    private var hoveredEdgeAppBundleID: String? = nil
     nonisolated(unsafe) private var scrollEventMonitor: Any?
     nonisolated(unsafe) private var localMouseMonitor: Any?
     nonisolated(unsafe) private var globalMouseMonitor: Any?
@@ -165,18 +167,98 @@ public final class DockPanelController: NSObject {
         let initialRect = NSRect(x: 16, y: 200, width: coordinator.settings.dockWidth, height: 480)
         self.panel = StageDockPanel(contentRect: initialRect)
         self.islandDragController = IslandDragSplitController(coordinator: coordinator, interactionState: interactionState)
+        self.windowStrip = IslandWindowStripController(coordinator: coordinator)
         super.init()
 
         self.islandDragController.onDragFinished = { [weak self] in
-            self?.processPointerLocation()
+            guard let self else { return }
+            self.windowStrip.finishCardDragAndHide()
+            self.processPointerLocation()
         }
+        setupWindowStripController()
         setupGlassContent()
         bindCoordinatorCallbacks()
         applyWindowLevel(isTopDynamicIsland: coordinator.settings.dockShape == .dynamicIsland && coordinator.settings.islandPosition == .top)
-        installScrollWheelMonitor()
-        installMouseTrackingMonitors()
+        let attachMonitors = StageCoordinator.shouldAttachEdgeIslandMouseMonitors(
+            dockShape: coordinator.settings.dockShape,
+            isStageHidden: coordinator.isStageHidden,
+            isDisplayAsleep: coordinator.isDisplayAsleep
+        )
+        setMouseTrackingMonitorsActive(coordinator.isAccessibilityTrusted && attachMonitors)
         installMenuTrackingObservers()
         installScreenParametersObserver()
+    }
+
+    private func setupWindowStripController() {
+        windowStrip.onFocusWindow = { [weak self] app, win, ax in
+            guard let self else { return }
+            if !self.coordinator.settings.dynamicIslandPinned {
+                self.coordinator.setDynamicIslandExpanded(false)
+            }
+            self.windowStrip.hide(animated: true, force: true)
+            self.coordinator.focusSpecificWindow(
+                bundleID: app.bundleIdentifier,
+                pid: win.pid,
+                window: ax,
+                fallbackFrameQuartz: win.frameQuartz
+            )
+        }
+        windowStrip.onCloseWindow = { [weak self] app, win, ax in
+            guard let self else { return }
+            self.playWindowCloseFeedback()
+            self.coordinator.closeSpecificWindow(
+                bundleID: app.bundleIdentifier,
+                pid: win.pid,
+                window: ax,
+                fallbackFrameQuartz: win.frameQuartz
+            )
+        }
+        windowStrip.onBeginWindowDrag = { [weak self] app, win, ax, mouseAppKit in
+            guard let self else { return }
+            self.dismissOnboardingEdgeIslandShowcaseOverlay()
+            let target = IslandDragTargetWindow(
+                pid: win.pid,
+                axWindow: ax,
+                fallbackFrameQuartz: win.frameQuartz.isEmpty ? nil : win.frameQuartz,
+                title: win.displayTitle
+            )
+            self.islandDragController.beginDrag(
+                item: app,
+                startMouseAppKit: mouseAppKit,
+                islandFrameAppKit: self.currentBackgroundFrame,
+                panelFrameAppKit: self.currentVisibleFrame,
+                islandEdge: self.coordinator.settings.islandPosition,
+                targetWindow: target
+            )
+        }
+        windowStrip.onUpdateWindowDrag = { [weak self] mouseAppKit in
+            guard let self else { return }
+            self.islandDragController.updateDrag(
+                mouseAppKit: mouseAppKit,
+                islandFrameAppKit: self.currentBackgroundFrame,
+                panelFrameAppKit: self.currentVisibleFrame
+            )
+        }
+        windowStrip.onEndWindowDrag = { [weak self] mouseAppKit in
+            self?.islandDragController.endDrag(mouseAppKit: mouseAppKit)
+        }
+    }
+
+    private func playWindowCloseFeedback() {
+        if coordinator.settings.cursorIslandSoundEffects {
+            let dockPoofPath = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/dock/poof item off dock.aif"
+            let path = FileManager.default.fileExists(atPath: dockPoofPath)
+                ? dockPoofPath
+                : "/System/Library/Sounds/Blow.aiff"
+            if FileManager.default.fileExists(atPath: path),
+               let sound = NSSound(contentsOfFile: path, byReference: true) {
+                sound.volume = path.contains("poof") ? 0.65 : 0.35
+                sound.play()
+            }
+        }
+        if coordinator.settings.radialHapticsEnabled {
+            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+        }
     }
 
     private func installScreenParametersObserver() {
@@ -248,12 +330,26 @@ public final class DockPanelController: NSObject {
                 onBeginIconDrag: { [weak self] item, mouseAppKit in
                     guard let self else { return }
                     self.dismissOnboardingEdgeIslandShowcaseOverlay()
+                    let selectedWin = self.windowStrip.activeHighlightedWindow()
+                    let targetWindow: IslandDragTargetWindow? = if let selectedWin,
+                                                                   selectedWin.item.bundleID == item.bundleIdentifier {
+                        IslandDragTargetWindow(
+                            pid: selectedWin.item.pid,
+                            axWindow: selectedWin.axElement,
+                            fallbackFrameQuartz: selectedWin.item.frameQuartz.isEmpty ? nil : selectedWin.item.frameQuartz,
+                            title: selectedWin.item.displayTitle
+                        )
+                    } else {
+                        nil
+                    }
+                    self.windowStrip.hide(animated: false, force: true)
                     self.islandDragController.beginDrag(
                         item: item,
                         startMouseAppKit: mouseAppKit,
                         islandFrameAppKit: self.currentBackgroundFrame,
                         panelFrameAppKit: self.currentVisibleFrame,
-                        islandEdge: self.coordinator.settings.islandPosition
+                        islandEdge: self.coordinator.settings.islandPosition,
+                        targetWindow: targetWindow
                     )
                 },
                 onUpdateIconDrag: { [weak self] mouseAppKit in
@@ -266,6 +362,23 @@ public final class DockPanelController: NSObject {
                 },
                 onEndIconDrag: { [weak self] mouseAppKit in
                     self?.islandDragController.endDrag(mouseAppKit: mouseAppKit)
+                },
+                onSelectWindowOverride: { [weak self] item in
+                    guard let self,
+                          let selectedWin = self.windowStrip.activeHighlightedWindow(),
+                          selectedWin.item.bundleID == item.bundleIdentifier
+                    else { return false }
+                    self.windowStrip.hide(animated: true, force: true)
+                    if !self.coordinator.settings.dynamicIslandPinned {
+                        self.coordinator.setDynamicIslandExpanded(false)
+                    }
+                    self.coordinator.focusSpecificWindow(
+                        bundleID: item.bundleIdentifier,
+                        pid: selectedWin.item.pid,
+                        window: selectedWin.axElement,
+                        fallbackFrameQuartz: selectedWin.item.frameQuartz
+                    )
+                    return true
                 }
             )
         )
@@ -314,9 +427,14 @@ public final class DockPanelController: NSObject {
                 self.panel.alphaValue = 1.0
                 self.panel.orderFrontRegardless()
             } else {
+                self.windowStrip.hide(animated: false, force: true)
                 self.finishSpringImmediately()
                 self.panel.orderOut(nil)
             }
+        }
+
+        coordinator.onEdgeIslandMonitorActiveShouldChange = { [weak self] active in
+            self?.setMouseTrackingMonitorsActive(active)
         }
 
         coordinator.onDockZOrderShouldUpdate = { [weak self] mode in
@@ -343,6 +461,7 @@ public final class DockPanelController: NSObject {
                     self.panel.order(.below, relativeTo: winNum)
                 }
             case .hidden:
+                self.windowStrip.hide(animated: false, force: true)
                 self.finishSpringImmediately()
                 self.panel.orderOut(nil)
             }
@@ -712,22 +831,76 @@ public final class DockPanelController: NSObject {
 
     // MARK: - Pointer Tracking (Wave Magnification, Dynamic Island Hover & Auto-Hide Edge Peek)
 
-    private func installMouseTrackingMonitors() {
-        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
-            self?.processPointerLocation()
-            return event
-        }
-        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
-            if Thread.isMainThread {
-                MainActor.assumeIsolated {
+    private func setMouseTrackingMonitorsActive(_ active: Bool) {
+        if active {
+            if localMouseMonitor == nil {
+                localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
                     self?.processPointerLocation()
-                }
-            } else {
-                DispatchQueue.main.async {
-                    self?.processPointerLocation()
+                    return event
                 }
             }
+            if globalMouseMonitor == nil {
+                globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
+                    if Thread.isMainThread {
+                        MainActor.assumeIsolated {
+                            self?.processPointerLocation()
+                        }
+                    } else {
+                        DispatchQueue.main.async {
+                            self?.processPointerLocation()
+                        }
+                    }
+                }
+            }
+            if scrollEventMonitor == nil {
+                installScrollWheelMonitor()
+            }
+        } else {
+            if !coordinator.isAccessibilityTrusted { islandDragController.cancelDrag() }
+            windowStrip.hide(animated: false, force: true)
+            hoveredEdgeAppBundleID = nil
+            hoverExitWorkItem?.cancel()
+            hoverExitWorkItem = nil
+            islandExpandWorkItem?.cancel()
+            islandExpandWorkItem = nil
+            islandCollapseWorkItem?.cancel()
+            islandCollapseWorkItem = nil
+            screenFollowWorkItem?.cancel()
+            screenFollowWorkItem = nil
+            interactionState.pointerInPanel = nil
+            if let monitor = localMouseMonitor {
+                NSEvent.removeMonitor(monitor)
+                localMouseMonitor = nil
+            }
+            if let monitor = globalMouseMonitor {
+                NSEvent.removeMonitor(monitor)
+                globalMouseMonitor = nil
+            }
+            if let monitor = scrollEventMonitor {
+                NSEvent.removeMonitor(monitor)
+                scrollEventMonitor = nil
+            }
         }
+    }
+
+    private func edgeAnchorIconRectAppKit(for bundleID: String, frame: CGRect, bgFrame: CGRect) -> CGRect {
+        let iconSz = CGFloat(coordinator.settings.iconSize)
+        let pill = iconSz + 4
+        if let center = interactionState.cellCentersInPanel[bundleID], frame.width > 1 {
+            let cx = frame.minX + center.x
+            let cy = frame.maxY - center.y
+            return CGRect(x: cx - pill * 0.5, y: cy - pill * 0.5, width: pill, height: pill)
+        }
+        return CGRect(x: bgFrame.midX - pill * 0.5, y: bgFrame.midY - pill * 0.5, width: pill, height: pill)
+    }
+
+    private func edgeScreenVisibleFrameAppKit(for bgFrame: CGRect) -> CGRect {
+        let primaryH = DisplayGeometry.primaryScreenHeight()
+        let bgQuartz = CGPoint(x: bgFrame.midX, y: primaryH - bgFrame.midY)
+        return DisplayGeometry.screen(containingQuartzPoint: bgQuartz, screens: DisplayGeometry.allScreens())?.visibleFrameAppKit
+            ?? coordinator.resolvedScreen()?.visibleFrameAppKit
+            ?? NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
     }
 
     private func processPointerLocation() {
@@ -735,6 +908,8 @@ public final class DockPanelController: NSObject {
             if interactionState.pointerInPanel != nil {
                 interactionState.pointerInPanel = nil
             }
+            hoveredEdgeAppBundleID = nil
+            windowStrip.hide(animated: false, force: true)
             return
         }
 
@@ -804,6 +979,18 @@ public final class DockPanelController: NSObject {
         let frame = currentVisibleFrame
         let bgFrame = currentBackgroundFrame
         let isExpandedNow = (coordinator.settings.dockShape != .dynamicIsland) || coordinator.isDynamicIslandExpanded
+        let inStripVisual = !interactionState.isDraggingAppIcon && windowStrip.containsVisualPoint(mouseAppKit)
+        let inStripCorridor = !interactionState.isDraggingAppIcon && windowStrip.isInSafeCorridor(mouseAppKit)
+
+        if inStripVisual {
+            if interactionState.pointerInPanel != nil {
+                interactionState.pointerInPanel = nil
+            }
+            hoverExitWorkItem?.cancel()
+            hoverExitWorkItem = nil
+            coordinator.setDockPointerHovering(true)
+            windowStrip.handlePointerMoved(mouseAppKit: mouseAppKit)
+        }
 
         // 1. Parabolic Magnification Pointer Tracking
         let inPanel = isExpandedNow
@@ -817,7 +1004,7 @@ public final class DockPanelController: NSObject {
             ? bgFrame.insetBy(dx: -8, dy: -8).contains(mouseAppKit)
             : inPanel
 
-        if inPanel {
+        if inPanel && !inStripVisual {
             let localPoint = CGPoint(
                 x: mouseAppKit.x - frame.minX,
                 y: frame.maxY - mouseAppKit.y
@@ -832,11 +1019,11 @@ public final class DockPanelController: NSObject {
             hoverExitWorkItem?.cancel()
             hoverExitWorkItem = nil
             coordinator.setDockPointerHovering(true)
-        } else {
+        } else if !inStripVisual {
             if interactionState.pointerInPanel != nil {
                 interactionState.pointerInPanel = nil
             }
-            if !inMagnificationCatchZone && coordinator.isDockPointerHovering && !mouseButtonsPressed {
+            if !inMagnificationCatchZone && !inStripCorridor && coordinator.isDockPointerHovering && !mouseButtonsPressed {
                 if hoverExitWorkItem == nil {
                     let item = DispatchWorkItem { [weak self] in
                         self?.hoverExitWorkItem = nil
@@ -845,9 +1032,72 @@ public final class DockPanelController: NSObject {
                     hoverExitWorkItem = item
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.26, execute: item)
                 }
-            } else if inMagnificationCatchZone {
+            } else if inMagnificationCatchZone || inStripCorridor {
                 hoverExitWorkItem?.cancel()
                 hoverExitWorkItem = nil
+            }
+        }
+
+        // 1b. Multi-Window Strip Tracking on Expanded Edge Island
+        if isExpandedNow && !interactionState.isDraggingAppIcon && !coordinator.isDraggingDock {
+            if inStripVisual {
+                // Keep current window strip active while pointer interacts with its cards.
+            } else if inPanel {
+                let localX = mouseAppKit.x - frame.minX
+                let localY = frame.maxY - mouseAppKit.y
+                let cellPill = CGFloat(coordinator.settings.iconSize) + 4
+                let appIDs = Set(coordinator.displayedApps.map(\.bundleIdentifier))
+                var bestID: String?
+                var bestDist = CGFloat.greatestFiniteMagnitude
+                for (bid, center) in interactionState.cellCentersInPanel where appIDs.contains(bid) {
+                    let dx = abs(localX - center.x)
+                    let dy = abs(localY - center.y)
+                    if dx <= cellPill * 0.68 && dy <= cellPill * 0.68 {
+                        let d = hypot(dx, dy)
+                        if d < bestDist {
+                            bestDist = d
+                            bestID = bid
+                        }
+                    }
+                }
+                if let stripAppID = windowStrip.activeBundleID,
+                   windowStrip.isVisible,
+                   bestID != stripAppID,
+                   inStripCorridor {
+                    let settledOnOtherCell: Bool = {
+                        guard let otherID = bestID,
+                              let center = interactionState.cellCentersInPanel[otherID]
+                        else { return false }
+                        return hypot(localX - center.x, localY - center.y) <= cellPill * 0.34
+                    }()
+                    if !settledOnOtherCell {
+                        bestID = stripAppID
+                    }
+                }
+                hoveredEdgeAppBundleID = bestID
+                if let hoveredID = bestID,
+                   let item = coordinator.displayedApps.first(where: { $0.bundleIdentifier == hoveredID }),
+                   coordinator.runtimeInfo[hoveredID]?.isRunning == true {
+                    let iconRect = edgeAnchorIconRectAppKit(for: hoveredID, frame: frame, bgFrame: bgFrame)
+                    let screenVis = edgeScreenVisibleFrameAppKit(for: bgFrame)
+                    windowStrip.scheduleShowIfMultiWindow(
+                        for: item,
+                        anchorIconRectAppKit: iconRect,
+                        capsuleFrameAppKit: bgFrame,
+                        screenVisibleAppKit: screenVis,
+                        preferredEdge: coordinator.settings.islandPosition
+                    )
+                } else {
+                    windowStrip.scheduleHide()
+                }
+            } else if !inStripCorridor {
+                hoveredEdgeAppBundleID = nil
+                windowStrip.scheduleHide()
+            }
+        } else {
+            hoveredEdgeAppBundleID = nil
+            if windowStrip.isVisible && !interactionState.isDraggingAppIcon {
+                windowStrip.scheduleHide()
             }
         }
 
@@ -892,7 +1142,7 @@ public final class DockPanelController: NSObject {
                     ? bgFrame.union(targetSpringFrame)
                     : bgFrame
                 let keepOpenRect = combinedFrame.insetBy(dx: -16, dy: -16)
-                if keepOpenRect.contains(mouseAppKit) || mouseButtonsPressed || isMenuTracking {
+                if keepOpenRect.contains(mouseAppKit) || inStripVisual || inStripCorridor || mouseButtonsPressed || isMenuTracking {
                     islandCollapseWorkItem?.cancel()
                     islandCollapseWorkItem = nil
                 } else if islandCollapseWorkItem == nil {
@@ -904,6 +1154,7 @@ public final class DockPanelController: NSObject {
                         if self.isMenuTracking || RunLoop.current.currentMode == .eventTracking {
                             return
                         }
+                        self.windowStrip.hide(animated: true)
                         self.coordinator.setDynamicIslandExpanded(false)
                     }
                     islandCollapseWorkItem = work
@@ -923,9 +1174,41 @@ public final class DockPanelController: NSObject {
     }
 
     private func handleScrollWheelEvent(_ event: NSEvent) -> NSEvent? {
+        if windowStrip.isVisible && event.window === windowStrip.panel {
+            return windowStrip.handleScrollWheel(event)
+        }
         guard event.window === self.panel else { return event }
 
         let optionHeld = event.modifierFlags.contains(.option)
+
+        if !optionHeld,
+           (coordinator.isDynamicIslandExpanded || coordinator.settings.dynamicIslandPinned),
+           let hoveredID = hoveredEdgeAppBundleID,
+           let item = coordinator.displayedApps.first(where: { $0.bundleIdentifier == hoveredID }),
+           coordinator.runtimeInfo[hoveredID]?.isRunning == true {
+            let bgFrame = currentBackgroundFrame
+            let iconRect = edgeAnchorIconRectAppKit(for: hoveredID, frame: currentVisibleFrame, bgFrame: bgFrame)
+            let screenVis = edgeScreenVisibleFrameAppKit(for: bgFrame)
+            if windowStrip.openImmediatelyIfMultiWindow(
+                for: item,
+                anchorIconRectAppKit: iconRect,
+                capsuleFrameAppKit: bgFrame,
+                screenVisibleAppKit: screenVis,
+                preferredEdge: coordinator.settings.islandPosition
+            ) {
+                let consumed = windowStrip.stepSelectionByScroll(
+                    rawDeltaX: event.scrollingDeltaX,
+                    rawDeltaY: event.scrollingDeltaY,
+                    precise: event.hasPreciseScrollingDeltas,
+                    isDirectionInverted: event.isDirectionInvertedFromDevice,
+                    isMomentum: !event.momentumPhase.isEmpty,
+                    isBegan: event.phase.contains(.began)
+                )
+                if consumed {
+                    return nil
+                }
+            }
+        }
 
         if coordinator.settings.scrollWheelBehavior.switchesApp(optionHeld: optionHeld) {
             // Momentum after a trackpad flick is not intent: ignoring it means one flick can
@@ -1079,6 +1362,8 @@ public final class DockPanelController: NSObject {
                 let vis = activeScreen.visibleFrame
                 let origin: CGPoint
                 switch mode {
+                case .accessibilityGuide(let anchor):
+                    origin = anchor ?? CGPoint(x: vis.maxX - size.width - 12, y: round(vis.midY - size.height / 2))
                 case .centeredStartCard, .centeredFinaleCard:
                     origin = CGPoint(
                         x: round(vis.midX - size.width * 0.5),
@@ -1106,7 +1391,7 @@ public final class DockPanelController: NSObject {
                 win.hidesOnDeactivate = false
                 win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
                 let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-                if animated && !reduceMotion {
+                if animated && !reduceMotion && win.occlusionState.contains(.visible) {
                     NSAnimationContext.runAnimationGroup { ctx in
                         ctx.duration = 0.38
                         ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
