@@ -1,25 +1,42 @@
 import iRingCore
 import AppKit
 import CoreGraphics
+import Observation
 import SwiftUI
 
 // MARK: - Audio & Haptic Feedback Engine
+
+// NSSound.play() can synchronously open the audio device. Keep that work and
+// the lifetime of each overlapping sound off the input and animation thread.
+enum IslandSound {
+    private static let queue = DispatchQueue(label: "com.iring.island-sound", qos: .userInitiated)
+
+    static func play(path: String, volume: Float, holdDuration: TimeInterval) {
+        queue.async {
+            guard let sound = NSSound(contentsOfFile: path, byReference: true) else { return }
+            sound.volume = volume
+            guard sound.play() else { return }
+            let life = max(holdDuration, sound.duration + 0.15)
+            queue.asyncAfter(deadline: .now() + life, execute: DispatchWorkItem {
+                withExtendedLifetime(sound) {}
+            })
+        }
+    }
+}
 
 @MainActor
 final class IslandDragAudioFeedback {
     static let shared = IslandDragAudioFeedback()
 
-    private var activeSounds: [ObjectIdentifier: NSSound] = [:]
-
     private init() {}
 
     func playPickup(soundEnabled: Bool, hapticsEnabled: Bool) {
-        if soundEnabled { playSound(path: "/System/Library/Sounds/Tink.aiff", volume: 0.16, holdDuration: 0.4) }
+        if soundEnabled { IslandSound.play(path: "/System/Library/Sounds/Tink.aiff", volume: 0.16, holdDuration: 0.4) }
         performHaptic(.alignment, enabled: hapticsEnabled)
     }
 
     func playUnpinHover(soundEnabled: Bool, hapticsEnabled: Bool) {
-        if soundEnabled { playSound(path: "/System/Library/Sounds/Pop.aiff", volume: 0.30, holdDuration: 0.5) }
+        if soundEnabled { IslandSound.play(path: "/System/Library/Sounds/Pop.aiff", volume: 0.30, holdDuration: 0.5) }
         performHaptic(.levelChange, enabled: hapticsEnabled)
     }
 
@@ -28,7 +45,7 @@ final class IslandDragAudioFeedback {
     }
 
     func playSplitCommit(soundEnabled: Bool, hapticsEnabled: Bool) {
-        if soundEnabled { playSound(path: "/System/Library/Sounds/Glass.aiff", volume: 0.28, holdDuration: 0.8) }
+        if soundEnabled { IslandSound.play(path: "/System/Library/Sounds/Glass.aiff", volume: 0.28, holdDuration: 0.8) }
         performHaptic(.generic, enabled: hapticsEnabled)
     }
 
@@ -36,11 +53,11 @@ final class IslandDragAudioFeedback {
         if soundEnabled {
             let dockPoofPath = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/dock/poof item off dock.aif"
             if FileManager.default.fileExists(atPath: dockPoofPath) {
-                playSound(path: dockPoofPath, volume: 0.90, holdDuration: 1.2)
+                IslandSound.play(path: dockPoofPath, volume: 0.90, holdDuration: 1.2)
             } else {
-                playSound(path: "/System/Library/Sounds/Blow.aiff", volume: 0.45, holdDuration: 1.0)
+                IslandSound.play(path: "/System/Library/Sounds/Blow.aiff", volume: 0.45, holdDuration: 1.0)
             }
-            playSound(path: "/System/Library/Sounds/Pop.aiff", volume: 0.28, holdDuration: 0.5)
+            IslandSound.play(path: "/System/Library/Sounds/Pop.aiff", volume: 0.28, holdDuration: 0.5)
         }
 
         if hapticsEnabled {
@@ -54,20 +71,6 @@ final class IslandDragAudioFeedback {
     private func performHaptic(_ pattern: NSHapticFeedbackManager.FeedbackPattern, enabled: Bool) {
         guard enabled else { return }
         NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
-    }
-
-    private func playSound(path: String, volume: Float, holdDuration: TimeInterval) {
-        guard FileManager.default.fileExists(atPath: path),
-              let sound = NSSound(contentsOfFile: path, byReference: true)
-        else { return }
-        sound.volume = volume
-        let key = ObjectIdentifier(sound)
-        activeSounds[key] = sound
-        sound.play()
-        let life = max(holdDuration, sound.duration + 0.15)
-        DispatchQueue.main.asyncAfter(deadline: .now() + life) { [weak self] in
-            self?.activeSounds.removeValue(forKey: key)
-        }
     }
 }
 
@@ -101,29 +104,30 @@ public struct IslandDragTargetWindow {
 }
 
 @MainActor
-final class IslandDragOverlayState: ObservableObject {
-    @Published var draggedItem: StageAppItem? = nil
-    @Published var draggedIcon: NSImage? = nil
-    @Published var draggedWindowTitle: String? = nil
-    @Published var islandTheme: DynamicIslandTheme = .obsidian
-    @Published var glassOpacity: Double = 0.18
-    @Published var isUnpinVisible: Bool = false
-    @Published var canUnpinDraggedItem: Bool = false
-    @Published var canQuitDraggedItem: Bool = false
-    @Published var armedAction: IslandDropZoneAction = .none
-    @Published var islandEdge: DockEdgePosition = .top
-    @Published var ghostTiltDegrees: Double = 0
-    @Published var activeSplitTarget: RadialLayoutTarget? = nil
-    @Published var previewVisible: Bool = false
-    @Published var previewTargetRectLocal: CGRect = .zero
-    @Published var previewScreenFrameAppKit: CGRect = .zero
+@Observable
+final class IslandDragOverlayState {
+    var draggedItem: StageAppItem? = nil
+    var draggedIcon: NSImage? = nil
+    var draggedWindowTitle: String? = nil
+    var islandTheme: DynamicIslandTheme = .obsidian
+    var glassOpacity: Double = 0.18
+    var isUnpinVisible: Bool = false
+    var canUnpinDraggedItem: Bool = false
+    var canQuitDraggedItem: Bool = false
+    var armedAction: IslandDropZoneAction = .none
+    var islandEdge: DockEdgePosition = .top
+    var ghostTiltDegrees: Double = 0
+    var activeSplitTarget: RadialLayoutTarget? = nil
+    var previewVisible: Bool = false
+    var previewTargetRectLocal: CGRect = .zero
+    var previewScreenFrameAppKit: CGRect = .zero
 
     // Poof burst state
-    @Published var poofActive: Bool = false
-    @Published var poofStartUptime: TimeInterval = 0
-    @Published var poofIcon: NSImage? = nil
-    @Published var poofPalette: AdaptiveColorPair = .neutralSlate
-    @Published var poofAction: IslandDropZoneAction = .unpin
+    var poofActive: Bool = false
+    var poofStartUptime: TimeInterval = 0
+    var poofIcon: NSImage? = nil
+    var poofPalette: AdaptiveColorPair = .neutralSlate
+    var poofAction: IslandDropZoneAction = .unpin
 }
 
 private final class IslandDragOverlayPanel: NSPanel {
@@ -173,6 +177,7 @@ public final class IslandDragSplitController {
     private var quitZoneFrameAppKit: CGRect = .zero
     private var activeSplitCommit: (screenID: String, layout: RadialLayoutTarget, frameQuartz: CGRect)?
     private var lastMouseAppKit: CGPoint = .zero
+    private var lastIslandFrame: CGRect = .zero
     private var lastReorderUptime: TimeInterval = 0
 
     private var previewHideWork: DispatchWorkItem?
@@ -312,11 +317,14 @@ public final class IslandDragSplitController {
     ) {
         guard let item = activeItem else { return }
 
+        lastIslandFrame = islandFrameAppKit
         let dx = mouseAppKit.x - lastMouseAppKit.x
         lastMouseAppKit = mouseAppKit
         let targetTilt = max(-12.0, min(12.0, Double(dx) * 0.45))
-        withAnimation(.interactiveSpring(response: 0.16, dampingFraction: 0.78)) {
-            state.ghostTiltDegrees = targetTilt
+        if state.ghostTiltDegrees != targetTilt {
+            withAnimation(.interactiveSpring(response: 0.16, dampingFraction: 0.78)) {
+                state.ghostTiltDegrees = targetTilt
+            }
         }
         positionGhostPanel(centeredAt: mouseAppKit)
         positionUnpinPanel(forIslandFrame: islandFrameAppKit, edge: state.islandEdge, nearMouseAppKit: mouseAppKit)
@@ -329,24 +337,7 @@ public final class IslandDragSplitController {
         }
 
         // 1. Check floating Unpin / Quit Drop Zones
-        let dualMode = state.canUnpinDraggedItem && state.canQuitDraggedItem
-        let padX: CGFloat = dualMode ? -5 : -10
-        let padY: CGFloat = dualMode ? -5 : -10
-        let mouseInsideIsland = islandFrameAppKit.contains(mouseAppKit)
-        let hitAction: IslandDropZoneAction = {
-            if !unpinZoneFrameAppKit.isEmpty,
-               !(mouseInsideIsland && unpinZoneFrameAppKit.intersects(islandFrameAppKit)),
-               unpinZoneFrameAppKit.insetBy(dx: padX, dy: padY).contains(mouseAppKit) {
-                return .unpin
-            }
-            if !quitZoneFrameAppKit.isEmpty,
-               !(mouseInsideIsland && quitZoneFrameAppKit.intersects(islandFrameAppKit)),
-               quitZoneFrameAppKit.insetBy(dx: padX, dy: padY).contains(mouseAppKit) {
-                return .quit
-            }
-            return .none
-        }()
-
+        let hitAction = dropAction(at: mouseAppKit, islandFrameAppKit: islandFrameAppKit)
         if hitAction != .none {
             if state.armedAction != hitAction {
                 withAnimation(.spring(response: 0.20, dampingFraction: 0.72)) {
@@ -379,14 +370,48 @@ public final class IslandDragSplitController {
         }
 
         // 3. Outside Island & Drop Zones -> Live Split Preview on cursor's display
-        let screens = DisplayGeometry.allScreens()
-        let primaryH = DisplayGeometry.primaryScreenHeight()
-        let mouseQuartz = CGPoint(x: mouseAppKit.x, y: primaryH - mouseAppKit.y)
-        guard let targetScreen = DisplayGeometry.screen(containingQuartzPoint: mouseQuartz, screens: screens) else {
+        guard let (targetScreen, layout, targetFrameQuartz) = splitTarget(at: mouseAppKit) else {
             activeSplitCommit = nil
             state.activeSplitTarget = nil
             hidePreview()
             return
+        }
+
+        let prevTarget = activeSplitCommit
+        activeSplitCommit = (screenID: targetScreen.id, layout: layout, frameQuartz: targetFrameQuartz)
+        if state.activeSplitTarget != layout {
+            state.activeSplitTarget = layout
+        }
+        if prevTarget == nil || prevTarget?.layout != layout || prevTarget?.screenID != targetScreen.id {
+            IslandDragAudioFeedback.shared.playSplitZoneHover(hapticsEnabled: coordinator.settings.radialHapticsEnabled)
+        }
+
+        updateSplitPreview(targetFrameQuartz: targetFrameQuartz, on: targetScreen)
+    }
+
+    private func dropAction(at mouseAppKit: CGPoint, islandFrameAppKit: CGRect) -> IslandDropZoneAction {
+        let dualMode = state.canUnpinDraggedItem && state.canQuitDraggedItem
+        let padding: CGFloat = dualMode ? -5 : -10
+        let mouseInsideIsland = islandFrameAppKit.contains(mouseAppKit)
+        if !unpinZoneFrameAppKit.isEmpty,
+           !(mouseInsideIsland && unpinZoneFrameAppKit.intersects(islandFrameAppKit)),
+           unpinZoneFrameAppKit.insetBy(dx: padding, dy: padding).contains(mouseAppKit) {
+            return .unpin
+        }
+        if !quitZoneFrameAppKit.isEmpty,
+           !(mouseInsideIsland && quitZoneFrameAppKit.intersects(islandFrameAppKit)),
+           quitZoneFrameAppKit.insetBy(dx: padding, dy: padding).contains(mouseAppKit) {
+            return .quit
+        }
+        return .none
+    }
+
+    private func splitTarget(at mouseAppKit: CGPoint) -> (DisplayGeometry.ScreenInfo, RadialLayoutTarget, CGRect)? {
+        let screens = DisplayGeometry.allScreens()
+        let primaryH = DisplayGeometry.primaryScreenHeight()
+        let mouseQuartz = CGPoint(x: mouseAppKit.x, y: primaryH - mouseAppKit.y)
+        guard let targetScreen = DisplayGeometry.screen(containingQuartzPoint: mouseQuartz, screens: screens) else {
+            return nil
         }
 
         let layout = DisplayGeometry.islandDragSplitTarget(atQuartzPoint: mouseQuartz, on: targetScreen)
@@ -404,28 +429,27 @@ public final class IslandDragSplitController {
             screen: targetScreen,
             splitGap: 0
         )
-
-        let prevTarget = activeSplitCommit
-        activeSplitCommit = (screenID: targetScreen.id, layout: layout, frameQuartz: targetFrameQuartz)
-        if state.activeSplitTarget != layout {
-            state.activeSplitTarget = layout
-        }
-        if prevTarget == nil || prevTarget?.layout != layout || prevTarget?.screenID != targetScreen.id {
-            IslandDragAudioFeedback.shared.playSplitZoneHover(hapticsEnabled: coordinator.settings.radialHapticsEnabled)
-        }
-
-        updateSplitPreview(targetFrameQuartz: targetFrameQuartz, on: targetScreen)
+        return (targetScreen, layout, targetFrameQuartz)
     }
 
     public func endDrag(mouseAppKit: CGPoint) {
-        guard let item = activeItem else {
-            interactionState.draggingBundleID = nil
-            onDragFinished?()
-            return
-        }
+        // The local mouse-up monitor and the source view both see the same release.
+        guard let item = activeItem else { return }
 
-        let committedAction = state.armedAction
-        let committedSplit = activeSplitCommit
+        var committedAction = state.armedAction
+        var committedSplit = activeSplitCommit
+        // A fast reversal can coalesce the last drag event. Use the release point
+        // without playing a hover animation or arming a new quit/unpin action.
+        if mouseAppKit != lastMouseAppKit {
+            let action = dropAction(at: mouseAppKit, islandFrameAppKit: lastIslandFrame)
+            if action != committedAction { committedAction = .none }
+            if action == .none, !lastIslandFrame.insetBy(dx: -6, dy: -8).contains(mouseAppKit),
+               let (screen, layout, frame) = splitTarget(at: mouseAppKit) {
+                committedSplit = (screen.id, layout, frame)
+            } else {
+                committedSplit = nil
+            }
+        }
         let savedIcon = activeIcon ?? coordinator.discovery.icon(for: item)
         let unpinCenterAppKit = CGPoint(x: unpinZoneFrameAppKit.midX, y: unpinZoneFrameAppKit.midY)
         let quitCenterAppKit = CGPoint(x: quitZoneFrameAppKit.midX, y: quitZoneFrameAppKit.midY)
@@ -538,16 +562,11 @@ public final class IslandDragSplitController {
     }
 
     private func positionGhostPanel(centeredAt mouseAppKit: CGPoint) {
-        let halfW = ghostPanelSize.width * 0.5
-        let halfH = ghostPanelSize.height * 0.5
-        let rect = CGRect(
-            x: mouseAppKit.x - halfW,
-            y: mouseAppKit.y - halfH,
-            width: ghostPanelSize.width,
-            height: ghostPanelSize.height
-        ).integral
-        ghostPanel.setFrame(rect, display: true)
-        ghostPanel.contentView?.frame = NSRect(origin: .zero, size: rect.size)
+        // Integralizing the entire rect can resize the panel on fractional points.
+        ghostPanel.setFrameOrigin(CGPoint(
+            x: (mouseAppKit.x - ghostPanelSize.width * 0.5).rounded(),
+            y: (mouseAppKit.y - ghostPanelSize.height * 0.5).rounded()
+        ))
     }
 
     private func positionUnpinPanel(
@@ -616,6 +635,7 @@ public final class IslandDragSplitController {
             width: zoneRect.width + padX * 2,
             height: zoneRect.height + padY * 2
         ).integral
+        guard unpinPanel.frame != panelRect else { return }
         unpinPanel.setFrame(panelRect, display: true)
         unpinPanel.contentView?.frame = NSRect(origin: .zero, size: panelRect.size)
     }
@@ -638,6 +658,7 @@ public final class IslandDragSplitController {
         let speed = coordinator.settings.ringAnimationSpeed
         let needsSetup = !state.previewVisible || !previewPanel.isVisible || state.previewScreenFrameAppKit != screenAppKit
 
+        guard needsSetup || state.previewTargetRectLocal != localRect else { return }
         if needsSetup {
             state.previewScreenFrameAppKit = screenAppKit
             previewPanel.setFrame(screenAppKit, display: true)
@@ -666,10 +687,10 @@ public final class IslandDragSplitController {
                 state.previewTargetRectLocal = localRect
             }
         }
-        if state.isUnpinVisible {
-            unpinPanel.orderFrontRegardless()
+        if needsSetup {
+            if state.isUnpinVisible { unpinPanel.orderFrontRegardless() }
+            ghostPanel.orderFrontRegardless()
         }
-        ghostPanel.orderFrontRegardless()
     }
 
     private func hidePreview(animated: Bool = true) {
@@ -838,7 +859,7 @@ public final class IslandDragSplitController {
 
 private struct IslandDragGhostView: View {
     @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject var state: IslandDragOverlayState
+    let state: IslandDragOverlayState
 
     var body: some View {
         ZStack {
@@ -880,6 +901,8 @@ private struct IslandDragGhostView: View {
                             .transition(.scale.combined(with: .opacity))
                     } else if let split = state.activeSplitTarget {
                         Image(systemName: split.symbolName)
+                            // Replace only the glyph immediately. The badge and preview still spring.
+                            .transaction { $0.animation = nil }
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(.white)
                             .padding(4.5)
@@ -927,7 +950,7 @@ private struct IslandDragGhostView: View {
 
 private struct IslandUnpinDropZoneView: View {
     @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject var state: IslandDragOverlayState
+    let state: IslandDragOverlayState
 
     private let orbSide: CGFloat = 46
     private let orbGap: CGFloat = 12
@@ -1096,7 +1119,7 @@ private struct IslandUnpinDropZoneView: View {
 private struct IslandDragSplitPreviewView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var coordinator: StageCoordinator
-    @ObservedObject var state: IslandDragOverlayState
+    let state: IslandDragOverlayState
 
     private var previewMaterial: Material {
         switch coordinator.settings.glassStyle {
@@ -1185,7 +1208,7 @@ private struct IslandDragSplitPreviewView: View {
 
 private struct IslandUnpinPoofView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ObservedObject var state: IslandDragOverlayState
+    let state: IslandDragOverlayState
 
     private static func noise(_ i: Int, _ salt: Int) -> Double {
         let x = sin(Double(i * 173 + salt * 317) * 12.9898) * 43758.5453

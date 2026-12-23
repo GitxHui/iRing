@@ -864,7 +864,9 @@ public final class StageCoordinator: ObservableObject {
 
         var resolvedMoveFrame: CGRect? = nil
 
-        if let running = targetRunningApp {
+        // With an explicit destination, preAlignAndActivate resolves the actual
+        // window (including other Spaces). Avoid probing the primary window first.
+        if let running = targetRunningApp, !(effectiveIsSplitLayout && effectiveOverrideFrame != nil) {
             if running.isHidden && ((effectiveOverrideFrame == nil && !forceAlignToDockScreen
                 && (!effectiveAutoFitOnSwitch || !settings.pullCrossScreenAppsToIsland)) || matchedGroup != nil) {
                 running.unhide()

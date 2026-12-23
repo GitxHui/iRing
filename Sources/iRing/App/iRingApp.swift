@@ -93,6 +93,9 @@ final class iRingAppDelegate: NSObject, NSApplicationDelegate {
         }
         loopRadialController = LoopRadialController(coordinator: coordinator)
         windowDragSnapController = WindowDragSnapController(coordinator: coordinator)
+        windowDragSnapController.isCursorDockPoint = { [weak self] point in
+            self?.cursorIslandController.containsDragSource(point) ?? false
+        }
         coordinator.onOnboardingTopBarShowcaseChanged = { [weak self] active in
             self?.windowDragSnapController.setOnboardingTopBarShowcase(active: active)
         }

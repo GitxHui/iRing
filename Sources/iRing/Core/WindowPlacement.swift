@@ -190,6 +190,7 @@ extension AXWindowController {
         excluding excluded: CGWindowID? = nil
     ) -> AXUIElement? {
         let windows = standardWindowsOnAllSpaces(for: pid).filter { excluded == nil || windowNumber(of: $0) != excluded }
+        guard windows.count > 1 else { return windows.first }
         let focused = copyElementAttribute(applicationElement(for: pid), kAXFocusedWindowAttribute as CFString)
         let screens = DisplayGeometry.allScreens()
         let traits = windows.map { window -> FillWindowTraits in

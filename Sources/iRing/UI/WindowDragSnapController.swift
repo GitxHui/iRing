@@ -62,6 +62,7 @@ private final class WindowDragOverlayPanel: NSPanel {
 public final class WindowDragSnapController {
     private let coordinator: StageCoordinator
     private let state = WindowDragSnapOverlayState()
+    var isCursorDockPoint: ((CGPoint) -> Bool)?
 
     private let previewPanel: WindowDragOverlayPanel
     private let topBarPanel: WindowDragOverlayPanel
@@ -638,6 +639,8 @@ public final class WindowDragSnapController {
 
         let previousPlan = doubleClickPlan
         doubleClickPlan = nil
+        // A Dock press cannot start a title-bar drag on the window underneath.
+        guard isCursorDockPoint?(ptAppKit) != true else { return false }
         if clickCount <= 2,
            UserDefaults(suiteName: UserDefaults.globalDomain)?.string(forKey: "AppleActionOnDoubleClick") != "Minimize" {
             let screens = DisplayGeometry.allScreens()

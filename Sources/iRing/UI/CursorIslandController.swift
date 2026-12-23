@@ -9,14 +9,13 @@ import SwiftUI
 private final class CursorIslandAudioFeedback {
     static let shared = CursorIslandAudioFeedback()
 
-    private var activeSounds: [ObjectIdentifier: NSSound] = [:]
     private var lastHoverTickUptime: TimeInterval = 0
 
     private init() {}
 
     func playSummon(soundEnabled: Bool, hapticsEnabled: Bool) {
         if soundEnabled {
-            playSound(path: "/System/Library/Sounds/Pop.aiff", volume: 0.18, holdDuration: 0.45)
+            IslandSound.play(path: "/System/Library/Sounds/Pop.aiff", volume: 0.18, holdDuration: 0.45)
         }
         performHaptic(.alignment, enabled: hapticsEnabled)
     }
@@ -26,14 +25,14 @@ private final class CursorIslandAudioFeedback {
         guard now - lastHoverTickUptime >= 0.04 else { return }
         lastHoverTickUptime = now
         if soundEnabled {
-            playSound(path: "/System/Library/Sounds/Tink.aiff", volume: 0.06, holdDuration: 0.25)
+            IslandSound.play(path: "/System/Library/Sounds/Tink.aiff", volume: 0.06, holdDuration: 0.25)
         }
         performHaptic(.alignment, enabled: hapticsEnabled)
     }
 
     func playCommit(soundEnabled: Bool, hapticsEnabled: Bool) {
         if soundEnabled {
-            playSound(path: "/System/Library/Sounds/Glass.aiff", volume: 0.20, holdDuration: 0.70)
+            IslandSound.play(path: "/System/Library/Sounds/Glass.aiff", volume: 0.20, holdDuration: 0.70)
         }
         performHaptic(.generic, enabled: hapticsEnabled)
     }
@@ -42,9 +41,9 @@ private final class CursorIslandAudioFeedback {
         if soundEnabled {
             let dockPoofPath = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/dock/poof item off dock.aif"
             if FileManager.default.fileExists(atPath: dockPoofPath) {
-                playSound(path: dockPoofPath, volume: 0.65, holdDuration: 1.0)
+                IslandSound.play(path: dockPoofPath, volume: 0.65, holdDuration: 1.0)
             } else {
-                playSound(path: "/System/Library/Sounds/Blow.aiff", volume: 0.35, holdDuration: 0.8)
+                IslandSound.play(path: "/System/Library/Sounds/Blow.aiff", volume: 0.35, holdDuration: 0.8)
             }
         }
         if hapticsEnabled {
@@ -62,20 +61,6 @@ private final class CursorIslandAudioFeedback {
     private func performHaptic(_ pattern: NSHapticFeedbackManager.FeedbackPattern, enabled: Bool) {
         guard enabled else { return }
         NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
-    }
-
-    private func playSound(path: String, volume: Float, holdDuration: TimeInterval) {
-        guard FileManager.default.fileExists(atPath: path),
-              let sound = NSSound(contentsOfFile: path, byReference: true)
-        else { return }
-        sound.volume = volume
-        let key = ObjectIdentifier(sound)
-        activeSounds[key] = sound
-        sound.play()
-        let life = max(holdDuration, sound.duration + 0.15)
-        DispatchQueue.main.asyncAfter(deadline: .now() + life) { [weak self] in
-            self?.activeSounds.removeValue(forKey: key)
-        }
     }
 }
 
@@ -433,6 +418,10 @@ public final class CursorIslandController: NSObject {
     }
 
     // MARK: - Summon & Dismiss
+
+    func containsDragSource(_ point: CGPoint) -> Bool {
+        coordinator.isCursorIslandVisible && (panel.frame.contains(point) || windowStrip.containsPanelPoint(point))
+    }
 
     public func toggleOrSummon(holdModifier: NSEvent.ModifierFlags?) {
         let now = ProcessInfo.processInfo.systemUptime
