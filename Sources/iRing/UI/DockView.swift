@@ -1160,8 +1160,7 @@ struct DockAppIconCell: View {
                 .animation(.spring(response: 0.20, dampingFraction: 0.76), value: isDormantIdle)
                 .overlay(alignment: .topTrailing) {
                     if settings.showNotificationBadges, let badge = runtime.badgeLabel, !badge.isEmpty {
-                        MacDockRedBadge(label: badge, iconSize: iconSize)
-                            .offset(x: 4, y: -3)
+                        UnreadBadge(label: badge, iconSize: iconSize)
                             .transition(.scale(scale: 0.4).combined(with: .opacity))
                     }
                 }
@@ -1414,38 +1413,6 @@ struct DockAppIconCell: View {
         case .amber:
             return Color(red: 1.0, green: 0.65, blue: 0.16)
         }
-    }
-}
-
-private struct MacDockRedBadge: View {
-    @Environment(\.colorScheme) private var colorScheme
-    let label: String
-    var iconSize: CGFloat = 46
-    private var displayLabel: String { label.count > 3 ? "99+" : label }
-
-    var body: some View {
-        let isDark = colorScheme == .dark
-        let isSingleChar = displayLabel.count <= 1
-        let side = max(15, min(20, round(iconSize * 0.36)))
-        Text(displayLabel)
-            .font(.system(size: round(side * 0.62), weight: .bold, design: .rounded))
-            .foregroundStyle(Color.white.opacity(isDark ? 0.94 : 1.0))
-            .padding(.horizontal, isSingleChar ? 0 : round(side * 0.28))
-            .frame(minWidth: side, minHeight: side)
-            .background(
-                Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: isDark
-                                ? [Color(red: 0.88, green: 0.21, blue: 0.19), Color(red: 0.74, green: 0.13, blue: 0.12)]
-                                : [Color(red: 1.0, green: 0.27, blue: 0.23), Color(red: 0.90, green: 0.16, blue: 0.14)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(isDark ? 0.16 : 0.28), lineWidth: 0.5))
-            )
-            .shadow(color: Color.black.opacity(isDark ? 0.40 : 0.28), radius: 2.5, y: 1)
     }
 }
 

@@ -8,6 +8,7 @@ final class iRingAppDelegate: NSObject, NSApplicationDelegate {
     private var coordinator: StageCoordinator!
     private var dockController: DockPanelController!
     private var cursorIslandController: CursorIslandController!
+    private var splitWindowPicker: SplitWindowPickerController!
     private var loopRadialController: LoopRadialController!
     private var windowDragSnapController: WindowDragSnapController!
     private var menuBarController: MenuBarController!
@@ -15,6 +16,8 @@ final class iRingAppDelegate: NSObject, NSApplicationDelegate {
     private static var retainedDelegate: iRingAppDelegate?
 
     static func main() {
+        // Has to happen before AppKit loads its own strings.
+        syncSystemUILanguage(PersistenceStore().load()?.settings.language ?? .system)
         let app = NSApplication.shared
         // Accessory app: keeps the Dynamic Island non-activating (zero focus steal on switch)
         app.setActivationPolicy(.accessory)
@@ -53,11 +56,23 @@ final class iRingAppDelegate: NSObject, NSApplicationDelegate {
                 self?.dockController.showSettingsWindow()
             }
         )
+        splitWindowPicker = SplitWindowPickerController(coordinator: coordinator)
         coordinator.onCursorIslandSummonRequested = { [weak self] holdModifier in
             self?.cursorIslandController.toggleOrSummon(holdModifier: holdModifier)
         }
         coordinator.onCursorIslandDismissRequested = { [weak self] in
             self?.cursorIslandController.dismiss(animated: true, committed: false)
+        }
+        coordinator.onSplitFillPickerRequested = { [weak self] frame, screenID, besideBundleID in
+            guard let self else { return }
+            let openDock = { [weak self] in
+                guard let self, self.coordinator.settings.cursorIslandEnabled else { return }
+                self.cursorIslandController.summonToFill(frameQuartz: frame, screenID: screenID, besideBundleID: besideBundleID)
+            }
+            guard self.coordinator.settings.splitFillPicker == .windows else { return openDock() }
+            self.splitWindowPicker.show(
+                frameQuartz: frame, screenID: screenID, besideBundleID: besideBundleID, ifNoWindows: openDock
+            )
         }
         coordinator.onCursorIslandKeyEvent = { [weak self] keyCode, flags in
             self?.cursorIslandController.handleKeyEvent(keyCode: keyCode, flags: flags) ?? false
@@ -112,12 +127,28 @@ final class iRingAppDelegate: NSObject, NSApplicationDelegate {
                 glassOpacity: self.coordinator.settings.clampedGlassOpacity
             )
         }
+        coordinator.onSplitFillBlocked = { [weak self] appName in
+            self?.coordinator.onUpdateCheckFeedback?(
+                "rectangle.split.2x1",
+                L10n.t("\(appName) 在另一个桌面，无法移到这里", "\(appName) is on another desktop and can’t be moved here")
+            )
+        }
         menuBarController = MenuBarController(coordinator: coordinator, dockController: dockController)
         coordinator.start()
         if CommandLine.arguments.contains("--show-onboarding") {
             dockController.showOnboardingWindow(force: true)
         } else {
             dockController.showOnboardingWindowIfNeeded()
+        }
+    }
+
+    /// File panels and standard menus come from macOS and read this once, at launch.
+    private static func syncSystemUILanguage(_ language: AppLanguage) {
+        let key = "AppleLanguages"
+        switch language {
+        case .system: UserDefaults.standard.removeObject(forKey: key)
+        case .zhHans: UserDefaults.standard.set(["zh-Hans"], forKey: key)
+        case .en: UserDefaults.standard.set(["en"], forKey: key)
         }
     }
 

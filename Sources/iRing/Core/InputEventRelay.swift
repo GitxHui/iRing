@@ -3,6 +3,16 @@ import Foundation
 
 package enum TapRoute: Sendable {
     case ignore, observe, consume, decide
+    /// Like `decide`, for rare events where a slow answer is better than none.
+    case decidePatiently
+
+    var decisionBudget: DispatchTimeInterval? {
+        switch self {
+        case .decide: return .milliseconds(4)
+        case .decidePatiently: return .milliseconds(40)
+        case .ignore, .observe, .consume: return nil
+        }
+    }
 }
 
 /// For events that could belong to either iRing or the foreground app. Reserve
@@ -10,8 +20,12 @@ package enum TapRoute: Sendable {
 package final class TapDecision: @unchecked Sendable {
     private let lock = NSLock()
     private let ready = DispatchSemaphore(value: 0)
-    private let deadline = DispatchTime.now() + .milliseconds(4)
+    private let deadline: DispatchTime
     private var result: Bool?
+
+    init(budget: DispatchTimeInterval) {
+        deadline = .now() + budget
+    }
 
     @discardableResult
     package func resolve(_ consume: Bool) -> Bool {
@@ -122,7 +136,7 @@ package final class TapRelay: @unchecked Sendable {
         let pending: Pending? = lock.withLock {
             guard !invalidated, !suspended else { return nil }
             // A button or key event seals the last position in front of it.
-            if motion, route != .decide, let tail, tail.type == type,
+            if motion, route.decisionBudget == nil, let tail, tail.type == type,
                type != .otherMouseDragged || tail.event.getIntegerValueField(.mouseEventButtonNumber) == copy.getIntegerValueField(.mouseEventButtonNumber) {
                 coalesced = true
                 tail.event = copy
@@ -138,7 +152,7 @@ package final class TapRelay: @unchecked Sendable {
             return pending
         }
         guard let pending else { return coalesced && route == .consume }
-        let decision = route == .decide ? TapDecision() : nil
+        let decision = route.decisionBudget.map(TapDecision.init(budget:))
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             let canDeliver = self.lock.withLock {

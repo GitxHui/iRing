@@ -271,7 +271,7 @@ public final class AXWindowController {
 
     public static func runningApp(bundleIdentifier: String) -> NSRunningApplication? {
         NSWorkspace.shared.runningApplications.first {
-            $0.bundleIdentifier == bundleIdentifier && $0.activationPolicy == .regular
+            $0.bundleIdentifier == bundleIdentifier && $0.activationPolicy == .regular && !$0.isTerminated
         } ?? NSWorkspace.shared.runningApplications.first {
             $0.bundleIdentifier == bundleIdentifier && !$0.isTerminated
         }
@@ -814,15 +814,6 @@ public final class AXWindowController {
         return nil
     }
 
-    public struct DetectedSplitPair {
-        public let left: OnScreenWindowSnapshot
-        public let right: OnScreenWindowSnapshot
-        public let dividerXQuartz: CGFloat
-        public let splitRatio: CGFloat
-        public let stageMinYQuartz: CGFloat
-        public let stageMaxYQuartz: CGFloat
-    }
-
     public struct ComplementaryFillTarget: Equatable, Sendable {
         public let anchor: OnScreenWindowSnapshot
         public let anchorIsLeft: Bool
@@ -850,7 +841,7 @@ public final class AXWindowController {
         }
     }
 
-    private static func onScreenWindowSnapshots() -> [OnScreenWindowSnapshot] {
+    static func onScreenWindowSnapshots() -> [OnScreenWindowSnapshot] {
         guard let list = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
@@ -901,104 +892,13 @@ public final class AXWindowController {
         return snapshots
     }
 
-    public static func visibleSplitPairFramesIfUnobstructed(
-        leftWindowNumber: CGWindowID,
-        rightWindowNumber: CGWindowID,
-        dividerXQuartz: CGFloat,
-        sampleYQuartz: CGFloat
-    ) -> (left: CGRect, right: CGRect)? {
-        guard leftWindowNumber != 0, rightWindowNumber != 0 else { return nil }
-        let snapshots = onScreenWindowSnapshots()
-        guard !snapshots.isEmpty else { return nil }
-
-        return resolveUnobstructedSplitPair(
-            in: snapshots,
-            leftWindowNumber: leftWindowNumber,
-            rightWindowNumber: rightWindowNumber,
-            dividerXQuartz: dividerXQuartz,
-            sampleYQuartz: sampleYQuartz
-        )
-    }
-
-    public static func resolveAdjacentSplitPairAtCursor(
-        in frontToBackWindows: [OnScreenWindowSnapshot],
-        cursorQuartz: CGPoint,
-        visibleFrameQuartz vis: CGRect,
-        excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier
-    ) -> DetectedSplitPair? {
-        guard vis.width > 1, vis.height > 1 else { return nil }
-        let leftProbe = CGPoint(x: cursorQuartz.x - 24, y: cursorQuartz.y)
-        let rightProbe = CGPoint(x: cursorQuartz.x + 24, y: cursorQuartz.y)
-
-        var topLeft: OnScreenWindowSnapshot? = nil
-        var topRight: OnScreenWindowSnapshot? = nil
-
-        for w in frontToBackWindows {
-            if w.pid == excludingPID { continue }
-            if topLeft == nil && w.frameQuartz.contains(leftProbe) {
-                topLeft = w
-            }
-            if topRight == nil && w.frameQuartz.contains(rightProbe) {
-                topRight = w
-            }
-            if topLeft != nil && topRight != nil { break }
-        }
-
-        guard let lSnap = topLeft,
-              let rSnap = topRight,
-              lSnap.layer == 0,
-              rSnap.layer == 0,
-              lSnap.windowNumber != rSnap.windowNumber
-        else { return nil }
-
-        let l = lSnap.frameQuartz
-        let r = rSnap.frameQuartz
-        guard l.minX < r.minX,
-              l.maxX < r.maxX,
-              abs(r.minX - l.maxX) <= 24
-        else { return nil }
-
-        let seamX = (l.maxX + r.minX) * 0.5
-        guard abs(cursorQuartz.x - seamX) <= 18,
-              cursorQuartz.y >= l.minY + 16, cursorQuartz.y <= l.maxY - 16,
-              cursorQuartz.y >= r.minY + 16, cursorQuartz.y <= r.maxY - 16,
-              l.height >= vis.height * 0.78,
-              r.height >= vis.height * 0.78,
-              abs(l.minY - r.minY) <= 28,
-              abs(l.maxY - r.maxY) <= 28,
-              abs(l.minX - vis.minX) <= 28,
-              abs(r.maxX - vis.maxX) <= 28
-        else { return nil }
-
-        let ratio = l.width / max(1, vis.width)
-        guard ratio >= 0.20 && ratio <= 0.80 else { return nil }
-
-        guard resolveUnobstructedSplitPair(
-            in: frontToBackWindows,
-            leftWindowNumber: lSnap.windowNumber,
-            rightWindowNumber: rSnap.windowNumber,
-            dividerXQuartz: seamX,
-            sampleYQuartz: cursorQuartz.y,
-            excludingPID: excludingPID
-        ) != nil else { return nil }
-
-        return DetectedSplitPair(
-            left: lSnap,
-            right: rSnap,
-            dividerXQuartz: seamX,
-            splitRatio: min(0.75, max(0.25, ratio)),
-            stageMinYQuartz: min(l.minY, r.minY),
-            stageMaxYQuartz: max(l.maxY, r.maxY)
-        )
-    }
-
-    public static func detectOnScreenAdjacentSplitPair(
+    public static func detectSplitSeam(
         atQuartzPoint cursorQuartz: CGPoint,
         on screen: DisplayGeometry.ScreenInfo
-    ) -> DetectedSplitPair? {
+    ) -> SplitSeam? {
         let snapshots = onScreenWindowSnapshots()
         guard !snapshots.isEmpty else { return nil }
-        return resolveAdjacentSplitPairAtCursor(
+        return SplitSeam.resolve(
             in: snapshots,
             cursorQuartz: cursorQuartz,
             visibleFrameQuartz: screen.visibleFrameQuartz
@@ -1246,7 +1146,8 @@ public final class AXWindowController {
         excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier,
         ignoreWindowNumber: CGWindowID = 0,
         targetAppPID: pid_t? = nil,
-        coveringWindowFrame: CGRect? = nil
+        coveringWindowFrame: CGRect? = nil,
+        ignoresFloatingWindows: Bool = false
     ) -> ComplementaryFillTarget? {
         guard vis.width > 1, vis.height > 1 else { return nil }
         if !resolveFormedSplitWindowSnapshots(
@@ -1463,10 +1364,12 @@ public final class AXWindowController {
         guard fill.width >= vis.width * 0.24 else { return nil }
 
         let fillArea = max(1, fill.width * fill.height)
-        for w in frontToBackWindows {
+        for w in frontToBackWindows where !ignoresFloatingWindows {
             if w.pid == excludingPID || w.windowNumber == ignoreWindowNumber || w.windowNumber == anchor.windowNumber {
                 continue
             }
+            // The app being placed does not block its own slot.
+            if let targetAppPID, w.pid == targetAppPID { continue }
             guard w.layer == 0 else { continue }
             let wf = w.frameQuartz
             guard wf.midX >= vis.minX, wf.midX <= vis.maxX,
@@ -1525,20 +1428,41 @@ public final class AXWindowController {
         if c.width >= vis.width * 0.85 && c.height >= vis.height * 0.78 {
             return nil
         }
-        let clickedFullH = c.height >= vis.height * 0.78 && abs(c.minY - vis.minY) <= 28
-        let clickedSplitW = c.width >= vis.width * 0.24 && c.width <= vis.width * 0.76
-        if clickedFullH && clickedSplitW && (abs(c.minX - vis.minX) <= 28 || abs(c.maxX - vis.maxX) <= 28) {
-            return nil
-        }
 
-        return resolveOpenComplementarySlot(
-            in: frontToBackWindows,
-            visibleFrameQuartz: vis,
-            excludingPID: excludingPID,
-            ignoreWindowNumber: clickedWindow.windowNumber,
-            targetAppPID: nil,
-            coveringWindowFrame: c
-        )
+        func openSlot(in windows: [OnScreenWindowSnapshot]) -> ComplementaryFillTarget? {
+            resolveOpenComplementarySlot(
+                in: windows,
+                visibleFrameQuartz: vis,
+                excludingPID: excludingPID,
+                ignoreWindowNumber: clickedWindow.windowNumber,
+                targetAppPID: nil,
+                coveringWindowFrame: c,
+                ignoresFloatingWindows: true
+            )
+        }
+        // A window mostly hidden under the clicked one does not hold its place: what shows there is the clicked window.
+        func isHiddenUnderClicked(_ w: OnScreenWindowSnapshot) -> Bool {
+            let f = w.frameQuartz
+            guard w.windowNumber != clickedWindow.windowNumber,
+                  !(f.width >= vis.width * 0.82 && f.height >= vis.height * 0.75)
+            else { return false }
+            let covered = f.intersection(c)
+            return !covered.isNull && covered.width * covered.height >= f.width * f.height * 0.5
+        }
+        guard let slot = openSlot(in: frontToBackWindows)
+            ?? openSlot(in: frontToBackWindows.filter { !isHiddenUnderClicked($0) })
+        else { return nil }
+
+        // Already in the slot, or docked on the split's own side: leave the native zoom alone.
+        let fill = slot.fillFrameQuartz
+        let fullHeight = c.height >= vis.height * 0.78 && abs(c.minY - vis.minY) <= 28
+        let dockedLeft = fullHeight && abs(c.minX - vis.minX) <= 28
+        let dockedRight = fullHeight && abs(c.maxX - vis.maxX) <= 28
+        let startsInSlot = abs(c.minX - fill.minX) <= 28 && abs(c.minY - fill.minY) <= 28 && c.height >= fill.height * 0.9
+        // An app that cannot shrink to the slot runs past the right edge instead.
+        if startsInSlot, abs(c.width - fill.width) <= 28 || (slot.anchorIsLeft && c.width > fill.width) { return nil }
+        if slot.anchorIsLeft ? (dockedLeft && !dockedRight) : (dockedRight && !dockedLeft) { return nil }
+        return slot
     }
 
     private static func isInteractiveToolbarControlAtQuartzPoint(_ point: CGPoint, pid: pid_t) -> Bool {
@@ -2185,7 +2109,7 @@ public final class AXWindowController {
             seenBundleIDs.insert(bid)
             seenPIDs.insert(pidVal)
 
-            let appName = app.localizedName ?? (info[kCGWindowOwnerName as String] as? String) ?? bid
+            let appName = AppNames.displayName(of: app) ?? (info[kCGWindowOwnerName as String] as? String) ?? bid
             let rawTitle = (info[kCGWindowName as String] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let windowTitle = rawTitle.isEmpty ? appName : rawTitle
 
@@ -2214,7 +2138,7 @@ public final class AXWindowController {
                 else { continue }
                 seenBundleIDs.insert(bid)
                 seenPIDs.insert(app.processIdentifier)
-                let appName = app.localizedName ?? bid
+                let appName = AppNames.displayName(of: app) ?? bid
                 results.append(OpenWindowCandidate(
                     windowNumber: 0,
                     pid: app.processIdentifier,
@@ -2297,13 +2221,25 @@ public final class AXWindowController {
         return count
     }
 
-    public static func listAppWindows(for pid: pid_t, bundleID: String, appName: String) -> [InspectedAppWindow] {
+    /// - Parameters:
+    ///   - includingOtherDesktops: Also lists windows on desktops that are not showing.
+    ///   - excluded: A window to leave out, such as the one already placed in a split.
+    public static func listAppWindows(
+        for pid: pid_t,
+        bundleID: String,
+        appName: String,
+        includingOtherDesktops: Bool = false,
+        excluding excluded: CGWindowID? = nil,
+        screens knownScreens: [DisplayGeometry.ScreenInfo]? = nil
+    ) -> [InspectedAppWindow] {
         let axApp = applicationElement(for: pid)
-        guard let rawWindows = copyWindows(axApp), !rawWindows.isEmpty else {
-            return []
-        }
+        var rawWindows = copyWindows(axApp) ?? []
+        let elsewhere = includingOtherDesktops ? windowsOnOtherDesktops(for: pid, known: rawWindows) : []
+        let firstElsewhere = rawWindows.count
+        rawWindows += elsewhere
+        guard !rawWindows.isEmpty else { return [] }
 
-        let screens = DisplayGeometry.allScreens()
+        let screens = knownScreens ?? DisplayGeometry.allScreens()
         let focusedWin = copyElementAttribute(axApp, kAXFocusedWindowAttribute as CFString)
         let mainWin = copyElementAttribute(axApp, kAXMainWindowAttribute as CFString)
         let isAppFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
@@ -2352,6 +2288,8 @@ public final class AXWindowController {
 
         for (axIdx, win) in rawWindows.enumerated() {
             guard isInspectableStandardWindow(win, bundleID: bundleID, screens: screens) else { continue }
+            if let excluded, windowNumber(of: win) == excluded { continue }
+            let onOtherDesktop = axIdx >= firstElsewhere
             let minimized = isMinimized(win)
             let fullScreen = isFullScreen(win)
             let frameQuartz = frame(of: win) ?? .zero
@@ -2359,7 +2297,7 @@ public final class AXWindowController {
 
             var matchedWindowNumber: CGWindowID? = nil
             var zRank = Int.max
-            if !minimized && !frameQuartz.isEmpty {
+            if !minimized && !onOtherDesktop && !frameQuartz.isEmpty {
                 var bestIdx: Int?
                 var bestScore = CGFloat.greatestFiniteMagnitude
                 for (cgIdx, entry) in cgEntries.enumerated() where !usedCGIndices.contains(cgIdx) {
@@ -2427,7 +2365,8 @@ public final class AXWindowController {
                 isFullScreen: fullScreen,
                 isFocused: isFocused,
                 windowNumber: matchedWindowNumber,
-                axIndex: axIdx
+                axIndex: axIdx,
+                isOnOtherDesktop: onOtherDesktop
             )
             records.append(CandidateRecord(axElement: win, item: item, zOrderRank: zRank))
         }
@@ -2544,7 +2483,7 @@ public final class AXWindowController {
 
     // MARK: - Private Helpers
 
-    private static func copyElementAttribute(_ element: AXUIElement, _ attribute: CFString) -> AXUIElement? {
+    static func copyElementAttribute(_ element: AXUIElement, _ attribute: CFString) -> AXUIElement? {
         var val: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute, &val) == .success,
               let unwrapped = val, CFGetTypeID(unwrapped) == AXUIElementGetTypeID()
@@ -2554,7 +2493,7 @@ public final class AXWindowController {
         return window
     }
 
-    private static func copyWindows(_ appElement: AXUIElement) -> [AXUIElement]? {
+    static func copyWindows(_ appElement: AXUIElement) -> [AXUIElement]? {
         var val: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &val) == .success,
               let wins = val as? [AXUIElement]
@@ -2563,7 +2502,7 @@ public final class AXWindowController {
         return wins
     }
 
-    private static func isCandidateMainWindow(_ window: AXUIElement) -> Bool {
+    static func isCandidateMainWindow(_ window: AXUIElement) -> Bool {
         var roleRef: CFTypeRef?
         var subroleRef: CFTypeRef?
         AXUIElementCopyAttributeValue(window, kAXRoleAttribute as CFString, &roleRef)

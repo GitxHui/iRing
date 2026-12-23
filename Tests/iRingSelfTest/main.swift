@@ -340,7 +340,6 @@ do {
     settings.dockShape = .radialOnly
     settings.horizontalDockHeight = 62
     settings.circularDockDiameter = 210
-    settings.hideInactiveStagedApps = true
     settings.launchAtLogin = true
     settings.hideMenuBarIcon = true
     settings.animationSpeed = .relaxed
@@ -402,7 +401,7 @@ do {
     {"dockShape": "vertical", "dockWidth": 64, "dockGap": 8, "splitGap": 8, "toggleHotkey": "option_space", "numberSwitchModifier": "option", "smartZOrder": true, "matchWindowHeight": false}
     """.data(using: .utf8)!
     let decoded = try JSONDecoder().decode(StageSettings.self, from: legacyJSON)
-    expect(decoded.outerMargin == 8 && decoded.hideInactiveStagedApps == false, "Legacy config keeps default outerMargin & hideInactiveStagedApps")
+    expect(decoded.outerMargin == 8, "Legacy config keeps default outerMargin")
     expect(decoded.dockShape == .dynamicIsland, "Legacy vertical/horizontal/circular dockShape migrates cleanly to Dynamic Island")
     expect(decoded.dynamicIslandTheme == .obsidian && DynamicIslandTheme.allCases == [.obsidian, .appleGlass], "DynamicIslandTheme defaults to obsidian and offers appleGlass")
     expect(decoded.islandPosition == .top && DockEdgePosition.allCases == [.top, .bottom, .left, .right], "islandPosition defaults to top and supports all 4 edges")
@@ -827,50 +826,6 @@ do {
             ) == "5",
         "DockBadgeSnapshot normalizes badge strings/numbers and matches bundleID, path, and localized names"
     )
-
-    // Per-display fail-safe hiding under hideInactiveStagedApps
-    let mainScreenInfo = DisplayGeometry.ScreenInfo(
-        id: "main",
-        frameAppKit: CGRect(x: 0, y: 0, width: 1512, height: 982),
-        visibleFrameAppKit: CGRect(x: 0, y: 0, width: 1512, height: 950),
-        primaryHeight: 982
-    )
-    let extScreenInfo = DisplayGeometry.ScreenInfo(
-        id: "ext",
-        frameAppKit: CGRect(x: -1920, y: 0, width: 1920, height: 1080),
-        visibleFrameAppKit: CGRect(x: -1920, y: 0, width: 1920, height: 1055),
-        primaryHeight: 982
-    )
-    let mainWinRect = CGRect(x: 100, y: 80, width: 1200, height: 800)
-    let extWinRect = CGRect(x: -1600, y: 40, width: 1200, height: 800)
-    expect(
-        DisplayGeometry.shouldHideAppOnScreenSwitch(
-            appWindowFramesQuartz: [],
-            targetScreenID: "main",
-            screens: [mainScreenInfo]
-        ) == true
-            && DisplayGeometry.shouldHideAppOnScreenSwitch(
-                appWindowFramesQuartz: [mainWinRect],
-                targetScreenID: "main",
-                screens: [mainScreenInfo, extScreenInfo]
-            ) == true
-            && DisplayGeometry.shouldHideAppOnScreenSwitch(
-                appWindowFramesQuartz: [extWinRect],
-                targetScreenID: "main",
-                screens: [mainScreenInfo, extScreenInfo]
-            ) == false
-            && DisplayGeometry.shouldHideAppOnScreenSwitch(
-                appWindowFramesQuartz: [mainWinRect, extWinRect],
-                targetScreenID: "main",
-                screens: [mainScreenInfo, extScreenInfo]
-            ) == false
-            && DisplayGeometry.shouldHideAppOnScreenSwitch(
-                appWindowFramesQuartz: [],
-                targetScreenID: "main",
-                screens: [mainScreenInfo, extScreenInfo]
-            ) == false,
-        "shouldHideAppOnScreenSwitch protects secondary-screen & multi-window apps on dual displays"
-    )
 }
 
 // 5b. Radial app ordering & content mode filtering
@@ -1215,35 +1170,6 @@ do {
                 customWindowScale: 1.0
             ),
         "shouldPassOverrideFrameOnAppCommit preserves plain switches while applying resizes and splits"
-    )
-
-    // Multi-display safe target screen resolution when hiding other apps
-    expect(
-        DisplayGeometry.effectiveHideTargetScreenID(
-            explicitScreenID: "ext",
-            targetAppLiveScreenID: "main",
-            dockScreenID: "main",
-            screenCount: 2
-        ) == "ext"
-            && DisplayGeometry.effectiveHideTargetScreenID(
-                explicitScreenID: nil,
-                targetAppLiveScreenID: "ext",
-                dockScreenID: "main",
-                screenCount: 2
-            ) == "ext"
-            && DisplayGeometry.effectiveHideTargetScreenID(
-                explicitScreenID: nil,
-                targetAppLiveScreenID: nil,
-                dockScreenID: "main",
-                screenCount: 2
-            ) == nil
-            && DisplayGeometry.effectiveHideTargetScreenID(
-                explicitScreenID: nil,
-                targetAppLiveScreenID: nil,
-                dockScreenID: "main",
-                screenCount: 1
-            ) == "main",
-        "effectiveHideTargetScreenID never guesses dock screen on multi-display when target screen is unknown"
     )
 
     // Liquid Glass clarity clamping & style derivation
@@ -2735,52 +2661,52 @@ do {
     let snapFloatA = AXWindowController.OnScreenWindowSnapshot(windowNumber: 401, pid: 501, layer: 0, frameQuartz: CGRect(x: vis.minX + 100, y: vis.minY + 120, width: divX - vis.minX - 100, height: 400))
     let snapFloatB = AXWindowController.OnScreenWindowSnapshot(windowNumber: 402, pid: 502, layer: 0, frameQuartz: CGRect(x: divX, y: vis.minY + 120, width: 400, height: 400))
 
-    let autoDetectExact = AXWindowController.resolveAdjacentSplitPairAtCursor(
+    let autoDetectExact = SplitSeam.resolve(
         in: [snapL, snapR],
         cursorQuartz: CGPoint(x: divX, y: divY),
         visibleFrameQuartz: vis,
         excludingPID: 999
     )
-    let autoDetectOffset = AXWindowController.resolveAdjacentSplitPairAtCursor(
+    let autoDetectOffset = SplitSeam.resolve(
         in: [snapL, snapR],
         cursorQuartz: CGPoint(x: divX + 14, y: divY),
         visibleFrameQuartz: vis,
         excludingPID: 999
     )
-    let autoDetectNewOverOld = AXWindowController.resolveAdjacentSplitPairAtCursor(
+    let autoDetectNewOverOld = SplitSeam.resolve(
         in: [snapL2, snapR2, snapL, snapR],
         cursorQuartz: CGPoint(x: divX, y: divY),
         visibleFrameQuartz: vis,
         excludingPID: 999
     )
-    let autoRejectNormal: Bool = AXWindowController.resolveAdjacentSplitPairAtCursor(
+    let autoRejectNormal: Bool = SplitSeam.resolve(
         in: [snapCover],
         cursorQuartz: CGPoint(x: divX, y: divY),
         visibleFrameQuartz: vis,
         excludingPID: 999
     ) == nil
-    let autoRejectCovered: Bool = AXWindowController.resolveAdjacentSplitPairAtCursor(
+    let autoRejectCovered: Bool = SplitSeam.resolve(
         in: [snapCover, snapL, snapR],
         cursorQuartz: CGPoint(x: divX, y: divY),
         visibleFrameQuartz: vis,
         excludingPID: 999
     ) == nil
-    let autoRejectFloating: Bool = AXWindowController.resolveAdjacentSplitPairAtCursor(
+    let autoRejectFloating: Bool = SplitSeam.resolve(
         in: [snapFloatA, snapFloatB],
         cursorQuartz: CGPoint(x: divX, y: divY),
         visibleFrameQuartz: vis,
         excludingPID: 999
     ) == nil
-    let autoRejectFar: Bool = AXWindowController.resolveAdjacentSplitPairAtCursor(
+    let autoRejectFar: Bool = SplitSeam.resolve(
         in: [snapL, snapR],
         cursorQuartz: CGPoint(x: vis.minX + 200, y: divY),
         visibleFrameQuartz: vis,
         excludingPID: 999
     ) == nil
     let autoDetectPass: Bool = (
-        autoDetectExact?.left.windowNumber == 101 && autoDetectExact?.right.windowNumber == 102
-            && autoDetectOffset?.left.windowNumber == 101 && autoDetectOffset?.right.windowNumber == 102
-            && autoDetectNewOverOld?.left.windowNumber == 301 && autoDetectNewOverOld?.right.windowNumber == 302
+        autoDetectExact?.leading.first?.windowNumber == 101 && autoDetectExact?.trailing.first?.windowNumber == 102
+            && autoDetectOffset?.leading.first?.windowNumber == 101 && autoDetectOffset?.trailing.first?.windowNumber == 102
+            && autoDetectNewOverOld?.leading.first?.windowNumber == 301 && autoDetectNewOverOld?.trailing.first?.windowNumber == 302
             && autoRejectNormal && autoRejectCovered && autoRejectFloating && autoRejectFar
     )
 
@@ -2923,12 +2849,42 @@ do {
         excludingPID: 999
     ) == nil
     let dcDockedNil: Bool = AXWindowController.resolveComplementaryFillForDoubleClick(
-        in: [snapR, snapLeft65],
+        in: [snapR, snapL],
         clickedWindow: snapR,
         clickQuartz: CGPoint(x: flushRight.midX, y: flushRight.minY + 18),
         visibleFrameQuartz: vis,
         excludingPID: 999
     ) == nil
+    // At the edge but overlapping its neighbour is not a finished split.
+    let dcDockedOverlap = AXWindowController.resolveComplementaryFillForDoubleClick(
+        in: [snapR, snapLeft65],
+        clickedWindow: snapR,
+        clickQuartz: CGPoint(x: flushRight.midX, y: flushRight.minY + 18),
+        visibleFrameQuartz: vis,
+        excludingPID: 999
+    )
+    // A big window on the right, over the split's left side and over whatever is stacked beneath it.
+    let bigRight = CGRect(x: flushLeft.maxX - 160, y: vis.minY + 60, width: flushRight.width + 160, height: vis.height * 0.75)
+    let snapBig = AXWindowController.OnScreenWindowSnapshot(windowNumber: 711, pid: 811, layer: 0, frameQuartz: bigRight)
+    let snapUnder = AXWindowController.OnScreenWindowSnapshot(
+        windowNumber: 712, pid: 811, layer: 0, frameQuartz: bigRight.offsetBy(dx: 40, dy: 20)
+    )
+    func fillBig(_ below: [AXWindowController.OnScreenWindowSnapshot]) -> AXWindowController.ComplementaryFillTarget? {
+        AXWindowController.resolveComplementaryFillForDoubleClick(
+            in: [snapBig] + below,
+            clickedWindow: snapBig,
+            clickQuartz: CGPoint(x: bigRight.midX, y: bigRight.minY + 12),
+            visibleFrameQuartz: vis,
+            excludingPID: 999
+        )
+    }
+    let bigResults = [fillBig([snapL]), fillBig([snapUnder, snapL]), fillBig([snapL, snapR]), fillBig([snapR, snapUnder, snapL])]
+    let dcBigFills = bigResults.allSatisfy { $0?.anchorIsLeft == true && $0?.anchor.windowNumber == 101 && $0.map { abs($0.fillFrameQuartz.minX - flushRight.minX) <= 2 } == true }
+    expect(
+        dcBigFills && dcDockedOverlap?.anchorIsLeft == true
+            && dcDockedOverlap.map { abs($0.fillFrameQuartz.minX - flushPaired.left.maxX) <= 2 } == true,
+        "Double-click fills the open side even with windows stacked underneath or while overlapping the split"
+    )
     let dcOccludedBuriedRight = AXWindowController.resolveComplementaryFillForDoubleClick(
         in: [snapFloat, snapL, snapCover, snapR],
         clickedWindow: snapFloat,
@@ -2986,28 +2942,7 @@ do {
             && dcNoAnchor && dcTwoAnchors && dcBodyNil && dcTrafficNil && dcDockedNil
     )
 
-    // Single-window focus exemption & live split partner resolution
-    let exemptOnLeft = DisplayGeometry.exemptedBundleIDsForSingleWindowFocus(
-        activeBundleID: "com.test.left",
-        pairedLeftBundleID: "com.test.left",
-        pairedRightBundleID: "com.test.right"
-    )
-    let exemptOnRight = DisplayGeometry.exemptedBundleIDsForSingleWindowFocus(
-        activeBundleID: "com.test.right",
-        pairedLeftBundleID: "com.test.left",
-        pairedRightBundleID: "com.test.right"
-    )
-    let exemptOnThird = DisplayGeometry.exemptedBundleIDsForSingleWindowFocus(
-        activeBundleID: "com.test.third",
-        pairedLeftBundleID: "com.test.left",
-        pairedRightBundleID: "com.test.right"
-    )
-    let exemptOnAutoFill = DisplayGeometry.exemptedBundleIDsForSingleWindowFocus(
-        activeBundleID: "com.test.new",
-        pairedLeftBundleID: nil,
-        pairedRightBundleID: nil,
-        extraKeepBundleIDs: ["com.test.anchor"]
-    )
+    // Live split partner resolution
     let partnerForLeft = AXWindowController.resolvePairedPartner(
         forPID: 201,
         in: [snapL, snapR],
@@ -3033,11 +2968,7 @@ do {
         excludingPID: 999
     ) == nil
     let focusGroupPass: Bool = (
-        exemptOnLeft == ["com.test.left", "com.test.right"]
-            && exemptOnRight == ["com.test.left", "com.test.right"]
-            && exemptOnThird == ["com.test.third"]
-            && exemptOnAutoFill == ["com.test.new", "com.test.anchor"]
-            && partnerForLeft?.partner.windowNumber == 102 && partnerForLeft?.isPrimaryLeft == true
+        partnerForLeft?.partner.windowNumber == 102 && partnerForLeft?.isPrimaryLeft == true
             && partnerForRight?.partner.windowNumber == 101 && partnerForRight?.isPrimaryLeft == false
             && partnerNoneSingle && partnerNoneFull
     )
@@ -3055,7 +2986,7 @@ do {
     )
     for item in barTiles {
         let hitPt = CGPoint(x: barRect.minX + item.rect.midX, y: barRect.minY + item.rect.midY)
-        if DisplayGeometry.topSnapBarHitTest(quartzPoint: hitPt, barFrameQuartz: barRect) != item.zone {
+        if DisplayGeometry.topSnapBarHitTile(quartzPoint: hitPt, barFrameQuartz: barRect).map({ $0.zone == item.zone && $0.cardIndex == item.cardIndex }) != true {
             allTilesHit = false
         }
     }
@@ -3272,6 +3203,116 @@ do {
     expect(
         edgeZonesPass && framesAlignPass && zOrderPass && autoDetectPass && openSlotPass && doubleClickFillPass && focusGroupPass && compStatusPass && allTilesHit && barTriggered && defaultsEnabled && decodedPreserved,
         "Win11 window snap uses proportional 8% edge + 18% quarter hotzones, flush 0-gap splits, Z-order divider guard, adaptive pair detection, complementary slot status guard, open-slot & double-click fill, and Snap-Group focus exemption"
+    )
+}
+
+// 10b. Shared seams: stacked, one beside a stack, 2x2, gaps, minimum sizes
+do {
+    typealias Win = SplitSeam.Window
+    let vis = CGRect(x: 0, y: 25, width: 1440, height: 875)
+    let midX: CGFloat = 720
+    let midY: CGFloat = 462
+    func win(_ n: CGWindowID, _ x0: CGFloat, _ y0: CGFloat, _ x1: CGFloat, _ y1: CGFloat) -> Win {
+        Win(windowNumber: n, pid: pid_t(n + 1000), layer: 0, frameQuartz: CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0))
+    }
+    func seam(_ windows: [Win], _ x: CGFloat, _ y: CGFloat) -> SplitSeam? {
+        SplitSeam.resolve(in: windows, cursorQuartz: CGPoint(x: x, y: y), visibleFrameQuartz: vis, excludingPID: 999)
+    }
+    func ids(_ windows: [Win]?) -> Set<CGWindowID> { Set((windows ?? []).map(\.windowNumber)) }
+
+    let tl = win(1, 0, 25, midX, midY), tr = win(2, midX, 25, 1440, midY)
+    let bl = win(3, 0, midY, midX, 900), br = win(4, midX, midY, 1440, 900)
+    let leftFull = win(5, 0, 25, midX, 900)
+
+    // Top / bottom halves
+    let topHalf = win(6, 0, 25, 1440, midY), bottomHalf = win(7, 0, midY, 1440, 900)
+    let stacked = seam([topHalf, bottomHalf], 500, midY)
+    let moved = stacked?.frames(at: 600)
+    expect(
+        stacked?.axis == .topBottom && ids(stacked?.leading) == [6] && ids(stacked?.trailing) == [7]
+            && stacked?.position == midY
+            && moved?.leading == [CGRect(x: 0, y: 25, width: 1440, height: 575)]
+            && moved?.trailing == [CGRect(x: 0, y: 600, width: 1440, height: 300)],
+        "Stacked windows share a horizontal seam and only their touching edges move"
+    )
+
+    // One window beside a stack
+    let oneTwo = [leftFull, tr, br]
+    let tall = seam(oneTwo, midX, 200)
+    let right = seam(oneTwo, 1000, midY)
+    expect(
+        tall?.axis == .leftRight && ids(tall?.leading) == [5] && ids(tall?.trailing) == [2, 4]
+            && tall?.extentMin == 25 && tall?.extentMax == 900
+            && right?.axis == .topBottom && ids(right?.leading) == [2] && ids(right?.trailing) == [4],
+        "One window beside a stack moves the whole stack sideways and splits the stack vertically"
+    )
+
+    // 2x2: rows move on their own until an edge is shared across both columns
+    let quad = [tl, tr, bl, br]
+    let topRow = seam(quad, midX, 200)
+    let leftColumn = seam(quad, 300, midY)
+    let shifted = [win(1, 0, 25, 900, midY), win(2, 900, 25, 1440, midY), bl, br]
+    let shared = seam(shifted, 300, midY)
+    expect(
+        ids(topRow?.windows) == [1, 2] && topRow?.axis == .leftRight
+            && ids(leftColumn?.windows) == [1, 3] && leftColumn?.axis == .topBottom
+            && ids(shared?.windows) == [1, 2, 3, 4]
+            && seam(quad, midX, midY) == nil,
+        "2x2 seams include exactly the windows that would otherwise overlap or leave a gap"
+    )
+
+    // Loose, hidden and covered windows
+    let looseTop = win(8, 300, 200, 800, 450), looseBottom = win(9, 300, 450, 800, 700)
+    let cover = win(10, 200, 300, 900, 700)
+    let hiddenBottom = win(11, 0, midY, 1440, 900)
+    expect(
+        seam([looseTop, looseBottom], 500, 450) == nil
+            && seam([cover, topHalf, bottomHalf], 500, midY) == nil
+            && seam([cover, topHalf, bottomHalf], 1200, midY)?.axis == .topBottom
+            && ids(seam([topHalf, bottomHalf, hiddenBottom], 500, midY)?.windows) == [6, 7],
+        "Seams ignore loose windows, covered stretches and windows hidden behind the split"
+    )
+
+    // Gaps, limits and minimum sizes
+    let gapSeam = seam([win(12, 8, 33, 716, 892), win(13, 724, 33, 1432, 892)], midX, 400)
+    let sloppy = seam([win(14, 0, 25, 1440, 452), win(15, 0, midY, 1440, 900)], 500, 457)
+    let gapFrames = gapSeam?.frames(at: 800)
+    let target: CGFloat = 700
+    let wanted = stacked!.frames(at: target)
+    let stubborn = CGRect(x: 0, y: 700, width: 1440, height: 260)
+    let settled = stacked!.settledPosition(target, actualLeading: wanted.leading, actualTrailing: [stubborn])
+    expect(
+        gapSeam?.gap == 8 && gapFrames?.leading.first?.maxX == 796 && gapFrames?.trailing.first?.minX == 804
+            && sloppy?.gap == 0
+            && stacked?.clamped(0) == 25 + 875 * 0.25 && stacked?.clamped(5000) == 900 - 875 * 0.25
+            && abs((stacked?.ratio(at: 25 + 437.5) ?? 0) - 0.5) < 0.001
+            && settled == 640
+            && stacked!.settledPosition(target, actualLeading: wanted.leading, actualTrailing: wanted.trailing) == target,
+        "Seams keep a real layout gap, close leftovers, clamp to 25% and yield to minimum window sizes"
+    )
+}
+
+// 10c. Ring follows the shared glass clarity
+do {
+    var s = StageSettings()
+    s.glassOpacity = 0
+    let solid = s.ringGlassMetrics(isDark: false)
+    s.ringFollowsGlassClarity = true
+    let clear = s.ringGlassMetrics(isDark: false)
+    let reduced = s.ringGlassMetrics(isDark: false, reduceTransparency: true)
+    s.glassOpacity = 0.5
+    let mid = s.ringGlassMetrics(isDark: false)
+    s.glassOpacity = 1
+    let full = s.ringGlassMetrics(isDark: false)
+    let decoded = try JSONDecoder().decode(StageSettings.self, from: JSONEncoder().encode(s))
+    let legacy = try JSONDecoder().decode(StageSettings.self, from: Data("{}".utf8))
+    expect(
+        solid.tintAlpha == 0.80 && !solid.isClearGlass && reduced == solid
+            && clear.isClearGlass && clear.blurAlpha == 0 && clear.tintAlpha <= 0.12
+            && clear.tintAlpha < mid.tintAlpha && mid.tintAlpha < full.tintAlpha
+            && full.blurAlpha == 1 && full.tintAlpha > 0.95
+            && decoded.ringFollowsGlassClarity && !legacy.ringFollowsGlassClarity,
+        "Ring body follows glass clarity only when enabled, and stays solid with Reduce Transparency"
     )
 }
 
@@ -4152,6 +4193,77 @@ do {
     )
 }
 
+// MARK: - Cursor Dock on the open side of a split, English app names
+
+do {
+    typealias Snap = AXWindowController.OnScreenWindowSnapshot
+    let vis = CGRect(x: 0, y: 30, width: 1600, height: 970)
+    let left = CGRect(x: 0, y: 30, width: 800, height: 970), right = CGRect(x: 800, y: 30, width: 800, height: 970)
+    let top = CGRect(x: 0, y: 30, width: 1600, height: 485), bottom = CGRect(x: 0, y: 515, width: 1600, height: 485)
+    func open(_ f: CGRect) -> CGRect? { AXWindowController.splitComplementFrame(of: f, visibleFrameQuartz: vis) }
+    expect(
+        open(left) == right && open(right) == left && open(top) == bottom && open(bottom) == top
+            && open(CGRect(x: 0, y: 30, width: 1040, height: 970)) == CGRect(x: 1040, y: 30, width: 560, height: 970)
+            && open(CGRect(x: 800, y: 30, width: 800, height: 485)) == CGRect(x: 800, y: 515, width: 800, height: 485),
+        "The open side of a half, two-thirds or quarter split is the rest of the screen beside it"
+    )
+    expect(
+        open(vis) == nil && open(CGRect(x: 200, y: 200, width: 800, height: 600)) == nil,
+        "A maximised or free-floating window leaves no open side"
+    )
+    func snap(_ n: CGWindowID, _ f: CGRect) -> Snap { Snap(windowNumber: n, pid: 900 + pid_t(n), layer: 0, frameQuartz: f) }
+    func occupied(_ w: [Snap]) -> Bool { AXWindowController.isSplitSlotOccupied(right, in: w, excludingPID: 1) }
+    let anchor = snap(1, left)
+    expect(
+        !occupied([anchor])
+            && !occupied([anchor, snap(2, vis)])
+            && !occupied([anchor, snap(2, vis), snap(3, right)])
+            && !occupied([anchor, snap(2, CGRect(x: 900, y: 200, width: 500, height: 500))])
+            && occupied([anchor, snap(2, right)])
+            && occupied([anchor, snap(2, CGRect(x: 800, y: 30, width: 800, height: 485))]),
+        "Only a window tiled into the open side counts as filling it, not one behind or floating over it"
+    )
+
+    var s = StageSettings()
+    expect(!s.opensSplitFillPicker, "Nothing opens after a split by default")
+    s.splitFillPicker = .windows
+    let copy = try? JSONDecoder().decode(StageSettings.self, from: JSONEncoder().encode(s))
+    expect(copy?.splitFillPicker == .windows, "The picker shown after a split is saved")
+    let earlier = try? JSONDecoder().decode(StageSettings.self, from: Data(#"{"splitOpensCursorDock": true}"#.utf8))
+    expect(earlier?.splitFillPicker == .cursorDock, "The earlier Cursor Dock switch carries over")
+
+    let area = CGSize(width: 1000, height: 1100)
+    for count in [1, 2, 5, 12, 30] {
+        let sizes = (0..<count).map { CGSize(width: 600 + CGFloat($0 % 4) * 300, height: 500 + CGFloat($0 % 3) * 250) }
+        let rects = WindowOverviewLayout.frames(for: sizes, in: area)
+        let inside = rects.allSatisfy { CGRect(origin: .zero, size: area).insetBy(dx: -0.5, dy: -0.5).contains($0) }
+        let apart = rects.indices.allSatisfy { i in rects.indices.allSatisfy { $0 <= i || !rects[i].intersects(rects[$0]) } }
+        expect(rects.count == count && inside && apart, "\(count) windows fit the open side without overlapping")
+    }
+
+    // A config saved while single-window focus still existed must keep loading.
+    let oldConfig = Data(#"{"hideInactiveStagedApps": true, "splitAutoFillEnabled": false}"#.utf8)
+    expect(
+        (try? JSONDecoder().decode(StageSettings.self, from: oldConfig))?.splitAutoFillEnabled == false,
+        "Settings that still contain the removed single-window focus option load normally"
+    )
+
+    let previous = L10n.currentLanguage
+    let notes = StageAppItem(bundleIdentifier: "com.apple.Notes", displayName: "备忘录", appPath: "/System/Applications/Notes.app")
+    L10n.setLanguage(.zhHans)
+    let zhName = notes.displayName
+    L10n.setLanguage(.en)
+    let enName = notes.displayName
+    let saved = (try? JSONEncoder().encode(notes)).flatMap { try? JSONDecoder().decode(StageAppItem.self, from: $0) }
+    let han = AppLanguage.allCases.map(\.label).joined().range(of: "\\p{Han}", options: .regularExpression)
+    L10n.setLanguage(.zhHans)
+    expect(
+        zhName == "备忘录" && enName == "Notes" && saved?.displayName == "备忘录" && han == nil,
+        "The English interface shows English app and language names, and saving keeps the original name"
+    )
+    L10n.setLanguage(previous)
+}
+
 // MARK: - 4-Edge Window Strip Geometry, Idle Monitor/Polling Gating & Secure Input Diagnostics
 
 do {
@@ -4397,6 +4509,58 @@ do {
         hit185 && miss220 && comfort185Delay && orbsOK,
         "200pt default Cursor-Only edge snap and compact 46x46 / 104x46 icon-only Island action orbs behave cleanly"
     )
+}
+
+// 10d. Split fills bring the chosen window here, whichever window or app was chosen
+do {
+    let vis = CGRect(x: 0, y: 30, width: 1600, height: 900)
+    func snap(_ number: CGWindowID, _ pid: pid_t, _ rect: CGRect) -> AXWindowController.OnScreenWindowSnapshot {
+        .init(windowNumber: number, pid: pid, layer: 0, frameQuartz: rect)
+    }
+    let left = snap(1, 10, CGRect(x: 0, y: 30, width: 800, height: 900))
+    let right = snap(2, 20, CGRect(x: 800, y: 30, width: 800, height: 900))
+    let floating = snap(3, 10, CGRect(x: 850, y: 60, width: 700, height: 840))
+    let full = snap(4, 40, vis)
+    func slot(_ number: CGWindowID, _ windows: [AXWindowController.OnScreenWindowSnapshot]) -> CGRect? {
+        AXWindowController.resolveOpenSlot(forWindow: number, in: windows, visibleFrameQuartz: vis, excludingPID: 999)?.fillFrameQuartz
+    }
+
+    expect(slot(77, [left]) == right.frameQuartz, "A window on another desktop fills the open half")
+    expect(slot(3, [floating, left]) == right.frameQuartz, "A second window of the split app itself fills the open half")
+    expect(slot(1, [left]) == nil && slot(1, [left, right]) == nil, "Choosing the split's own window does not move it")
+    expect(slot(1, [left, snap(5, 50, right.frameQuartz.offsetBy(dx: 0, dy: 0)), full]) == nil, "A complete split has no open half")
+    expect(slot(77, [left, right]) == nil, "A third window does not replace half of a complete split")
+    expect(slot(4, [full, left]) == nil, "A window already covering the split stays as it is")
+    expect(slot(4, [left, full]) == right.frameQuartz, "A window behind the split fills the open half")
+
+    let open = AXWindowController.resolveOpenComplementarySlot(
+        in: [left, snap(6, 60, floating.frameQuartz)], visibleFrameQuartz: vis, excludingPID: 999, targetAppPID: 60
+    )
+    expect(open?.fillFrameQuartz == right.frameQuartz, "An app floating over the open half can still fill it")
+
+    typealias Traits = AXWindowController.FillWindowTraits
+    let elsewhere = Traits(isFocused: true, area: 900)
+    let otherScreen = Traits(isOnVisibleSpace: true, area: 500)
+    let here = Traits(isOnVisibleSpace: true, isOnTargetScreen: true, area: 100)
+    let fullScreen = Traits(isFullScreen: true, isOnVisibleSpace: true, isFocused: true, area: 999)
+    expect(AXWindowController.bestFillWindowIndex([elsewhere, otherScreen, here, fullScreen]) == 2, "The window already here is used first")
+    expect(AXWindowController.bestFillWindowIndex([fullScreen, elsewhere]) == 1, "A window on another desktop is used before a full-screen one")
+    expect(AXWindowController.bestFillWindowIndex([fullScreen]) == 0 && AXWindowController.bestFillWindowIndex([]) == nil, "A lone full-screen window is still used")
+}
+
+// 10e. Running state follows the process
+do {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    process.arguments = ["30"]
+    try? process.run()
+    let pid = process.processIdentifier
+    let alive = AXWindowController.isProcessAlive(pid, bundlePath: "/bin")
+    let otherApp = AXWindowController.isProcessAlive(pid, bundlePath: "/Applications/Other.app")
+    process.terminate()
+    process.waitUntilExit()
+    expect(alive && !otherApp, "A live process counts as running only for its own app")
+    expect(!AXWindowController.isProcessAlive(pid, bundlePath: "/bin"), "An app counts as quit once its process is gone")
 }
 
 print("\nResults: \(passed) passed, \(failed) failed.")

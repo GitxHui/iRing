@@ -25,6 +25,14 @@ public struct AppWindowItem: Identifiable, Equatable, Sendable {
     public let isFocused: Bool
     public let windowNumber: CGWindowID?
     public let axIndex: Int
+    /// On a desktop that is not showing now.
+    public let isOnOtherDesktop: Bool
+
+    /// The status worth spelling out. Position and focus already show in the miniature.
+    public var badgeText: String? {
+        if isOnOtherDesktop, !isMinimized, !isFullScreen { return L10n.t("其他桌面", "Other Desktop") }
+        return (isMinimized || isFullScreen || isSecondaryScreen) ? subtitleTag : nil
+    }
 
     public init(
         id: String,
@@ -42,8 +50,10 @@ public struct AppWindowItem: Identifiable, Equatable, Sendable {
         isFullScreen: Bool,
         isFocused: Bool,
         windowNumber: CGWindowID?,
-        axIndex: Int
+        axIndex: Int,
+        isOnOtherDesktop: Bool = false
     ) {
+        self.isOnOtherDesktop = isOnOtherDesktop
         self.id = id
         self.pid = pid
         self.bundleID = bundleID
@@ -65,11 +75,18 @@ public struct AppWindowItem: Identifiable, Equatable, Sendable {
 
 public enum AppWindowInspector {
     public enum WindowStripMetrics {
-        public static let cardWidth: CGFloat = 172
-        public static let cardHeight: CGFloat = 54
-        public static let cardSpacing: CGFloat = 8
-        public static let outerPadX: CGFloat = 10
-        public static let outerPadY: CGFloat = 10
+        /// Each inner radius is the outer radius minus the padding, so every corner stays concentric.
+        public static let outerRadius: CGFloat = 22
+        public static let outerPadX: CGFloat = 8
+        public static let outerPadY: CGFloat = 8
+        public static let cardRadius: CGFloat = outerRadius - outerPadX
+        public static let cardPad: CGFloat = 6
+        public static let previewRadius: CGFloat = cardRadius - cardPad
+        public static let previewSize = CGSize(width: 148, height: 92)
+        public static let titleHeight: CGFloat = 26
+        public static let cardWidth: CGFloat = previewSize.width + cardPad * 2
+        public static let cardHeight: CGFloat = previewSize.height + cardPad + titleHeight
+        public static let cardSpacing: CGFloat = 2
         public static let shadowPad: CGFloat = 14
         public static let maxVisibleCards: Int = 4
         public static let gapFromCapsule: CGFloat = 10

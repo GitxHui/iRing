@@ -894,61 +894,6 @@ public enum DisplayGeometry {
         layout != .stage || pinnedFillFrame != nil || customWindowScale < 0.999
     }
 
-    /// Resolves which display's other staged apps may be hidden; on multi-display systems, never
-    /// falls back to the dock display if the target app's display cannot be confirmed.
-    public static func effectiveHideTargetScreenID(
-        explicitScreenID: String?,
-        targetAppLiveScreenID: String?,
-        dockScreenID: String?,
-        screenCount: Int
-    ) -> String? {
-        if let explicitScreenID { return explicitScreenID }
-        if let targetAppLiveScreenID { return targetAppLiveScreenID }
-        return screenCount <= 1 ? dockScreenID : nil
-    }
-
-    /// Computes the set of bundle IDs that must remain visible under Single-Window Focus
-    /// (`hideInactiveStagedApps`): always keeps `activeBundleID`, automatically exempts its
-    /// paired side-by-side split partner when `activeBundleID` belongs to a split pair, and
-    /// preserves any explicit `extraKeepBundleIDs` (e.g. an anchor window during auto-fill).
-    public static func exemptedBundleIDsForSingleWindowFocus(
-        activeBundleID: String,
-        pairedLeftBundleID: String?,
-        pairedRightBundleID: String?,
-        extraKeepBundleIDs: Set<String> = []
-    ) -> Set<String> {
-        var keep: Set<String> = extraKeepBundleIDs
-        keep.insert(activeBundleID)
-        if let left = pairedLeftBundleID, let right = pairedRightBundleID,
-           activeBundleID == left || activeBundleID == right {
-            keep.insert(left)
-            keep.insert(right)
-        }
-        return keep
-    }
-
-    /// Returns `true` only when hiding the process cannot vanish any visible window on another display.
-    public static func shouldHideAppOnScreenSwitch(
-        appWindowFramesQuartz: [CGRect],
-        targetScreenID: String?,
-        screens: [ScreenInfo]
-    ) -> Bool {
-        guard let targetScreenID, !screens.isEmpty else { return false }
-        if screens.count <= 1 {
-            return true
-        }
-        guard !appWindowFramesQuartz.isEmpty else { return false }
-        for frame in appWindowFramesQuartz {
-            guard let winScreenID = screen(containingQuartzRect: frame, screens: screens)?.id else {
-                return false
-            }
-            if winScreenID != targetScreenID {
-                return false
-            }
-        }
-        return true
-    }
-
     // MARK: - Dynamic Island Drag-to-Split & Unpin Drop Zone Geometry
 
     /// Maps a desktop drag pointer (Quartz coords) on `screen` to one of 9 split/tile targets
@@ -1363,7 +1308,11 @@ public enum DisplayGeometry {
         return (leftRect, rightRect, dividerX)
     }
 
-    public static let topSnapBarSize = CGSize(width: 446, height: 70)
+    public static let topSnapBarSize = CGSize(width: 648, height: 100)
+    public static let topSnapBarCornerRadius: CGFloat = 30
+    public static let topSnapBarPadding: CGFloat = 16
+    /// Concentric with the bar: outer radius minus the padding between them.
+    public static let topSnapBarCardCornerRadius: CGFloat = topSnapBarCornerRadius - topSnapBarPadding
 
     public static func topSnapBarFrameQuartz(on screen: ScreenInfo) -> CGRect {
         let vis = screen.visibleFrameQuartz
@@ -1402,13 +1351,13 @@ public enum DisplayGeometry {
         return isAtPhysicalTop ? 0.04 : 0.14
     }
 
-    /// Computes each miniature display card bezel inside `barSize` (`~16:10` Apple notebook display proportion).
+    /// Computes each miniature display card inside `barSize` (`~16:10` Apple notebook display proportion).
     public static func topSnapBarCardRects(in barSize: CGSize) -> [(cardIndex: Int, id: String, rect: CGRect)] {
         let cards = topSnapBarCards
         guard !cards.isEmpty else { return [] }
-        let padX: CGFloat = 12
-        let padY: CGFloat = 10
-        let cardGap: CGFloat = 9
+        let padX = topSnapBarPadding
+        let padY = topSnapBarPadding
+        let cardGap: CGFloat = 16
         let availW = max(1, barSize.width - padX * 2 - cardGap * CGFloat(cards.count - 1))
         let cardW = availW / CGFloat(cards.count)
         let cardH = max(1, barSize.height - padY * 2)
@@ -1419,17 +1368,16 @@ public enum DisplayGeometry {
         }
     }
 
-    /// Computes exact top-left local tile rectangles inside each miniature card bezel so SwiftUI drawing and hit-testing align 1:1.
+    /// Computes exact top-left local tile rectangles inside each miniature card so SwiftUI drawing and hit-testing align 1:1.
     public static func topSnapBarTileRects(in barSize: CGSize) -> [(cardIndex: Int, tileIndex: Int, zone: WindowSnapZone, rect: CGRect)] {
         let cards = topSnapBarCards
         let cardRects = topSnapBarCardRects(in: barSize)
         guard !cards.isEmpty, cards.count == cardRects.count else { return [] }
-        let cardInnerPad: CGFloat = 3.5
-        let tileGap: CGFloat = 2.5
+        let tileGap: CGFloat = 4
 
         var result: [(cardIndex: Int, tileIndex: Int, zone: WindowSnapZone, rect: CGRect)] = []
         for (cardIdx, card) in cards.enumerated() {
-            let inner = cardRects[cardIdx].rect.insetBy(dx: cardInnerPad, dy: cardInnerPad)
+            let inner = cardRects[cardIdx].rect
             for (tileIdx, tile) in card.tiles.enumerated() {
                 let n = tile.normalizedRect
                 let insetLeft: CGFloat = n.minX > 0.001 ? tileGap * 0.5 : 0
@@ -1448,12 +1396,15 @@ public enum DisplayGeometry {
         return result
     }
 
-    public static func topSnapBarHitTest(quartzPoint point: CGPoint, barFrameQuartz: CGRect) -> WindowSnapZone? {
+    public static func topSnapBarHitTile(
+        quartzPoint point: CGPoint,
+        barFrameQuartz: CGRect
+    ) -> (cardIndex: Int, zone: WindowSnapZone)? {
         guard barFrameQuartz.contains(point) else { return nil }
         let local = CGPoint(x: point.x - barFrameQuartz.minX, y: point.y - barFrameQuartz.minY)
         for item in topSnapBarTileRects(in: barFrameQuartz.size) {
             if item.rect.insetBy(dx: -2, dy: -2).contains(local) {
-                return item.zone
+                return (item.cardIndex, item.zone)
             }
         }
         return nil

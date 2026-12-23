@@ -1370,6 +1370,23 @@ public enum FloatingIslandLayoutStyle: String, CaseIterable, Codable, Identifiab
     }
 }
 
+/// What opens on the empty side after one side of the screen is split.
+public enum SplitFillPicker: String, CaseIterable, Codable, Identifiable, Sendable {
+    case off
+    case cursorDock = "cursor_dock"
+    case windows
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .off: return L10n.t("关闭", "Off")
+        case .cursorDock: return L10n.t("光标 Dock", "Cursor Dock")
+        case .windows: return L10n.t("平铺窗口", "All Windows")
+        }
+    }
+}
+
 public struct StageSettings: Codable, Equatable, Sendable {
     public static let currentSettingsVersion: Int = 5
 
@@ -1402,6 +1419,8 @@ public struct StageSettings: Codable, Equatable, Sendable {
     public var glassStyle: AppleGlassStyle = .clear
     public var glassOpacity: Double = 0.18
     public var glassSpecularIntensity: Double = 0.65
+    /// Lets the ring body follow `glassOpacity` down to clear glass. Off keeps the near-opaque frosted body.
+    public var ringFollowsGlassClarity: Bool = false
     public var hasCompletedOnboarding: Bool = false
     public var followActiveScreen: Bool = false
     public var radialTrigger: RadialTriggerMode = .middleClickDrag
@@ -1418,7 +1437,6 @@ public struct StageSettings: Codable, Equatable, Sendable {
     public var previewBorderThickness: Double = 5.5
     public var previewCornerRadius: Double = 16
 
-    public var hideInactiveStagedApps: Bool = false
     public var smartZOrder: Bool = true
     public var launchAtLogin: Bool = false
     public var hideMenuBarIcon: Bool = false
@@ -1617,6 +1635,13 @@ public struct StageSettings: Codable, Equatable, Sendable {
     public var windowDragSnapEnabled: Bool = true
     public var windowDragSnapTopBarEnabled: Bool = true
     public var splitAutoFillEnabled: Bool = true
+    /// After one side is split and the other is empty, open the Cursor Dock there to pick an app.
+    public var splitFillPicker: SplitFillPicker = .off
+    public var opensSplitFillPicker: Bool {
+        splitFillPicker == .windows || (splitFillPicker == .cursorDock && cursorIslandEnabled)
+    }
+
+    private enum RetiredKeys: String, CodingKey { case splitOpensCursorDock }
     public var syncWithSystemDock: Bool = false
 
     public mutating func applySystemDockAppearance(
@@ -2121,6 +2146,41 @@ public struct StageSettings: Codable, Equatable, Sendable {
         }
     }
 
+    public struct RingGlassMetrics: Equatable, Sendable {
+        /// Opacity of the behind-window blur.
+        public let blurAlpha: Double
+        /// Opacity of the ring's own body color.
+        public let tintAlpha: Double
+        /// Opacity of the selected sector's color.
+        public let wedgeAlpha: Double
+        public let isClearGlass: Bool
+    }
+
+    /// Ring body for the current settings. With `ringFollowsGlassClarity` it uses the same curve as the Dock and
+    /// the top snap bar. At full frost it matches the solid look.
+    public func ringGlassMetrics(isDark: Bool, reduceTransparency: Bool = false) -> RingGlassMetrics {
+        guard ringFollowsGlassClarity, !reduceTransparency else {
+            let blur: Double = switch glassStyle {
+            case .clear: max(0.42, 0.42 + glassOpacity * 0.75)
+            case .regular: max(0.55, 0.58 + glassOpacity * 0.60)
+            case .frosted: max(0.72, 0.74 + glassOpacity * 0.36)
+            }
+            return RingGlassMetrics(
+                blurAlpha: min(1.0, blur),
+                tintAlpha: isDark ? 0.76 + glassOpacity * 0.20 : 0.80 + glassOpacity * 0.18,
+                wedgeAlpha: 1.0,
+                isClearGlass: false
+            )
+        }
+        let layers = Self.glassLayerOpacities(forFrost: clampedGlassOpacity)
+        return RingGlassMetrics(
+            blurAlpha: layers.clearBlur,
+            tintAlpha: isDark ? 0.12 + layers.tintVeil * 0.84 : 0.10 + layers.tintVeil * 0.88,
+            wedgeAlpha: 0.72 + clampedGlassOpacity * 0.28,
+            isClearGlass: true
+        )
+    }
+
     public struct GlassSurfaceResolvedMetrics: Equatable, Sendable {
         public let usesBlurBackdrop: Bool
         public let isOpaqueFallback: Bool
@@ -2383,6 +2443,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
         self.glassStyle = try c.decodeIfPresent(AppleGlassStyle.self, forKey: .glassStyle) ?? .clear
         self.glassOpacity = try c.decodeIfPresent(Double.self, forKey: .glassOpacity) ?? 0.18
         self.glassSpecularIntensity = try c.decodeIfPresent(Double.self, forKey: .glassSpecularIntensity) ?? 0.65
+        self.ringFollowsGlassClarity = try c.decodeIfPresent(Bool.self, forKey: .ringFollowsGlassClarity) ?? false
         self.hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? false
         self.followActiveScreen = try c.decodeIfPresent(Bool.self, forKey: .followActiveScreen) ?? false
         self.radialTrigger = try c.decodeIfPresent(RadialTriggerMode.self, forKey: .radialTrigger) ?? .middleClickDrag
@@ -2400,7 +2461,6 @@ public struct StageSettings: Codable, Equatable, Sendable {
             ?? (legacyParticleEffects ? .starlightConfetti : .off)
         self.previewBorderThickness = try c.decodeIfPresent(Double.self, forKey: .previewBorderThickness) ?? 5.5
         self.previewCornerRadius = try c.decodeIfPresent(Double.self, forKey: .previewCornerRadius) ?? 16
-        self.hideInactiveStagedApps = try c.decodeIfPresent(Bool.self, forKey: .hideInactiveStagedApps) ?? false
         self.smartZOrder = try c.decodeIfPresent(Bool.self, forKey: .smartZOrder) ?? true
         self.launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
         self.hideMenuBarIcon = try c.decodeIfPresent(Bool.self, forKey: .hideMenuBarIcon) ?? false
@@ -2508,6 +2568,9 @@ public struct StageSettings: Codable, Equatable, Sendable {
         self.windowDragSnapEnabled = try c.decodeIfPresent(Bool.self, forKey: .windowDragSnapEnabled) ?? true
         self.windowDragSnapTopBarEnabled = try c.decodeIfPresent(Bool.self, forKey: .windowDragSnapTopBarEnabled) ?? true
         self.splitAutoFillEnabled = try c.decodeIfPresent(Bool.self, forKey: .splitAutoFillEnabled) ?? true
+        let opensDock = try? decoder.container(keyedBy: RetiredKeys.self).decodeIfPresent(Bool.self, forKey: .splitOpensCursorDock)
+        self.splitFillPicker = (try? c.decodeIfPresent(SplitFillPicker.self, forKey: .splitFillPicker))
+            ?? (opensDock == true ? .cursorDock : .off)
         self.syncWithSystemDock = try c.decodeIfPresent(Bool.self, forKey: .syncWithSystemDock) ?? false
     }
 }

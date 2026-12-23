@@ -2038,6 +2038,15 @@ public final class LoopRadialController {
                     self?.state.quickQuitFlashBundleID = nil
                 }
             }
+            // The app may refuse to quit, for example to ask about unsaved changes.
+            let gen = sessionGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                guard let self, self.sessionGeneration == gen,
+                      AXWindowController.runningApp(bundleIdentifier: bid) != nil
+                else { return }
+                self.state.sessionQuitBundleIDs.remove(bid)
+                self.updatePreview()
+            }
         case 48:
             if state.mode == .appSwitcher && state.selectedIndex == nil {
                 configureSplitCursorHitTest()
@@ -2187,6 +2196,9 @@ public final class LoopRadialController {
             sessionOpenSlot = activeScr.flatMap { AXWindowController.detectOpenComplementarySlot(on: $0) }
         }
         guard let slot = sessionOpenSlot else { return nil }
+        if let window = state.activeSelectedWindowItem {
+            return window.windowNumber == slot.anchor.windowNumber ? nil : slot
+        }
 
         let apps = state.sessionApps.isEmpty ? coordinator.radialDisplayedApps : state.sessionApps
         if let idx = state.selectedIndex, idx >= 0, idx < apps.count {
@@ -2619,7 +2631,8 @@ public final class LoopRadialController {
                         bundleID: chosenID,
                         pid: chosen.item.pid,
                         window: chosen.axElement,
-                        fallbackFrameQuartz: chosen.item.frameQuartz
+                        fallbackFrameQuartz: chosen.item.frameQuartz,
+                        preferredScreenID: screenID
                     )
                 }
             } else {
@@ -2658,6 +2671,11 @@ public final class LoopRadialController {
                 )
             } else {
                 coordinator.applySplitLayoutToFrontmostWindow(layout: layout, screenID: screenID, overrideFrameQuartz: targetFrame)
+            }
+            if layout.isSplitLayout, savedCustomScale >= 0.999 {
+                let placed = targetPID.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+                    ?? lockedApp?.bundleIdentifier ?? frontBundle
+                coordinator.offerSplitFillPicker(of: targetFrame, bundleID: placed)
             }
         }
     }
@@ -2796,6 +2814,7 @@ public struct LoopRadialRenderItem: Identifiable {
 public struct LoopRadialArtwork: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     public let items: [LoopRadialRenderItem]
     public let selectedIndex: Int?
@@ -3043,7 +3062,7 @@ public struct LoopRadialArtwork: View {
                 }
             }()
             let mat = nativeGlassMaterial(for: settings.glassStyle)
-            let alpha = nativeGlassBlurAlpha(style: settings.glassStyle, opacity: settings.glassOpacity)
+            let alpha = CGFloat(glass.blurAlpha)
             let openDur = LoopAppearAnimationTiming.openDuration(for: appearStyle, speed: settings.ringAnimationSpeed)
             let is3DFlip = (appearStyle == .roll || appearStyle == .mirrorFlip)
             let fadeDuration = is3DFlip ? 0.08 : 0.09
@@ -3138,8 +3157,7 @@ public struct LoopRadialArtwork: View {
                 .saturation(picked.isRunning ? 1.0 : 0.78)
                 .overlay(alignment: .topTrailing) {
                     if let badge = picked.badgeLabel, !badge.isEmpty {
-                        LoopRedBadge(label: badge)
-                            .offset(x: 4, y: -3)
+                        UnreadBadge(label: badge, iconSize: metrics.centerIconSize)
                     }
                 }
                 .overlay(alignment: .bottom) {
@@ -3192,7 +3210,7 @@ public struct LoopRadialArtwork: View {
         isSolidDisc: Bool = false
     ) -> some View {
         let mat = nativeGlassMaterial(for: settings.glassStyle)
-        let alpha = nativeGlassBlurAlpha(style: settings.glassStyle, opacity: settings.glassOpacity)
+        let alpha = CGFloat(glass.blurAlpha)
         if useBehindWindowBlur {
             if appearStyle == .fanUnfold || appearStyle == .roll || appearStyle == .mirrorFlip {
                 Color.clear
@@ -3206,13 +3224,18 @@ public struct LoopRadialArtwork: View {
                         value: isShown
                     )
             }
-        } else if isSolidDisc {
-            Circle().fill(previewSwiftUIMaterial)
-        } else if isCircle {
-            Circle().strokeBorder(previewSwiftUIMaterial, lineWidth: thickness)
         } else {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(previewSwiftUIMaterial, lineWidth: thickness)
+            Group {
+                if isSolidDisc {
+                    Circle().fill(previewSwiftUIMaterial)
+                } else if isCircle {
+                    Circle().strokeBorder(previewSwiftUIMaterial, lineWidth: thickness)
+                } else {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(previewSwiftUIMaterial, lineWidth: thickness)
+                }
+            }
+            .opacity(glass.isClearGlass ? glass.blurAlpha : 1.0)
         }
     }
 
@@ -3231,6 +3254,34 @@ public struct LoopRadialArtwork: View {
         } else {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(.black, lineWidth: thickness)
+        }
+    }
+
+    private var glass: StageSettings.RingGlassMetrics {
+        settings.ringGlassMetrics(isDark: colorScheme == .dark, reduceTransparency: reduceTransparency)
+    }
+
+    /// Lit edges that keep a clear ring readable on any wallpaper. Matches the Dock's glass rim.
+    @ViewBuilder
+    private func liquidRim<S: InsettableShape>(outer: S, innerInset: CGFloat?) -> some View {
+        if glass.isClearGlass {
+            let isDark = colorScheme == .dark
+            let rim = StageSettings.glassRimMetrics(forFrost: settings.clampedGlassOpacity, isDark: isDark)
+            let bevel = iRingDesignTokens.lightGlassRimAngularGradient(peak: rim.bevelPeakAlpha, mid: rim.bevelMidAlpha)
+            let specular = iRingDesignTokens.lightGlassRimAngularGradient(peak: rim.specularPeakAlpha, mid: rim.specularMidAlpha)
+            let contact = Color.black.opacity(rim.outerContactAlpha * (isDark ? 0.45 : 1.0))
+            ZStack {
+                outer.inset(by: 1.3).stroke(bevel, lineWidth: rim.bevelWidth)
+                    .blur(radius: rim.bevelBlur)
+                    .clipShape(outer)
+                outer.inset(by: 0.9).stroke(specular, lineWidth: 1.2)
+                outer.strokeBorder(contact, lineWidth: 0.6)
+                if let innerInset {
+                    outer.inset(by: innerInset - 1.0).stroke(specular, lineWidth: 1.2)
+                    outer.inset(by: innerInset).stroke(contact, lineWidth: 0.6)
+                }
+            }
+            .allowsHitTesting(false)
         }
     }
 
@@ -3282,7 +3333,7 @@ public struct LoopRadialArtwork: View {
             )
             .rotationEffect(.degrees(wedgeRotationDegrees))
         }
-        .opacity(hasSelection ? 1.0 : 0.0)
+        .opacity(hasSelection ? glass.wedgeAlpha : 0.0)
         .animation(.easeOut(duration: 0.07), value: hasSelection)
     }
 
@@ -3298,15 +3349,13 @@ public struct LoopRadialArtwork: View {
         let maskKind: LoopBlurView.MaskKind = isCircle
             ? .donut(diameter: d, thickness: thickness)
             : .squircleDonut(diameter: d, cornerRadius: cr, thickness: thickness)
-        let frost = settings.glassOpacity
         let spec = settings.glassSpecularIntensity
         let innerRimColor: Color = .white.opacity(colorScheme == .dark ? spec * (isAppleGlassTheme ? 0.56 : 0.40) : spec * (isAppleGlassTheme ? 1.0 : 0.92))
         let outerRimColor: Color = .white.opacity(colorScheme == .dark ? spec * (isAppleGlassTheme ? 0.52 : 0.36) : spec * (isAppleGlassTheme ? 1.0 : 0.88))
-        // Near-opaque frosted body: the glass slider only fine-tunes it, so a very low
-        // setting can no longer turn the ring into a grey, see-through smear.
-        let ringTint: Color = colorScheme == .dark
-            ? Color(red: 0.10, green: 0.11, blue: 0.14).opacity(0.76 + frost * 0.20)
-            : Color(red: 0.95, green: 0.955, blue: 0.965).opacity(0.80 + frost * 0.18)
+        // Near-opaque by default. It only turns see-through when the ring is set to follow the glass clarity.
+        let ringTint: Color = (colorScheme == .dark
+            ? Color(red: 0.10, green: 0.11, blue: 0.14)
+            : Color(red: 0.95, green: 0.955, blue: 0.965)).opacity(glass.tintAlpha)
 
         return ZStack {
             backdropBlurView(mask: maskKind, diameter: d, cornerRadius: cr, thickness: thickness, isCircle: isCircle)
@@ -3330,6 +3379,7 @@ public struct LoopRadialArtwork: View {
                             .mask {
                                 LinearGradient(colors: [.white, .clear, .white], startPoint: .topLeading, endPoint: .bottomTrailing)
                             }
+                        liquidRim(outer: Circle(), innerInset: thickness)
                     } else {
                         RoundedRectangle(cornerRadius: cr, style: .continuous)
                             .strokeBorder(outerRimColor, lineWidth: isAppleGlassTheme ? 1.0 : 0.85)
@@ -3340,6 +3390,7 @@ public struct LoopRadialArtwork: View {
                             .mask {
                                 LinearGradient(colors: [.white, .clear, .white], startPoint: .topLeading, endPoint: .bottomTrailing)
                             }
+                        liquidRim(outer: RoundedRectangle(cornerRadius: cr, style: .continuous), innerInset: thickness)
                     }
                 }
             }
@@ -3354,11 +3405,10 @@ public struct LoopRadialArtwork: View {
         palette: (primary: Color, secondary: Color)
     ) -> some View {
         let d = metrics.ringDiameter
-        let frost = settings.glassOpacity
         let spec = settings.glassSpecularIntensity
-        let discTint: Color = colorScheme == .dark
-            ? Color(red: 0.09, green: 0.10, blue: 0.13).opacity(0.76 + frost * 0.20)
-            : Color(red: 0.95, green: 0.955, blue: 0.965).opacity(0.80 + frost * 0.18)
+        let discTint: Color = (colorScheme == .dark
+            ? Color(red: 0.09, green: 0.10, blue: 0.13)
+            : Color(red: 0.95, green: 0.955, blue: 0.965)).opacity(glass.tintAlpha)
         let discRim: Color = .white.opacity(colorScheme == .dark ? spec * 0.50 : spec * 0.95)
 
         return ZStack {
@@ -3379,6 +3429,7 @@ public struct LoopRadialArtwork: View {
                     .clipShape(Circle())
                 Circle()
                     .strokeBorder(discRim, lineWidth: isAppleGlassTheme ? 1.0 : 0.85)
+                liquidRim(outer: Circle(), innerInset: nil)
             }
             .compositingGroup()
         }
@@ -3413,7 +3464,7 @@ public struct LoopRadialArtwork: View {
                 Circle()
                     .strokeBorder(haloBase, lineWidth: thin)
                 Circle()
-                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: thin)
+                    .strokeBorder(Color.primary.opacity(glass.isClearGlass ? 0.05 : 0.12), lineWidth: thin)
 
                 if hasSelection {
                     activeWedgeOverlay(
@@ -3430,6 +3481,7 @@ public struct LoopRadialArtwork: View {
                 if isAppleGlassTheme {
                     Circle().strokeBorder(Color.white.opacity(spec * 0.90), lineWidth: 0.8)
                 }
+                liquidRim(outer: Circle(), innerInset: thin)
             }
             .compositingGroup()
         }
@@ -4752,8 +4804,7 @@ private struct LoopArtworkSatellite: View {
             }
             .overlay(alignment: .topTrailing) {
                 if let badge = item.badgeLabel, !badge.isEmpty {
-                    LoopRedBadge(label: badge)
-                        .offset(x: 4, y: -3)
+                    UnreadBadge(label: badge, iconSize: metrics.iconSize)
                 }
             }
             .overlay {
@@ -4779,35 +4830,6 @@ private struct LoopArtworkSatellite: View {
             .animation(showAnimation, value: isShown)
             .animation(hoverAnimation, value: isSelected)
             .animation(hoverAnimation, value: anySelected)
-    }
-}
-
-private struct LoopRedBadge: View {
-    let label: String
-    private var displayLabel: String { label.count > 3 ? "99+" : label }
-
-    var body: some View {
-        let single = displayLabel.count <= 1
-        Text(displayLabel)
-            .font(.system(size: 9.5, weight: .bold, design: .rounded))
-            .foregroundStyle(.white)
-            .padding(.horizontal, single ? 0 : 4)
-            .frame(minWidth: 15, minHeight: 15)
-            .background(
-                Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 1.0, green: 0.27, blue: 0.23),
-                                Color(red: 0.90, green: 0.16, blue: 0.14)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.32), lineWidth: 0.6))
-            )
-            .shadow(color: Color.black.opacity(0.28), radius: 2, y: 1)
     }
 }
 
@@ -4993,14 +5015,6 @@ private func nativeGlassMaterial(for style: AppleGlassStyle) -> NSVisualEffectVi
     case .clear: return .underWindowBackground
     case .regular: return .hudWindow
     case .frosted: return .menu
-    }
-}
-
-private func nativeGlassBlurAlpha(style: AppleGlassStyle, opacity: Double) -> CGFloat {
-    switch style {
-    case .clear: return min(1.0, max(0.42, CGFloat(0.42 + opacity * 0.75)))
-    case .regular: return min(1.0, max(0.55, CGFloat(0.58 + opacity * 0.60)))
-    case .frosted: return min(1.0, max(0.72, CGFloat(0.74 + opacity * 0.36)))
     }
 }
 

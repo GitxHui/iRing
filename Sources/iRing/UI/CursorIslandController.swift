@@ -215,6 +215,7 @@ public final class CursorIslandController: NSObject {
                 hapticsEnabled: self.coordinator.settings.radialHapticsEnabled
             )
             self.dismiss(animated: true, committed: true)
+            if self.fillOpenSide(bundleID: app.bundleIdentifier, pid: win.pid, window: ax) { return }
             self.coordinator.focusSpecificWindow(
                 bundleID: app.bundleIdentifier,
                 pid: win.pid,
@@ -332,6 +333,7 @@ public final class CursorIslandController: NSObject {
                         hapticsEnabled: self.coordinator.settings.radialHapticsEnabled
                     )
                     self.dismiss(animated: true, committed: true)
+                    if self.fillOpenSide(bundleID: item.bundleIdentifier, pid: selectedWin.item.pid, window: selectedWin.axElement) { return }
                     self.coordinator.focusSpecificWindow(
                         bundleID: item.bundleIdentifier,
                         pid: selectedWin.item.pid,
@@ -344,6 +346,10 @@ public final class CursorIslandController: NSObject {
                     soundEnabled: self.coordinator.settings.cursorIslandSoundEffects,
                     hapticsEnabled: self.coordinator.settings.radialHapticsEnabled
                 )
+                if !isCmd, !isOpt, self.fillOpenSide(bundleID: item.bundleIdentifier) {
+                    self.dismiss(animated: true, committed: true)
+                    return
+                }
                 self.coordinator.handleIconClick(
                     bundleID: item.bundleIdentifier,
                     isCommandPressed: isCmd,
@@ -439,14 +445,50 @@ public final class CursorIslandController: NSObject {
         summon(holdModifier: holdModifier)
     }
 
-    public func summon(holdModifier: NSEvent.ModifierFlags? = nil) {
+    /// The empty side of a split that the next pick should fill.
+    private var openSide: (frameQuartz: CGRect, screenID: String, besideBundleID: String?)? {
+        didSet {
+            windowStrip.isPickingForSplit = openSide != nil
+            if openSide == nil { windowStrip.placedSplitWindow = nil }
+        }
+    }
+
+    /// Opens in the middle of the empty side of a split; whatever is picked goes there.
+    public func summonToFill(frameQuartz: CGRect, screenID: String, besideBundleID: String?) {
+        let center = CGPoint(x: frameQuartz.midX, y: DisplayGeometry.primaryScreenHeight() - frameQuartz.midY)
+        summon(anchorAppKit: center)
+        guard coordinator.isCursorIslandVisible else { return }
+        openSide = (frameQuartz, screenID, besideBundleID)
+        windowStrip.placedSplitWindow = AXWindowController.placedSplitWindow(beside: frameQuartz, bundleID: besideBundleID)
+    }
+
+    /// Sends a committed pick to the empty side, if the Dock was opened for one.
+    private func fillOpenSide(bundleID: String, pid: pid_t? = nil, window: AXUIElement? = nil) -> Bool {
+        guard let side = openSide else { return false }
+        openSide = nil
+        coordinator.fillOpenSide(
+            side.frameQuartz,
+            screenID: side.screenID,
+            besideBundleID: side.besideBundleID,
+            bundleID: bundleID,
+            pid: pid,
+            window: window
+        )
+        return true
+    }
+
+    public func summon(holdModifier: NSEvent.ModifierFlags? = nil, anchorAppKit: CGPoint? = nil) {
+        openSide = nil
         coordinator.onRadialCancelPendingSession?()
         coordinator.onSnapOverlaysDismissRequested?()
         dismissGeneration &+= 1
+        // Show what is running now, not what was running at the last system notification.
+        coordinator.refreshRuntimeInfo()
 
         let mouseAppKit = NSEvent.mouseLocation
+        let anchor = anchorAppKit ?? mouseAppKit
         let primaryH = DisplayGeometry.primaryScreenHeight()
-        let mouseQuartz = CGPoint(x: mouseAppKit.x, y: primaryH - mouseAppKit.y)
+        let mouseQuartz = CGPoint(x: anchor.x, y: primaryH - anchor.y)
         let screens = DisplayGeometry.allScreens()
         guard let scr = DisplayGeometry.screen(containingQuartzPoint: mouseQuartz, screens: screens)
             ?? coordinator.resolvedScreen()
@@ -454,8 +496,8 @@ public final class CursorIslandController: NSObject {
         else { return }
 
         currentScreenVisibleAppKit = scr.visibleFrameAppKit
-        summonAnchorAppKit = mouseAppKit
-        let layout = computeLayout(anchorAppKit: mouseAppKit, on: scr)
+        summonAnchorAppKit = anchor
+        let layout = computeLayout(anchorAppKit: anchor, on: scr)
         capsuleFrameAppKit = layout.capsule
         panelFrameAppKit = layout.panel
 
@@ -565,6 +607,7 @@ public final class CursorIslandController: NSObject {
         let wasActive = coordinator.isCursorIslandVisible
         dismissGeneration &+= 1
         let gen = dismissGeneration
+        if !committed { openSide = nil }
 
         removeSessionMonitors()
         sweepEndWork?.cancel()
@@ -949,6 +992,7 @@ public final class CursorIslandController: NSObject {
                 hapticsEnabled: coordinator.settings.radialHapticsEnabled
             )
             dismiss(animated: true, committed: true)
+            if fillOpenSide(bundleID: targetWin.item.bundleID, pid: targetWin.item.pid, window: targetWin.axElement) { return }
             coordinator.focusSpecificWindow(
                 bundleID: targetWin.item.bundleID,
                 pid: targetWin.item.pid,
@@ -961,6 +1005,7 @@ public final class CursorIslandController: NSObject {
                 hapticsEnabled: coordinator.settings.radialHapticsEnabled
             )
             dismiss(animated: true, committed: true)
+            if fillOpenSide(bundleID: targetID) { return }
             coordinator.switchToApp(bundleID: targetID)
         } else if hasUserAimed && state.hoveredBundleID == nil && elapsed >= 0.28 {
             dismiss(animated: true, committed: false)
@@ -1092,6 +1137,7 @@ public final class CursorIslandController: NSObject {
                     hapticsEnabled: coordinator.settings.radialHapticsEnabled
                 )
                 dismiss(animated: true, committed: true)
+                if fillOpenSide(bundleID: targetWin.item.bundleID, pid: targetWin.item.pid, window: targetWin.axElement) { return true }
                 coordinator.focusSpecificWindow(
                     bundleID: targetWin.item.bundleID,
                     pid: targetWin.item.pid,
@@ -1109,6 +1155,7 @@ public final class CursorIslandController: NSObject {
                 hapticsEnabled: coordinator.settings.radialHapticsEnabled
             )
             dismiss(animated: true, committed: true)
+            if fillOpenSide(bundleID: targetID) { return true }
             coordinator.switchToApp(bundleID: targetID)
             return true
 

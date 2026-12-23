@@ -396,6 +396,10 @@ public final class StageCoordinator: ObservableObject {
     public var onOpenAppRingForFillFrame: ((CGRect, String, CGPoint, String?) -> Void)?
     public var onSplitLayoutAutoFilled: ((String, CGFloat) -> Void)?
     public var onSnapOverlaysDismissRequested: (() -> Void)?
+    /// A split fill could not bring the window here, so nothing was switched. Passes the app's name.
+    public var onSplitFillBlocked: ((String) -> Void)?
+    /// Opens the Cursor Dock on the empty side of a split: the open frame, its screen, and the app already placed.
+    public var onSplitFillPickerRequested: ((CGRect, String, String?) -> Void)?
     public var onCursorIslandKeyEvent: ((Int, NSEvent.ModifierFlags) -> Bool)?
     public var onCursorIslandScrollEvent: ((_ rawDeltaX: CGFloat, _ rawDeltaY: CGFloat, _ precise: Bool, _ isDirectionInverted: Bool, _ isMomentum: Bool, _ isBegan: Bool, _ flags: NSEvent.ModifierFlags) -> Bool)?
     public var onOpenSettingsRequested: (() -> Void)?
@@ -423,7 +427,6 @@ public final class StageCoordinator: ObservableObject {
     private var resizeInitialHeight: Double = 460
     private var resizeInitialOriginQuartz: CGPoint = .zero
     private var saveWorkItem: DispatchWorkItem?
-    private var pendingHideWork: DispatchWorkItem?
     private var onboardingEdgeShowcaseWorkItem: DispatchWorkItem?
     private var onboardingCursorShowcaseWorkItem: DispatchWorkItem?
     private var onboardingTopBarShowcaseWorkItem: DispatchWorkItem?
@@ -435,6 +438,8 @@ public final class StageCoordinator: ObservableObject {
     public private(set) var isHotkeysSuspended: Bool = false
     public var isExternalWindowDragActive: Bool = false
     private var statusTimer: Timer?
+    private var runningAppsObservation: NSKeyValueObservation?
+    private var runtimeRefreshWork: DispatchWorkItem?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var distributedObserver: NSObjectProtocol?
     private var cachedLSBadgeSnapshot = AXWindowController.DockBadgeSnapshot()
@@ -501,7 +506,7 @@ public final class StageCoordinator: ObservableObject {
                bid != Bundle.main.bundleIdentifier,
                bid != "com.iring.mac" {
                 frontmostExternalBundleID = bid
-                frontmostExternalAppName = front.localizedName ?? bid
+                frontmostExternalAppName = AppNames.displayName(of: front) ?? bid
             }
             updateZOrderForFrontmostApp(front)
         } else {
@@ -808,7 +813,6 @@ public final class StageCoordinator: ObservableObject {
         var effectiveOverrideFrame = overrideFrameQuartz
         var effectiveIsSplitLayout = isSplitLayout
         var autoFilledDivider: (screenID: String, dividerXQuartz: CGFloat)? = nil
-        var extraKeepBundleIDs: Set<String> = []
 
         let formedSplitSnapshots: [AXWindowController.OnScreenWindowSnapshot] = {
             guard effectiveOverrideFrame == nil,
@@ -818,11 +822,6 @@ public final class StageCoordinator: ObservableObject {
                   let activeScr else { return [] }
             return AXWindowController.detectFormedSplit(on: activeScr)
         }()
-        for snap in formedSplitSnapshots {
-            if let bid = NSRunningApplication(processIdentifier: snap.pid)?.bundleIdentifier {
-                extraKeepBundleIDs.insert(bid)
-            }
-        }
 
         let targetRunningApp = AXWindowController.runningApp(bundleIdentifier: bundleID)
         let targetIsInFormedSplit: Bool = {
@@ -838,6 +837,16 @@ public final class StageCoordinator: ObservableObject {
         if effectiveOverrideFrame == nil && !effectiveIsSplitLayout && !forceAlignToDockScreen
             && settings.splitAutoFillEnabled && isAccessibilityTrusted && formedSplitSnapshots.isEmpty {
             let targetPID = targetRunningApp?.processIdentifier
+            if let activeScr, let targetRunningApp,
+               let slot = AXWindowController.detectOpenComplementarySlot(on: activeScr),
+               slot.anchor.pid == targetRunningApp.processIdentifier,
+               let anchorWindow = AXWindowController.window(for: slot.anchor.pid, matchingFrameQuartz: slot.anchor.frameQuartz) {
+                // The chosen app is the split's own window: focus that one, not a window elsewhere.
+                AXWindowController.focusSpecificWindow(anchorWindow, app: targetRunningApp)
+                warpCursorToCenterIfNeeded(of: slot.anchor.frameQuartz)
+                scheduleSave()
+                return
+            }
             if let activeScr,
                let openSlot = AXWindowController.detectOpenComplementarySlot(on: activeScr, targetAppPID: targetPID) {
                 clearPairedSplitGroup()
@@ -845,20 +854,13 @@ public final class StageCoordinator: ObservableObject {
                 effectiveIsSplitLayout = true
                 autoFilledDivider = (activeScr.id, openSlot.dividerXQuartz)
                 onboardingSlotFillCount &+= 1
-                if let anchorBundle = NSRunningApplication(processIdentifier: openSlot.anchor.pid)?.bundleIdentifier {
-                    extraKeepBundleIDs.insert(anchorBundle)
-                }
             }
         }
 
         let matchedGroup = (autoFilledDivider == nil && !effectiveIsSplitLayout && !forceAlignToDockScreen && !shouldOpenNativelyOverFormedSplit)
             ? validatedPairedSplitGroup(for: bundleID)
             : nil
-        if let matchedGroup, let partnerBundle = matchedGroup.partnerBundleID(for: bundleID) {
-            extraKeepBundleIDs.insert(partnerBundle)
-        }
 
-        let shouldHideOthers = settings.hideInactiveStagedApps && (!effectiveIsSplitLayout || autoFilledDivider != nil)
 
         var resolvedMoveFrame: CGRect? = nil
 
@@ -927,19 +929,10 @@ public final class StageCoordinator: ObservableObject {
                         }
                     }
                 }
-                if existingFrame != nil {
-                    if shouldHideOthers {
-                        scheduleHideOtherStagedApps(
-                            except: item.bundleIdentifier,
-                            onScreenID: winScreenID,
-                            extraKeepBundleIDs: extraKeepBundleIDs
-                        )
-                    }
-                } else {
+                if existingFrame == nil {
                     scheduleDeferredFocusFollowUp(
                         bundleID: item.bundleIdentifier,
                         pid: running.processIdentifier,
-                        shouldHideOthers: shouldHideOthers,
                         generation: gen
                     )
                 }
@@ -973,7 +966,6 @@ public final class StageCoordinator: ObservableObject {
                         self.scheduleDeferredFocusFollowUp(
                             bundleID: item.bundleIdentifier,
                             pid: launchedPID,
-                            shouldHideOthers: shouldHideOthers,
                             generation: gen
                         )
                     }
@@ -984,8 +976,6 @@ public final class StageCoordinator: ObservableObject {
         }
 
         let stage = effectiveOverrideFrame ?? resolvedMoveFrame ?? currentLockedStageFrameQuartz()
-        let targetAlignScreen = DisplayGeometry.screen(containingQuartzRect: stage, screens: screens) ?? dockScreen
-        let targetAlignScreenID = targetAlignScreen?.id
         // Split / fill placements must align silently BEFORE activation in a single shot (no multi-frame AX resize lag or fullscreen flash).
         let shouldSmoothResize = (effectiveOverrideFrame == nil && resolvedMoveFrame != nil)
             && settings.smoothWindowTransitions
@@ -993,30 +983,184 @@ public final class StageCoordinator: ObservableObject {
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 
         var pendingSplitDivider = autoFilledDivider
-        if pendingSplitDivider == nil && effectiveIsSplitLayout, let scr = targetAlignScreen {
-            let vis = scr.visibleFrameQuartz
-            let isFullH = stage.height >= vis.height * 0.75 && abs(stage.minY - vis.minY) <= 28
-            let isSplitW = stage.width >= vis.width * 0.22 && stage.width <= vis.width * 0.78
-            let onLeft = abs(stage.minX - vis.minX) <= 16
-            let onRight = abs(stage.maxX - vis.maxX) <= 16
-            if isFullH && isSplitW && (onLeft != onRight) {
-                let seamX = onLeft ? stage.maxX : stage.minX
-                pendingSplitDivider = (scr.id, seamX)
-            }
+        if pendingSplitDivider == nil && effectiveIsSplitLayout {
+            pendingSplitDivider = splitDivider(for: stage)
         }
 
         preAlignAndActivate(
             item: item,
             to: stage,
-            hideOthersAfter: shouldHideOthers,
-            onScreenID: targetAlignScreenID,
             generation: gen,
             smoothResize: shouldSmoothResize,
-            extraKeepBundleIDs: extraKeepBundleIDs,
-            pendingSplitDivider: pendingSplitDivider
+            pendingSplitDivider: pendingSplitDivider,
+            isSplitPlacement: effectiveIsSplitLayout && effectiveOverrideFrame != nil
         )
         warpCursorToCenterIfNeeded(of: stage)
         scheduleSave()
+    }
+
+    /// The vertical seam next to a full-height split frame, if it has one.
+    private func splitDivider(for frame: CGRect) -> (screenID: String, dividerXQuartz: CGFloat)? {
+        guard let screen = DisplayGeometry.screen(containingQuartzRect: frame, screens: DisplayGeometry.allScreens()) else { return nil }
+        let vis = screen.visibleFrameQuartz
+        let isFullH = frame.height >= vis.height * 0.75 && abs(frame.minY - vis.minY) <= 28
+        let isSplitW = frame.width >= vis.width * 0.22 && frame.width <= vis.width * 0.78
+        let onLeft = abs(frame.minX - vis.minX) <= 16
+        let onRight = abs(frame.maxX - vis.maxX) <= 16
+        guard isFullH, isSplitW, onLeft != onRight else { return nil }
+        return (screen.id, onLeft ? frame.maxX : frame.minX)
+    }
+
+    // MARK: - Split Placement
+
+    private func waitUntil(_ timeout: TimeInterval, _ condition: () -> Bool) async -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        while !condition() {
+            guard ProcessInfo.processInfo.systemUptime < deadline else { return false }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        return true
+    }
+
+    /// Brings a window into a split slot on the desktop that is showing, wherever it was before, and
+    /// focuses it only once it is here: activating it any earlier makes macOS jump to its desktop.
+    private func placeWindowInSplit(
+        _ win: AXUIElement,
+        app running: NSRunningApplication,
+        frame: CGRect,
+        generation: UInt64,
+        divider: (screenID: String, dividerXQuartz: CGFloat)? = nil
+    ) {
+        let pid = running.processIdentifier
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let isCurrent = { self.windowAlignGeneration == generation && self.isAccessibilityTrusted }
+            let isHere = { AXWindowController.isOnVisibleSpace(win, pid: pid) }
+            guard isCurrent() else { return }
+
+            var leftFullScreen = false
+            if running.isHidden { running.unhide() }
+            if AXWindowController.isFullScreen(win) {
+                AXWindowController.setFullScreen(false, of: win)
+                _ = await self.waitUntil(2.0) { !AXWindowController.isFullScreen(win) }
+                leftFullScreen = true
+            }
+            AXWindowController.unminimizeIfNeeded(win)
+            guard isCurrent() else { return }
+
+            let screens = DisplayGeometry.allScreens()
+            let target = DisplayGeometry.screen(containingQuartzRect: frame, screens: screens)
+            let source = AXWindowController.frame(of: win).flatMap { DisplayGeometry.screen(containingQuartzRect: $0, screens: screens) }
+            var arrived = isHere()
+            AXWindowController.setFrame(frame, of: win, pid: pid)
+            if !arrived, leftFullScreen || source?.id != target?.id {
+                // Crossing to another display puts a window on the desktop that display is showing.
+                arrived = await self.waitUntil(0.5, isHere)
+            }
+            if !arrived, isCurrent(), let detour = screens.first(where: { $0.id != target?.id }) {
+                // Same display, different desktop: go through the other display to land on this one.
+                let vis = detour.visibleFrameQuartz
+                AXWindowController.setFrame(
+                    CGRect(x: vis.minX + 40, y: vis.minY + 40, width: min(frame.width, vis.width - 80), height: min(frame.height, vis.height - 80)),
+                    of: win,
+                    pid: pid
+                )
+                _ = await self.waitUntil(0.7, isHere)
+                guard isCurrent() else { return }
+                AXWindowController.setFrame(frame, of: win, pid: pid)
+                arrived = await self.waitUntil(0.7) {
+                    isHere() && AXWindowController.frame(of: win)
+                        .flatMap { DisplayGeometry.screen(containingQuartzRect: $0, screens: screens)?.id } == target?.id
+                }
+            }
+            guard isCurrent() else { return }
+            guard arrived else {
+                NSLog("[iRing] Split fill: window of pid \(pid) could not be brought to this desktop")
+                self.onSplitFillBlocked?(AppNames.displayName(of: running) ?? running.bundleIdentifier ?? "")
+                return
+            }
+
+            self.switchInFlightUntil = ProcessInfo.processInfo.systemUptime + 0.35
+            AXWindowController.focusSpecificWindow(win, app: running)
+            self.scheduleFrameVerification(
+                pid: pid,
+                window: win,
+                targetFrame: frame,
+                generation: generation,
+                delays: [0.08, 0.24, 0.45]
+            )
+            if let divider {
+                self.onSplitLayoutAutoFilled?(divider.screenID, divider.dividerXQuartz)
+            }
+        }
+    }
+
+    /// Call right after placing one window on a side. Once it has landed and the other side is still
+    /// empty, opens the chosen picker there.
+    public func offerSplitFillPicker(of frame: CGRect, bundleID: String?) {
+        guard settings.opensSplitFillPicker, isAccessibilityTrusted,
+              let screen = DisplayGeometry.screen(containingQuartzRect: frame, screens: DisplayGeometry.allScreens()),
+              let open = AXWindowController.splitComplementFrame(of: frame, visibleFrameQuartz: screen.visibleFrameQuartz)
+        else { return }
+        let generation = windowAlignGeneration
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            // Some apps refuse the exact size, so match on where the window went rather than on its size.
+            let landed = await self.waitUntil(3.0) {
+                self.windowAlignGeneration != generation
+                    || AXWindowController.onScreenWindowSnapshots().contains {
+                        $0.layer == 0
+                            && abs($0.frameQuartz.minX - frame.minX) <= 24
+                            && abs($0.frameQuartz.minY - frame.minY) <= 24
+                            && $0.frameQuartz.width <= frame.width + 160
+                    }
+            }
+            // Let the window finish coming forward before the picker appears.
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard landed, self.windowAlignGeneration == generation, !self.isAutoPausedForExcludedApp,
+                  !AXWindowController.isSplitSlotOccupied(open, in: AXWindowController.onScreenWindowSnapshots())
+            else { return }
+            self.onSplitFillPickerRequested?(open.integral, screen.id, bundleID)
+        }
+    }
+
+    /// Puts the app or window picked in the Cursor Dock into the empty side of a split.
+    public func fillOpenSide(
+        _ frame: CGRect,
+        screenID: String,
+        besideBundleID: String?,
+        bundleID: String,
+        pid: pid_t? = nil,
+        window: AXUIElement? = nil
+    ) {
+        onboardingSlotFillCount &+= 1
+        var target = window
+        let running = AXWindowController.runningApp(bundleIdentifier: bundleID)
+        if target == nil, bundleID == besideBundleID, let running {
+            // The same app again: use another of its windows and leave the one already placed alone.
+            let screens = DisplayGeometry.allScreens()
+            let screen = screens.first { $0.id == screenID }
+            let placed = AXWindowController.primaryWindow(for: running.processIdentifier).flatMap { AXWindowController.windowNumber(of: $0) }
+            target = AXWindowController.windowForSplitFill(pid: running.processIdentifier, on: screen, excluding: placed)
+            guard target != nil else {
+                running.activate()
+                return
+            }
+        }
+        if let target, let pid = pid ?? running?.processIdentifier {
+            clearPairedSplitGroup()
+            applyFrameToSpecificWindow(
+                bundleID: bundleID,
+                pid: pid,
+                window: target,
+                fallbackFrameQuartz: nil,
+                frameQuartz: frame,
+                screenID: screenID,
+                isSplitLayout: true
+            )
+        } else {
+            switchToApp(bundleID: bundleID, preferredScreenID: screenID, overrideFrameQuartz: frame, isSplitLayout: true)
+        }
     }
 
     /// Applies any Loop-style radial layout directly to the currently active foreground window
@@ -1094,8 +1238,6 @@ public final class StageCoordinator: ObservableObject {
     public func cancelActiveWindowAnimations() {
         // cancelAll invokes completions synchronously. Invalidate their work first.
         windowAlignGeneration &+= 1
-        pendingHideWork?.cancel()
-        pendingHideWork = nil
         frameAnimator.cancelAll()
     }
 
@@ -1127,9 +1269,16 @@ public final class StageCoordinator: ObservableObject {
         cancelActiveWindowAnimations()
         let gen = windowAlignGeneration
 
-        guard let win = AXWindowController.focusedOrMatchingWindow(for: pid, matchingFrameQuartz: preferredWindowFrameQuartz),
-              !AXWindowController.isFullScreen(win)
-        else { return }
+        let matched = AXWindowController.focusedOrMatchingWindow(for: pid, matchingFrameQuartz: preferredWindowFrameQuartz)
+        if matched.map({ !AXWindowController.isOnVisibleSpace($0, pid: pid) }) ?? true {
+            let screen = DisplayGeometry.screen(containingQuartzRect: frameQuartz, screens: DisplayGeometry.allScreens())
+            if let win = AXWindowController.windowForSplitFill(pid: pid, on: screen) ?? matched {
+                placeWindowInSplit(win, app: running, frame: frameQuartz, generation: gen)
+                warpCursorToCenterIfNeeded(of: frameQuartz)
+            }
+            return
+        }
+        guard let win = matched, !AXWindowController.isFullScreen(win) else { return }
 
         AXWindowController.unminimizeIfNeeded(win)
 
@@ -1166,8 +1315,8 @@ public final class StageCoordinator: ObservableObject {
             if alreadyFront {
                 AXWindowController.raise(win)
             } else {
-                AXWindowController.activateApplication(running, window: win, appURL: running.bundleURL)
-                AXWindowController.raise(win)
+                // Only this window: raising all of them can cover the split or jump to another desktop.
+                AXWindowController.focusSpecificWindow(win, app: running)
             }
             scheduleFrameVerification(
                 pid: pid,
@@ -1190,7 +1339,8 @@ public final class StageCoordinator: ObservableObject {
         bundleID: String,
         pid: pid_t,
         window: AXUIElement?,
-        fallbackFrameQuartz: CGRect?
+        fallbackFrameQuartz: CGRect?,
+        preferredScreenID: String? = nil
     ) {
         if bundleID == Bundle.main.bundleIdentifier || bundleID == "com.iring.mac" {
             onOpenSettingsRequested?()
@@ -1202,14 +1352,38 @@ public final class StageCoordinator: ObservableObject {
 
         let targetWindow = window ?? AXWindowController.window(for: pid, matchingFrameQuartz: fallbackFrameQuartz)
         guard let win = targetWindow else {
-            switchToApp(bundleID: bundleID)
+            switchToApp(bundleID: bundleID, preferredScreenID: preferredScreenID)
             return
         }
 
-        recordAppUsage(bundleID: bundleID)
         if !isAccessibilityTrusted {
             isAccessibilityTrusted = AXWindowController.isAccessibilityTrusted(promptIfNeeded: false)
         }
+        // Filling an open split slot comes first, for a chosen window as well as for a chosen app.
+        if settings.splitAutoFillEnabled, isAccessibilityTrusted,
+           let number = AXWindowController.windowNumber(of: win) {
+            let screens = DisplayGeometry.allScreens()
+            let mouse = NSEvent.mouseLocation
+            let mouseQuartz = CGPoint(x: mouse.x, y: DisplayGeometry.primaryScreenHeight() - mouse.y)
+            let screen = screens.first(where: { $0.id == preferredScreenID })
+                ?? DisplayGeometry.screen(containingQuartzPoint: mouseQuartz, screens: screens)
+                ?? resolvedScreen()
+            if let screen, let slot = AXWindowController.detectOpenSlot(forWindow: number, on: screen) {
+                onboardingSlotFillCount &+= 1
+                clearPairedSplitGroup()
+                applyFrameToSpecificWindow(
+                    bundleID: bundleID,
+                    pid: running.processIdentifier,
+                    window: win,
+                    fallbackFrameQuartz: fallbackFrameQuartz,
+                    frameQuartz: slot.fillFrameQuartz,
+                    screenID: nil,
+                    isSplitLayout: true
+                )
+                return
+            }
+        }
+        recordAppUsage(bundleID: bundleID)
 
         cancelActiveWindowAnimations()
         switchInFlightUntil = ProcessInfo.processInfo.systemUptime + 0.35
@@ -1272,9 +1446,8 @@ public final class StageCoordinator: ObservableObject {
 
         let targetWin = window
             ?? AXWindowController.focusedOrMatchingWindow(for: pid, matchingFrameQuartz: fallbackFrameQuartz)
-        guard let win = targetWin, !AXWindowController.isFullScreen(win) else { return }
+        guard let win = targetWin, isSplitLayout || !AXWindowController.isFullScreen(win) else { return }
 
-        AXWindowController.unminimizeIfNeeded(win)
         recordAppUsage(bundleID: bundleID)
 
         if let screenID, screenID != pinnedScreenID {
@@ -1292,30 +1465,25 @@ public final class StageCoordinator: ObservableObject {
         lastSwitchedBundleID = bundleID
         switchBounceTick &+= 1
 
-        AXWindowController.setFrame(frameQuartz, of: win, pid: pid)
-        AXWindowController.focusSpecificWindow(win, app: running)
-        scheduleFrameVerification(
-            pid: pid,
-            window: win,
-            targetFrame: frameQuartz,
-            generation: gen,
-            delays: [0.08, 0.24, 0.45]
-        )
-
         if isSplitLayout {
-            let screens = DisplayGeometry.allScreens()
-            if let scr = DisplayGeometry.screen(containingQuartzRect: frameQuartz, screens: screens) {
-                let vis = scr.visibleFrameQuartz
-                let isFullH = frameQuartz.height >= vis.height * 0.75 && abs(frameQuartz.minY - vis.minY) <= 28
-                let isSplitW = frameQuartz.width >= vis.width * 0.22 && frameQuartz.width <= vis.width * 0.78
-                let onLeft = abs(frameQuartz.minX - vis.minX) <= 16
-                let onRight = abs(frameQuartz.maxX - vis.maxX) <= 16
-                if isFullH && isSplitW && (onLeft != onRight) {
-                    let seamX = onLeft ? frameQuartz.maxX : frameQuartz.minX
-                    onSplitLayoutAutoFilled?(scr.id, seamX)
-                }
-            }
+            placeWindowInSplit(
+                win,
+                app: running,
+                frame: frameQuartz,
+                generation: gen,
+                divider: splitDivider(for: frameQuartz)
+            )
         } else {
+            AXWindowController.unminimizeIfNeeded(win)
+            AXWindowController.setFrame(frameQuartz, of: win, pid: pid)
+            AXWindowController.focusSpecificWindow(win, app: running)
+            scheduleFrameVerification(
+                pid: pid,
+                window: win,
+                targetFrame: frameQuartz,
+                generation: gen,
+                delays: [0.08, 0.24, 0.45]
+            )
             clearPairedSplitGroup()
             onSnapOverlaysDismissRequested?()
         }
@@ -1352,9 +1520,7 @@ public final class StageCoordinator: ObservableObject {
            let activeItem = knownApp(forBundleID: activeID) {
             preAlignAndActivate(
                 item: activeItem,
-                to: stage,
-                hideOthersAfter: settings.hideInactiveStagedApps,
-                onScreenID: resolvedScreen()?.id
+                to: stage
             )
         }
     }
@@ -1384,16 +1550,13 @@ public final class StageCoordinator: ObservableObject {
         let scr = resolvedScreen()
         let stage = scr.map { DisplayGeometry.fullStageFrameQuartz(on: $0, margin: 0) } ?? currentLockedStageFrameQuartz()
         let (leftFrame, rightFrame) = DisplayGeometry.splitFrames(forStage: stage, splitGap: 0)
-        let targetScreenID = scr?.id
 
-        preAlignAndActivate(item: rightItem, to: rightFrame, hideOthersAfter: false, onScreenID: targetScreenID, generation: gen)
+        preAlignAndActivate(item: rightItem, to: rightFrame, generation: gen)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
             guard let self, self.windowAlignGeneration == gen, self.layoutMode == .split2 else { return }
             self.preAlignAndActivate(
                 item: leftItem,
                 to: leftFrame,
-                hideOthersAfter: false,
-                onScreenID: targetScreenID,
                 generation: gen,
                 pendingSplitDivider: scr.map { ($0.id, leftFrame.maxX) }
             )
@@ -1530,7 +1693,6 @@ public final class StageCoordinator: ObservableObject {
     private func scheduleDeferredFocusFollowUp(
         bundleID: String,
         pid: pid_t,
-        shouldHideOthers: Bool,
         generation: UInt64
     ) {
         var didFollowUp = false
@@ -1544,11 +1706,6 @@ public final class StageCoordinator: ObservableObject {
                 else { return }
                 didFollowUp = true
                 self.warpCursorToCenterIfNeeded(of: frame)
-                if shouldHideOthers {
-                    let screens = DisplayGeometry.allScreens()
-                    let screenID = DisplayGeometry.screen(containingQuartzRect: frame, screens: screens)?.id
-                    self.scheduleHideOtherStagedApps(except: bundleID, onScreenID: screenID)
-                }
             }
         }
     }
@@ -1659,8 +1816,7 @@ public final class StageCoordinator: ObservableObject {
                   AXWindowController.runningApp(bundleIdentifier: activeID) != nil {
             preAlignAndActivate(
                 item: activeItem,
-                to: currentLockedStageFrameQuartz(),
-                hideOthersAfter: settings.hideInactiveStagedApps
+                to: currentLockedStageFrameQuartz()
             )
         }
     }
@@ -2256,6 +2412,9 @@ public final class StageCoordinator: ObservableObject {
         }
         if oldLanguage != settings.language {
             L10n.setLanguage(settings.language)
+            if let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier == frontmostExternalBundleID {
+                frontmostExternalAppName = AppNames.displayName(of: front)
+            }
             onLanguageDidChange?()
         }
         if oldAppearance != settings.appearanceMode {
@@ -2352,15 +2511,27 @@ public final class StageCoordinator: ObservableObject {
     private func preAlignAndActivate(
         item: StageAppItem,
         to frame: CGRect,
-        hideOthersAfter: Bool,
-        onScreenID: String? = nil,
         generation: UInt64? = nil,
         smoothResize: Bool = false,
-        extraKeepBundleIDs: Set<String> = [],
-        pendingSplitDivider: (screenID: String, dividerXQuartz: CGFloat)? = nil
+        pendingSplitDivider: (screenID: String, dividerXQuartz: CGFloat)? = nil,
+        isSplitPlacement: Bool = false
     ) {
         let gen = generation ?? windowAlignGeneration
         if let running = AXWindowController.runningApp(bundleIdentifier: item.bundleIdentifier) {
+            if isSplitPlacement, isAccessibilityTrusted,
+               let win = AXWindowController.windowForSplitFill(
+                   pid: running.processIdentifier,
+                   on: DisplayGeometry.screen(containingQuartzRect: frame, screens: DisplayGeometry.allScreens())
+               ) {
+                placeWindowInSplit(
+                    win,
+                    app: running,
+                    frame: frame,
+                    generation: gen,
+                    divider: pendingSplitDivider
+                )
+                return
+            }
             let wasHidden = running.isHidden
             if wasHidden {
                 running.unhide()
@@ -2372,12 +2543,9 @@ public final class StageCoordinator: ObservableObject {
                         running: running,
                         win: win,
                         to: frame,
-                        hideOthersAfter: hideOthersAfter,
-                        onScreenID: onScreenID,
                         wasHidden: wasHidden,
                         generation: gen,
-                        smoothResize: smoothResize && !wasHidden,
-                        extraKeepBundleIDs: extraKeepBundleIDs
+                        smoothResize: smoothResize && !wasHidden
                     )
                     if let d = pendingSplitDivider {
                         onSplitLayoutAutoFilled?(d.screenID, d.dividerXQuartz)
@@ -2397,10 +2565,8 @@ public final class StageCoordinator: ObservableObject {
                                 bundleID: item.bundleIdentifier,
                                 pidHint: running.processIdentifier,
                                 targetFrame: frame,
-                                hideOthersAfter: hideOthersAfter,
-                                onScreenID: onScreenID,
-                                extraKeepBundleIDs: extraKeepBundleIDs,
-                                pendingSplitDivider: pendingSplitDivider
+                                pendingSplitDivider: pendingSplitDivider,
+                                isSplitPlacement: isSplitPlacement
                             )
                         }
                     }
@@ -2408,9 +2574,6 @@ public final class StageCoordinator: ObservableObject {
                 }
             }
             AXWindowController.activateApplication(running, window: nil, appURL: item.appURL)
-            if hideOthersAfter {
-                scheduleHideOtherStagedApps(except: item.bundleIdentifier, onScreenID: onScreenID, extraKeepBundleIDs: extraKeepBundleIDs)
-            }
             if let d = pendingSplitDivider {
                 onSplitLayoutAutoFilled?(d.screenID, d.dividerXQuartz)
             }
@@ -2421,10 +2584,8 @@ public final class StageCoordinator: ObservableObject {
             generation: gen,
             item: item,
             targetFrame: frame,
-            hideOthersAfter: hideOthersAfter,
-            onScreenID: onScreenID,
-            extraKeepBundleIDs: extraKeepBundleIDs,
-            pendingSplitDivider: pendingSplitDivider
+            pendingSplitDivider: pendingSplitDivider,
+            isSplitPlacement: isSplitPlacement
         )
     }
 
@@ -2433,12 +2594,9 @@ public final class StageCoordinator: ObservableObject {
         running: NSRunningApplication,
         win: AXUIElement,
         to frame: CGRect,
-        hideOthersAfter: Bool,
-        onScreenID: String? = nil,
         wasHidden: Bool = false,
         generation: UInt64,
-        smoothResize: Bool = false,
-        extraKeepBundleIDs: Set<String> = []
+        smoothResize: Bool = false
     ) {
         let wasMinimized = !AXWindowController.isFullScreen(win) && AXWindowController.isMinimized(win)
         let needsExtendedVerify = wasHidden || wasMinimized
@@ -2466,9 +2624,6 @@ public final class StageCoordinator: ObservableObject {
                     generation: generation,
                     delays: needsExtendedVerify ? [0.06, 0.18, 0.38, 0.60] : [0.08, 0.24, 0.45]
                 )
-                if hideOthersAfter {
-                    self.scheduleHideOtherStagedApps(except: item.bundleIdentifier, onScreenID: onScreenID, extraKeepBundleIDs: extraKeepBundleIDs)
-                }
             }
             return
         }
@@ -2504,9 +2659,6 @@ public final class StageCoordinator: ObservableObject {
                     }
                 }
             }
-        }
-        if hideOthersAfter {
-            scheduleHideOtherStagedApps(except: item.bundleIdentifier, onScreenID: onScreenID, extraKeepBundleIDs: extraKeepBundleIDs)
         }
     }
 
@@ -2601,77 +2753,12 @@ public final class StageCoordinator: ObservableObject {
         partnerApp.activate()
     }
 
-    private func scheduleHideOtherStagedApps(
-        except keepBundleID: String,
-        onScreenID: String? = nil,
-        extraKeepBundleIDs: Set<String> = []
-    ) {
-        pendingHideWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self,
-                  self.activeBundleID == keepBundleID,
-                  !self.isStageHidden
-            else { return }
-            self.hideOtherStagedApps(except: keepBundleID, onScreenID: onScreenID, extraKeepBundleIDs: extraKeepBundleIDs)
-        }
-        pendingHideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
-    }
-
-    private func hideOtherStagedApps(
-        except keepBundleID: String,
-        onScreenID: String? = nil,
-        extraKeepBundleIDs: Set<String> = []
-    ) {
-        let screens = DisplayGeometry.allScreens()
-        let targetLiveScreenID: String? = AXWindowController.runningApp(bundleIdentifier: keepBundleID)
-            .flatMap { liveWindowFrameQuartz(for: $0.processIdentifier) }
-            .flatMap { DisplayGeometry.screen(containingQuartzRect: $0, screens: screens)?.id }
-        guard let effectiveScreenID = DisplayGeometry.effectiveHideTargetScreenID(
-            explicitScreenID: onScreenID,
-            targetAppLiveScreenID: targetLiveScreenID,
-            dockScreenID: resolvedScreen()?.id,
-            screenCount: screens.count
-        ) else { return }
-
-        let liveGroup = validatedPairedSplitGroup(for: keepBundleID)
-        let keepSet = DisplayGeometry.exemptedBundleIDsForSingleWindowFocus(
-            activeBundleID: keepBundleID,
-            pairedLeftBundleID: liveGroup?.leftBundleID,
-            pairedRightBundleID: liveGroup?.rightBundleID,
-            extraKeepBundleIDs: extraKeepBundleIDs
-        )
-
-        for other in displayedApps where !keepSet.contains(other.bundleIdentifier) {
-            guard let running = AXWindowController.runningApp(bundleIdentifier: other.bundleIdentifier),
-                  !running.isHidden
-            else { continue }
-
-            var frames = AXWindowController.onScreenWindowFramesQuartz(for: running.processIdentifier)
-            if frames.isEmpty && isAccessibilityTrusted,
-               let win = AXWindowController.primaryWindow(for: running.processIdentifier),
-               let frame = AXWindowController.frame(of: win) {
-                frames = [frame]
-            }
-            guard DisplayGeometry.shouldHideAppOnScreenSwitch(
-                appWindowFramesQuartz: frames,
-                targetScreenID: effectiveScreenID,
-                screens: screens
-            ) else {
-                continue
-            }
-            running.hide()
-        }
-    }
-
     private func launchAndWaitForWindow(
         generation: UInt64,
         item: StageAppItem,
         targetFrame: CGRect,
-        hideOthersAfter: Bool,
-        onScreenID: String? = nil,
-        extraKeepBundleIDs: Set<String> = [],
-        pendingSplitDivider: (screenID: String, dividerXQuartz: CGFloat)? = nil
+        pendingSplitDivider: (screenID: String, dividerXQuartz: CGFloat)? = nil,
+        isSplitPlacement: Bool = false
     ) {
         launchingBundleIDs.insert(item.bundleIdentifier)
         let config = NSWorkspace.OpenConfiguration()
@@ -2691,10 +2778,8 @@ public final class StageCoordinator: ObservableObject {
                     bundleID: item.bundleIdentifier,
                     pidHint: pid,
                     targetFrame: targetFrame,
-                    hideOthersAfter: hideOthersAfter,
-                    onScreenID: onScreenID,
-                    extraKeepBundleIDs: extraKeepBundleIDs,
-                    pendingSplitDivider: pendingSplitDivider
+                    pendingSplitDivider: pendingSplitDivider,
+                    isSplitPlacement: isSplitPlacement
                 )
                 self.launchingBundleIDs.remove(item.bundleIdentifier)
                 self.refreshRuntimeInfo()
@@ -2707,10 +2792,8 @@ public final class StageCoordinator: ObservableObject {
         bundleID: String,
         pidHint: pid_t?,
         targetFrame: CGRect,
-        hideOthersAfter: Bool,
-        onScreenID: String? = nil,
-        extraKeepBundleIDs: Set<String> = [],
-        pendingSplitDivider: (screenID: String, dividerXQuartz: CGFloat)? = nil
+        pendingSplitDivider: (screenID: String, dividerXQuartz: CGFloat)? = nil,
+        isSplitPlacement: Bool = false
     ) async {
         guard generation == windowAlignGeneration, isAccessibilityTrusted else { return }
         for idx in 0..<70 {
@@ -2721,6 +2804,17 @@ public final class StageCoordinator: ObservableObject {
             guard generation == windowAlignGeneration, isAccessibilityTrusted else { return }
             let running = AXWindowController.runningApp(bundleIdentifier: bundleID)
             let pid = running?.processIdentifier ?? pidHint
+            if isSplitPlacement, let running,
+               let win = AXWindowController.primaryWindow(for: running.processIdentifier) {
+                placeWindowInSplit(
+                    win,
+                    app: running,
+                    frame: targetFrame,
+                    generation: generation,
+                    divider: pendingSplitDivider
+                )
+                return
+            }
             if let pid = pid, let win = AXWindowController.primaryWindow(for: pid) {
                 AXWindowController.unminimizeIfNeeded(win)
                 AXWindowController.setFrame(targetFrame, of: win, pid: pid)
@@ -2732,9 +2826,6 @@ public final class StageCoordinator: ObservableObject {
                     )
                 } else {
                     AXWindowController.raise(win)
-                }
-                if hideOthersAfter {
-                    scheduleHideOtherStagedApps(except: bundleID, onScreenID: onScreenID, extraKeepBundleIDs: extraKeepBundleIDs)
                 }
                 if let d = pendingSplitDivider {
                     onSplitLayoutAutoFilled?(d.screenID, d.dividerXQuartz)
@@ -2831,6 +2922,21 @@ public final class StageCoordinator: ObservableObject {
         }
 
         workspaceObservers = [actToken, launchToken, termToken, sleepToken, wakeToken]
+
+        // Launch notifications skip background-type apps; this list covers every app.
+        runningAppsObservation = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
+            Task { @MainActor in self?.scheduleRuntimeRefresh(after: 0.15) }
+        }
+    }
+
+    private func scheduleRuntimeRefresh(after delay: TimeInterval) {
+        guard runtimeRefreshWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.runtimeRefreshWork = nil
+            self?.refreshRuntimeInfo()
+        }
+        runtimeRefreshWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func handleFrontmostAppChanged(_ app: NSRunningApplication?) {
@@ -2841,7 +2947,7 @@ public final class StageCoordinator: ObservableObject {
         let isSelf = (bid == Bundle.main.bundleIdentifier || bid == "com.iring.mac")
         if !isSelf {
             frontmostExternalBundleID = bid
-            frontmostExternalAppName = app.localizedName ?? bid
+            frontmostExternalAppName = AppNames.displayName(of: app) ?? bid
             let paused = isAutoPausedForExcludedApp
             onExcludedAppPauseStateChanged?(paused)
             if paused {
@@ -2863,6 +2969,9 @@ public final class StageCoordinator: ObservableObject {
            let discovered = discovery.appItem(from: url) {
             runningRegularApps.append(discovered)
             syncDockFrame(animated: true)
+        }
+        if !isSelf, runtimeInfo[bid]?.isRunning != true, knownApp(forBundleID: bid) != nil {
+            refreshRuntimeInfo()
         }
 
         let isManaged = apps.contains(where: { $0.bundleIdentifier == bid })
@@ -2954,11 +3063,26 @@ public final class StageCoordinator: ObservableObject {
             newlySeenOrder.append(bid)
         }
 
+        // macOS can drop an app from its list while the process is still shutting down.
+        // It has quit only when the process is gone.
+        var hasLingeringProcess = false
+        func lingeringPID(of item: StageAppItem) -> pid_t? {
+            guard let info = runtimeInfo[item.bundleIdentifier], info.isRunning, let pid = info.pid,
+                  AXWindowController.isProcessAlive(pid, bundlePath: item.appPath)
+            else { return nil }
+            hasLingeringProcess = true
+            return pid
+        }
+
         var nextRunningRegular: [StageAppItem] = []
         var preservedIDs = Set<String>()
         for existing in runningRegularApps {
             if let live = liveRunningItems[existing.bundleIdentifier] {
                 nextRunningRegular.append(live.item)
+                preservedIDs.insert(existing.bundleIdentifier)
+            } else if AXWindowController.runningApp(bundleIdentifier: existing.bundleIdentifier) == nil,
+                      lingeringPID(of: existing) != nil {
+                nextRunningRegular.append(existing)
                 preservedIDs.insert(existing.bundleIdentifier)
             }
         }
@@ -2996,9 +3120,8 @@ public final class StageCoordinator: ObservableObject {
                 localizedName: running?.localizedName
             )
 
-            if let running {
+            if let pid = running?.processIdentifier ?? lingeringPID(of: item) {
                 runningBundleIDs.append(item.bundleIdentifier)
-                let pid = running.processIdentifier
                 let mem = AppDiscoveryService.memoryUsageMB(for: pid)
                 let prevMem = runtimeInfo[item.bundleIdentifier]?.memoryMB ?? 0
                 let stableMem = (prevMem > 0 && abs(mem - prevMem) < 32) ? prevMem : mem
@@ -3025,6 +3148,7 @@ public final class StageCoordinator: ObservableObject {
         if runtimeInfo != next {
             runtimeInfo = next
         }
+        if hasLingeringProcess { scheduleRuntimeRefresh(after: 1.0) }
 
         if runningListChanged {
             syncDockFrame(animated: true)
@@ -3123,7 +3247,7 @@ public final class StageCoordinator: ObservableObject {
            !bid.isEmpty,
            bid != Bundle.main.bundleIdentifier,
            bid != "com.iring.mac" {
-            return (bid, front.localizedName ?? bid)
+            return (bid, AppNames.displayName(of: front) ?? bid)
         }
         if let cachedBID = frontmostExternalBundleID, !cachedBID.isEmpty {
             return (cachedBID, frontmostExternalAppName ?? cachedBID)
@@ -3132,7 +3256,9 @@ public final class StageCoordinator: ObservableObject {
     }
 
     public var isAutoPausedForExcludedApp: Bool {
-        StageSettings.isAppExcluded(
+        // Asked on every mouse move, so skip looking up the frontmost app when nothing is excluded.
+        guard !settings.excludedAppBundleIDs.isEmpty else { return false }
+        return StageSettings.isAppExcluded(
             bundleID: currentFrontmostExternalApp?.bundleID,
             excludedBundleIDs: settings.excludedAppBundleIDs
         )
@@ -3252,7 +3378,9 @@ public final class StageCoordinator: ObservableObject {
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                self.updateCheckStatus = .failed(error.localizedDescription)
+                self.updateCheckStatus = .failed(
+                    L10n.isEnglish ? "Couldn’t reach the update server" : error.localizedDescription
+                )
                 self.recordDiagnosticEvent(category: "update", detail: "Check failed: \(error.localizedDescription)")
                 if manual {
                     self.onUpdateCheckFeedback?(

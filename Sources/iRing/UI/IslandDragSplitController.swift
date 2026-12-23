@@ -6,7 +6,7 @@ import SwiftUI
 // MARK: - Audio & Haptic Feedback Engine
 
 @MainActor
-private final class IslandDragAudioFeedback {
+final class IslandDragAudioFeedback {
     static let shared = IslandDragAudioFeedback()
 
     private var activeSounds: [ObjectIdentifier: NSSound] = [:]
@@ -476,6 +476,9 @@ public final class IslandDragSplitController {
             interactionState.draggingBundleID = nil
             onCommitAction?(.split)
             onDragFinished?()
+            if split.layout.isSplitLayout {
+                coordinator.offerSplitFillPicker(of: split.frameQuartz, bundleID: item.bundleIdentifier)
+            }
         } else {
             cleanupActiveDragOverlays(animated: true)
             interactionState.draggingBundleID = nil
@@ -1152,19 +1155,6 @@ private struct IslandDragSplitPreviewView: View {
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
 
-                            if let layout = state.activeSplitTarget {
-                                HStack(spacing: 5) {
-                                    Image(systemName: layout.symbolName)
-                                        .font(.system(size: 11, weight: .semibold))
-                                    Text(layout.label)
-                                        .font(.system(size: 12, weight: .semibold))
-                                }
-                                .foregroundStyle(.primary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4.5)
-                                .background(.ultraThinMaterial, in: Capsule())
-                                .overlay(Capsule().strokeBorder(palette.primary.opacity(0.45), lineWidth: 0.8))
-                            }
                         }
                         .padding(16)
                     }
@@ -1173,14 +1163,11 @@ private struct IslandDragSplitPreviewView: View {
                         .strokeBorder(.white.opacity(isDark ? 0.14 : 0.26), lineWidth: 1)
 
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        // One colour: a gradient here is drawn into a bitmap the size of the whole preview.
                         .strokeBorder(
-                            LinearGradient(
-                                colors: coordinator.settings.radialTheme == .appleGlass
-                                    ? [Color.white.opacity(isDark ? 0.58 : 0.90), palette.secondary.opacity(isDark ? 0.65 : 0.80)]
-                                    : [palette.primary, palette.secondary],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
+                            coordinator.settings.radialTheme == .appleGlass
+                                ? Color.white.opacity(isDark ? 0.58 : 0.90)
+                                : palette.primary,
                             lineWidth: borderW
                         )
                         .shadow(color: palette.primary.opacity(isDark ? 0.22 : 0.32), radius: 14)

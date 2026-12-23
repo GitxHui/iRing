@@ -52,7 +52,6 @@ public struct AddAppSheetView: View {
     }
 
     public var body: some View {
-        let _ = coordinator.settings.language
         let islandPinned = coordinator.islandPinnedApps
         let ringPinned = coordinator.ringPinnedApps
 
@@ -260,11 +259,10 @@ struct IslandsVisualAppsEditor: View {
                 }
             }
 
-            if coordinator.settings.dockShape == .dynamicIsland || !embeddedInForm {
-                edgeIslandSection(islandPinned: islandPinned)
-            }
-
-            if coordinator.settings.cursorIslandEnabled || !embeddedInForm {
+            if embeddedInForm {
+                combinedPreview
+            } else {
+                edgeIslandSection
                 cursorIslandSection
             }
         }
@@ -275,10 +273,9 @@ struct IslandsVisualAppsEditor: View {
         }
     }
 
-    private func edgeIslandSection(islandPinned: [StageAppItem]) -> some View {
+    private var edgeIslandSection: some View {
         let isHidden = (coordinator.settings.dockShape == .radialOnly)
         let groups = coordinator.edgeIslandZoneGroups
-        let zones = StageSettings.sanitizedZones(coordinator.settings.edgeIslandZones)
 
         return islandCardWrapper(isHighlighted: highlightEdgeFocus && !isHidden) {
             VStack(alignment: .leading, spacing: 8) {
@@ -320,44 +317,9 @@ struct IslandsVisualAppsEditor: View {
                     }
                 }
 
-                ZStack(alignment: .top) {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color(red: 0.12, green: 0.13, blue: 0.17).opacity(0.88),
-                                    Color(red: 0.18, green: 0.20, blue: 0.26).opacity(0.66)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8)
-                        )
-
-                    VStack(spacing: 0) {
-                        Capsule()
-                            .fill(Color.black.opacity(0.45))
-                            .frame(width: 56, height: 4)
-                            .padding(.top, 5)
-                        Spacer(minLength: 0)
-                    }
-
-                    IslandZoneCapsuleStage(
-                        coordinator: coordinator,
-                        groups: groups,
-                        style: .edgeDark,
-                        emptyMessage: (!islandPinned.isEmpty && zones == [.pinnedStopped])
-                            ? L10n.t("固定的应用均在运行", "All Pinned Running")
-                            : L10n.t("点击 + 添加", "Click + to add"),
-                        onAddTap: {
-                            showingPickerSheet = true
-                        }
-                    )
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 16)
+                previewStage {
+                    edgeDock(groups: groups, emptyMessage: edgeEmptyMessage)
+                    Spacer(minLength: 24)
                 }
                 .opacity(isHidden ? 0.58 : 1.0)
             }
@@ -390,35 +352,90 @@ struct IslandsVisualAppsEditor: View {
                     }
                 }
 
-                ZStack(alignment: .bottomTrailing) {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.primary.opacity(0.035))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
-                        )
-
-                    IslandZoneCapsuleStage(
-                        coordinator: coordinator,
-                        groups: groups,
-                        style: .cursorFrosted,
-                        emptyMessage: L10n.t("点击 + 添加", "Click + to add"),
-                        onAddTap: {
-                            showingPickerSheet = true
-                        }
-                    )
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 16)
-
-                    Image(systemName: "cursorarrow")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.primary.opacity(0.75))
-                        .shadow(color: .black.opacity(0.25), radius: 2, x: 0, y: 1)
-                        .padding(7)
+                previewStage {
+                    cursorDock(groups: groups)
+                        .padding(.vertical, 22)
                 }
             }
         }
+    }
+
+    // MARK: - Live Preview
+
+    /// Both Docks as they look on the desktop, over the current wallpaper.
+    private var combinedPreview: some View {
+        let showsEdge = coordinator.settings.dockShape == .dynamicIsland
+        let showsCursor = coordinator.settings.cursorIslandEnabled
+        let edgeAtBottom = coordinator.settings.islandPosition == .bottom
+
+        return previewStage {
+            if showsEdge, !edgeAtBottom {
+                edgeDock(groups: coordinator.edgeIslandZoneGroups, emptyMessage: edgeEmptyMessage)
+            }
+            if showsCursor {
+                cursorDock(groups: coordinator.cursorIslandZoneGroups)
+                    .padding(.vertical, 30)
+            } else {
+                Spacer(minLength: 64)
+            }
+            if showsEdge, edgeAtBottom {
+                edgeDock(groups: coordinator.edgeIslandZoneGroups, emptyMessage: edgeEmptyMessage)
+            }
+        }
+    }
+
+    private var edgeEmptyMessage: String {
+        let zones = StageSettings.sanitizedZones(coordinator.settings.edgeIslandZones)
+        return (!coordinator.islandPinnedApps.isEmpty && zones == [.pinnedStopped])
+            ? L10n.t("固定的应用均在运行", "All Pinned Running")
+            : L10n.t("点击 + 添加", "Click + to add")
+    }
+
+    private func previewStage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return VStack(spacing: 0, content: content)
+            .frame(maxWidth: .infinity)
+            .background {
+                DesktopWallpaperBackdrop {
+                    LinearGradient(
+                        colors: [Color(red: 0.22, green: 0.42, blue: 0.72), Color(red: 0.46, green: 0.38, blue: 0.66)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                }
+            }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.8))
+    }
+
+    private func edgeDock(groups: [IslandZoneGroup], emptyMessage: String) -> some View {
+        IslandZoneCapsuleStage(
+            coordinator: coordinator,
+            groups: groups,
+            style: coordinator.settings.islandPosition == .bottom ? .edgeBottom : .edgeTop,
+            emptyMessage: emptyMessage,
+            onAddTap: { showingPickerSheet = true }
+        )
+        .padding(.horizontal, 12)
+        .help(L10n.t("边缘 Dock", "Edge Dock"))
+    }
+
+    private func cursorDock(groups: [IslandZoneGroup]) -> some View {
+        IslandZoneCapsuleStage(
+            coordinator: coordinator,
+            groups: groups,
+            style: .cursor,
+            emptyMessage: L10n.t("点击 + 添加", "Click + to add"),
+            onAddTap: { showingPickerSheet = true }
+        )
+        .overlay(alignment: .bottom) {
+            Image(nsImage: NSCursor.arrow.image)
+                .offset(x: 5, y: 8)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 12)
+        .help(L10n.t("光标 Dock", "Cursor Dock"))
     }
 
     @ViewBuilder
@@ -547,18 +564,21 @@ struct LoopRingVisualAppsEditor: View {
 // MARK: - Visual Island Capsule Stage (Shared by Edge & Cursor Islands)
 
 private enum IslandCapsuleVisualStyle {
-    case edgeDark
-    case cursorFrosted
+    case edgeTop
+    case edgeBottom
+    case cursor
 }
 
 private struct IslandZoneCapsuleStage: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var coordinator: StageCoordinator
     let groups: [IslandZoneGroup]
     let style: IslandCapsuleVisualStyle
     let emptyMessage: String
     let onAddTap: () -> Void
 
-    private var isDark: Bool { style == .edgeDark }
+    private var isDark: Bool { coordinator.settings.dynamicIslandTheme != .appleGlass || colorScheme == .dark }
+    private var cornerRadius: CGFloat { 24 }
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -567,12 +587,37 @@ private struct IslandZoneCapsuleStage: View {
                 capsuleRowContent
             }
             .fixedSize(horizontal: false, vertical: true)
+            .mask {
+                // Icons fade out at the ends rather than being cut off.
+                HStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: 22)
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 22)
+                }
+            }
         }
-        .background(capsuleBackground)
-        .overlay(capsuleBorder)
-        .shadow(color: .black.opacity(isDark ? 0.36 : 0.12), radius: isDark ? 10 : 8, x: 0, y: 4)
+        .background { capsuleBackground }
         .frame(maxWidth: .infinity, alignment: .center)
     }
+
+    private func badgeLabel(for item: StageAppItem) -> String? {
+        guard coordinator.settings.showNotificationBadges else { return nil }
+        let apps = groups.flatMap(\.apps)
+        func liveLabel(_ app: StageAppItem) -> String? {
+            coordinator.runtimeInfo[app.bundleIdentifier]?.badgeLabel.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        if let live = liveLabel(item) { return live }
+        // With nothing unread, one sample keeps the setting visible in the preview.
+        guard !apps.contains(where: { liveLabel($0) != nil }) else { return nil }
+        // The first match in the row, since later icons can be scrolled out of view.
+        let sample = apps.first { Self.messagingApps.contains($0.bundleIdentifier) } ?? apps.first
+        return sample?.bundleIdentifier == item.bundleIdentifier ? "3" : nil
+    }
+
+    private static let messagingApps: Set<String> = [
+        "com.apple.MobileSMS", "com.apple.mail", "com.tencent.xinWeChat", "com.tencent.qq",
+        "com.electron.lark", "com.alibaba.DingTalkMac", "com.tinyspeck.slackmacgap", "ru.keepcoder.Telegram"
+    ]
 
     private var capsuleRowContent: some View {
         HStack(spacing: 6) {
@@ -604,7 +649,8 @@ private struct IslandZoneCapsuleStage: View {
                             item: item,
                             isTransient: group.zone == .transientRunning,
                             isDarkSurface: isDark,
-                            showRunningDot: style == .cursorFrosted
+                            showRunningDot: style == .cursor,
+                            badgeLabel: badgeLabel(for: item)
                         )
                     }
                 }
@@ -615,32 +661,16 @@ private struct IslandZoneCapsuleStage: View {
         .frame(minHeight: 56)
     }
 
-    @ViewBuilder
+    /// The same surface as the real Docks. An edge Dock runs past the edge, which squares off that side.
     private var capsuleBackground: some View {
-        if isDark {
-            Capsule(style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.06, green: 0.07, blue: 0.09).opacity(0.95),
-                            Color(red: 0.02, green: 0.025, blue: 0.035).opacity(0.98)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-        } else {
-            Capsule(style: .continuous)
-                .fill(.regularMaterial)
-        }
-    }
-
-    private var capsuleBorder: some View {
-        Capsule(style: .continuous)
-            .strokeBorder(
-                isDark ? Color.white.opacity(0.18) : Color.primary.opacity(0.14),
-                lineWidth: 0.9
-            )
+        iRingRoundedGlassSurface(
+            cornerRadius: cornerRadius,
+            theme: coordinator.settings.dynamicIslandTheme,
+            glassOpacity: coordinator.settings.clampedGlassOpacity
+        )
+        .padding(.top, style == .edgeTop ? -cornerRadius : 0)
+        .padding(.bottom, style == .edgeBottom ? -cornerRadius : 0)
+        .shadow(color: .black.opacity(isDark ? 0.26 : 0.14), radius: 8, y: 3)
     }
 }
 
@@ -650,6 +680,7 @@ private struct IslandCapsuleIconCell: View {
     let isTransient: Bool
     let isDarkSurface: Bool
     let showRunningDot: Bool
+    let badgeLabel: String?
 
     @State private var isHovered = false
     @State private var isDropTargeted = false
@@ -670,6 +701,14 @@ private struct IslandCapsuleIconCell: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: 34, height: 34)
+                    .overlay(alignment: .topTrailing) {
+                        // The remove button takes this corner on hover.
+                        if let badgeLabel, !isHovered {
+                            UnreadBadge(label: badgeLabel, iconSize: 34)
+                                .transition(.scale(scale: 0.4).combined(with: .opacity))
+                        }
+                    }
+                    .animation(.spring(response: 0.26, dampingFraction: 0.7), value: badgeLabel)
                     .padding(3)
                     .background(
                         RoundedRectangle(cornerRadius: 9, style: .continuous)

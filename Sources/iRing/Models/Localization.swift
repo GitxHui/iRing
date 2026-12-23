@@ -10,7 +10,7 @@ public enum AppLanguage: String, Codable, CaseIterable, Identifiable, Sendable {
     public var label: String {
         switch self {
         case .system: return L10n.t("跟随系统", "Follow System")
-        case .zhHans: return "简体中文"
+        case .zhHans: return L10n.t("简体中文", "Simplified Chinese")
         case .en: return "English"
         }
     }
@@ -42,9 +42,20 @@ public enum L10n {
         lock.unlock()
     }
 
+    /// The languages macOS itself runs in. `Locale.preferredLanguages` would return iRing's own override.
+    public static let systemLanguages: [String] = {
+        let value = CFPreferencesCopyValue(
+            "AppleLanguages" as CFString,
+            kCFPreferencesAnyApplication,
+            kCFPreferencesCurrentUser,
+            kCFPreferencesAnyHost
+        )
+        return (value as? [String]) ?? Locale.preferredLanguages
+    }()
+
     public static func resolve(
         _ language: AppLanguage,
-        preferredLanguages: [String] = Locale.preferredLanguages
+        preferredLanguages: [String] = systemLanguages
     ) -> ResolvedAppLanguage {
         switch language {
         case .zhHans:

@@ -59,6 +59,8 @@ public struct SettingsView: View {
                 .navigationTitle(selectedTab.title)
         }
         .toolbar(removing: .sidebarToggle)
+        // AppKit-backed lists and pickers keep their old labels, so rebuild them for a new language.
+        .id(L10n.isEnglish)
         .onAppear { systemShortcuts = GlobalHotkeyManager.systemShortcuts() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             systemShortcuts = GlobalHotkeyManager.systemShortcuts()
@@ -80,6 +82,33 @@ public struct SettingsView: View {
             }
         }
         .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom) { sidebarFooter }
+    }
+
+    /// Stays visible on every tab, so the interface language is easy to find.
+    private var sidebarFooter: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Menu {
+                Picker("Language", selection: Binding(
+                    get: { coordinator.settings.language },
+                    set: { val in coordinator.updateSettings { $0.language = val } }
+                )) {
+                    ForEach(AppLanguage.allCases) { lang in
+                        Text(lang.label).tag(lang)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } label: {
+                Label(L10n.t("简体中文", "English"), systemImage: "globe")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help(L10n.t("切换语言", "Change Language"))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
     }
 
     @ViewBuilder
@@ -269,11 +298,10 @@ public struct SettingsView: View {
         }
 
         if showsAppearanceControls {
-            Section(L10n.t("应用列表", "Apps")) {
+            // One live preview for the apps, the theme and the clarity right below it.
+            Section(L10n.t("应用与外观", "Apps & Appearance")) {
                 IslandsVisualAppsEditor(coordinator: coordinator)
-            }
 
-            Section(L10n.t("外观与细节", "Appearance & Details")) {
                 IslandThemeCardRow(
                     selectedTheme: coordinator.settings.dynamicIslandTheme,
                     onSelect: { theme in
@@ -284,7 +312,9 @@ public struct SettingsView: View {
                 if coordinator.settings.dynamicIslandTheme == .appleGlass {
                     LiquidGlassClarityRow(coordinator: coordinator)
                 }
+            }
 
+            Section(L10n.t("细节", "Details")) {
                 Toggle(L10n.t("同步系统 Dock", "Sync with macOS Dock"), isOn: Binding(
                     get: { coordinator.settings.syncWithSystemDock },
                     set: { syncOn in
@@ -480,6 +510,23 @@ public struct SettingsView: View {
                 }
             }
 
+            VStack(alignment: .leading, spacing: 3) {
+                Toggle(L10n.t("跟随玻璃清透度", "Follow Glass Clarity"), isOn: Binding(
+                    get: { coordinator.settings.ringFollowsGlassClarity },
+                    set: { val in coordinator.updateSettings { $0.ringFollowsGlassClarity = val } }
+                ))
+                Text(L10n.t(
+                    "圆环变为透明玻璃，与 Dock 和顶部布局栏共用清透度。",
+                    "Turns Loop into clear glass that shares its clarity with the Docks and Top Snap Bar."
+                ))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+
+            if coordinator.settings.ringFollowsGlassClarity {
+                LiquidGlassClarityRow(coordinator: coordinator)
+            }
+
             Picker(L10n.t("出现方式", "Appear Animation"), selection: Binding(
                 get: { coordinator.settings.appearAnimationStyle },
                 set: { val in
@@ -584,14 +631,14 @@ public struct SettingsView: View {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                Toggle(L10n.t("单窗专注", "Single-Window Focus"), isOn: Binding(
-                    get: { coordinator.settings.hideInactiveStagedApps },
-                    set: { val in coordinator.updateSettings { $0.hideInactiveStagedApps = val } }
-                ))
-                Text(L10n.t(
-                    "隐藏无关后台窗口，配对分屏双窗保留",
-                    "Hides unrelated background windows while keeping split pairs"
-                ))
+                Picker(L10n.t("分屏后选窗", "After Splitting"), selection: Binding(
+                    get: { coordinator.settings.splitFillPicker },
+                    set: { val in coordinator.updateSettings { $0.splitFillPicker = val } }
+                )) {
+                    ForEach(SplitFillPicker.allCases) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Text(splitFillPickerHint)
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
@@ -812,14 +859,14 @@ public struct SettingsView: View {
             let animatePreview = ctx.date < previewBurstUntil || pStyle.isVortexStyle
 
             ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [palette.primary.opacity(0.14), palette.secondary.opacity(0.08)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
+                DesktopWallpaperBackdrop {
+                    LinearGradient(
+                        colors: [palette.primary.opacity(0.14), palette.secondary.opacity(0.08)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
                     )
+                }
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .strokeBorder(
@@ -1014,10 +1061,10 @@ public struct SettingsView: View {
                         Text(countBadgeText)
                             .font(.system(size: 11, weight: .medium))
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.primary)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(Capsule().fill(.ultraThinMaterial))
+                            .background(Capsule().fill(.regularMaterial))
 
                         Spacer()
 
@@ -1038,6 +1085,7 @@ public struct SettingsView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.regularMaterial))
                         }
                     }
                     .padding(.horizontal, 10)
@@ -1048,15 +1096,20 @@ public struct SettingsView: View {
                     HStack {
                         Text(L10n.t("拖拽调序 / 悬停移出", "Drag to reorder / Hover to remove"))
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(.regularMaterial))
                         Spacer()
                         HStack(spacing: 4) {
                             Circle().fill(palette.primary).frame(width: 8, height: 8)
                             Circle().fill(palette.secondary).frame(width: 8, height: 8)
                         }
+                        .padding(4)
+                        .background(Capsule().fill(.regularMaterial))
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
                 }
             }
             .animation(
@@ -1575,8 +1628,6 @@ private struct LiquidGlassClarityRow: View {
             Spacer()
 
             VStack(spacing: 8) {
-                liquidGlassPreviewCard
-
                 HStack(spacing: 10) {
                     Button {
                         coordinator.updateSettings {
@@ -1633,152 +1684,6 @@ private struct LiquidGlassClarityRow: View {
             .frame(maxWidth: 320)
         }
         .padding(.vertical, 4)
-    }
-
-    private func previewRimAngularGradient(peak: Double, mid: Double) -> AngularGradient {
-        AngularGradient(
-            gradient: Gradient(stops: [
-                .init(color: Color.white.opacity(mid), location: 0.00),
-                .init(color: Color.white.opacity(peak * 0.92), location: 0.125),
-                .init(color: Color.white.opacity(mid), location: 0.25),
-                .init(color: Color.white.opacity(peak * 0.72), location: 0.375),
-                .init(color: Color.white.opacity(mid * 1.1), location: 0.50),
-                .init(color: Color.white.opacity(peak), location: 0.625),
-                .init(color: Color.white.opacity(mid), location: 0.75),
-                .init(color: Color.white.opacity(peak * 0.78), location: 0.875),
-                .init(color: Color.white.opacity(mid), location: 1.00)
-            ]),
-            center: .center
-        )
-    }
-
-    private var liquidGlassPreviewCard: some View {
-        let layers = StageSettings.glassLayerOpacities(forFrost: frostValue)
-        let rim = StageSettings.glassRimMetrics(forFrost: frostValue, isDark: false)
-        let bodySheenColors: [Color] = [
-            Color.white.opacity(0.14 + layers.tintVeil * 0.48),
-            Color.white.opacity(0.05 + layers.tintVeil * 0.28),
-            Color.white.opacity(0.11 + layers.tintVeil * 0.36)
-        ]
-        let demoIcons: [(Color, String)] = [
-            (Color(red: 0.18, green: 0.54, blue: 0.96), "safari.fill"),
-            (Color(red: 0.24, green: 0.76, blue: 0.42), "message.fill"),
-            (Color(red: 0.94, green: 0.44, blue: 0.24), "sparkles"),
-            (Color(red: 0.56, green: 0.38, blue: 0.92), "terminal.fill")
-        ]
-
-        return ZStack(alignment: .top) {
-            // Vivid daytime sky + sharp architectural shapes directly behind the island so sharp vs blurred is obvious
-            LinearGradient(
-                colors: [
-                    Color(red: 0.14, green: 0.48, blue: 0.86),
-                    Color(red: 0.34, green: 0.68, blue: 0.94),
-                    Color(red: 0.24, green: 0.58, blue: 0.44)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-
-            // Crisp architectural ring & window edge behind the pill
-            HStack(spacing: 12) {
-                Circle()
-                    .strokeBorder(Color(red: 0.98, green: 0.84, blue: 0.44).opacity(0.85), lineWidth: 5)
-                    .frame(width: 44, height: 44)
-                    .offset(x: -18, y: -6)
-
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.white.opacity(0.82))
-                    .frame(width: 72, height: 40)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Color(red: 0.14, green: 0.46, blue: 0.88).opacity(0.32))
-                            .padding(5)
-                    )
-                    .rotationEffect(.degrees(-10))
-                    .offset(x: 16, y: -2)
-            }
-
-            // Bottom subtle banner reminiscent of Apple Park card
-            VStack {
-                Spacer()
-                HStack {
-                    Text(L10n.t("边缘 Dock", "Edge Dock"))
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.primary.opacity(0.82))
-                    Spacer()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(.regularMaterial)
-            }
-
-            // Live Liquid Glass Dynamic Island pill reacting to slider
-            HStack(spacing: 8) {
-                ForEach(0..<demoIcons.count, id: \.self) { idx in
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(demoIcons[idx].0)
-                            .frame(width: 22, height: 22)
-                        Image(systemName: demoIcons[idx].1)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                    .shadow(color: .black.opacity(0.18), radius: 1.5, y: 0.5)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .background {
-                let pillShape = UnevenRoundedRectangle(
-                    topLeadingRadius: 0,
-                    bottomLeadingRadius: 12,
-                    bottomTrailingRadius: 12,
-                    topTrailingRadius: 0
-                )
-                ZStack {
-                    if #available(macOS 26.0, *) {
-                        if layers.clearBlur > 0.005 {
-                            Color.clear
-                                .glassEffect(.clear, in: pillShape)
-                                .opacity(layers.clearBlur)
-                        }
-                        if layers.regularBlur > 0.005 {
-                            Color.clear
-                                .glassEffect(.regular, in: pillShape)
-                                .opacity(layers.regularBlur)
-                        }
-                    } else if layers.clearBlur > 0.005 {
-                        pillShape.fill(.ultraThinMaterial)
-                            .opacity(layers.clearBlur * 0.65 + layers.regularBlur * 0.35)
-                    }
-                    pillShape.fill(
-                        LinearGradient(
-                            colors: bodySheenColors,
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    pillShape.inset(by: 1.2).stroke(
-                        previewRimAngularGradient(peak: rim.bevelPeakAlpha, mid: rim.bevelMidAlpha),
-                        lineWidth: rim.bevelWidth
-                    )
-                    .blur(radius: rim.bevelBlur)
-                    .clipShape(pillShape)
-                    pillShape.inset(by: 0.7).stroke(
-                        previewRimAngularGradient(peak: rim.specularPeakAlpha, mid: rim.specularMidAlpha),
-                        lineWidth: 1.0
-                    )
-                    .clipShape(pillShape)
-                    pillShape.strokeBorder(Color.black.opacity(rim.outerContactAlpha), lineWidth: 0.55)
-                }
-            }
-        }
-        .frame(height: 82)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.8)
-        )
     }
 }
 
@@ -1973,126 +1878,71 @@ private extension SettingsView {
 
     @ViewBuilder
     var statusAndDiagnosticsSection: some View {
-        let healthy = coordinator.isRuntimeHealthy
-        let statusColor: Color = healthy
-            ? iRingDesignTokens.successGreen(dark: true)
-            : iRingDesignTokens.warnOrange(dark: true)
-        let statusTitle: String = {
-            if healthy {
-                return L10n.t("运行正常", "Running Normally")
-            }
-            if !coordinator.isAccessibilityTrusted {
-                return L10n.t("辅助功能未授权", "Accessibility Required")
-            }
-            return L10n.t("系统权限需刷新，建议重启生效", "Permission needs refresh — relaunch recommended")
-        }()
+        Section(L10n.t("关于", "About")) {
+            HStack(spacing: 12) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 40, height: 40)
+                    .accessibilityHidden(true)
 
-        Section(L10n.t("版本与运行状态", "Version & Status")) {
-            HStack(spacing: 10) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 8, height: 8)
-                Text(statusTitle)
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                if !coordinator.isAccessibilityTrusted {
-                    Button(L10n.t("打开系统设置", "Open System Settings")) {
-                        coordinator.requestAccessibilityPermission()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-                if !healthy {
-                    Button(L10n.t("重启 iRing", "Relaunch iRing")) {
-                        coordinator.relaunchSelf()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-            }
-            .onAppear {
-                coordinator.refreshSecureEventInputStatus()
-            }
-
-            if healthy && coordinator.isSecureEventInputActive {
-                HStack(spacing: 10) {
-                    Circle()
-                        .fill(iRingDesignTokens.warnOrange(dark: true))
-                        .frame(width: 8, height: 8)
-                    Text(L10n.t(
-                        "输入密码时长按快捷键暂停，离开密码框后恢复。",
-                        "Hold shortcuts resume when you leave the password field."
-                    ))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    Spacer()
-                    Button(L10n.t("刷新", "Refresh")) {
-                        coordinator.refreshSecureEventInputStatus()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-            }
-
-            HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.t("当前版本 v\(coordinator.currentAppVersionString)", "Version v\(coordinator.currentAppVersionString)"))
+                    Text("iRing")
+                        .font(.headline)
+                    Text(versionLine)
+                        .font(.caption)
                         .monospacedDigit()
-                    switch coordinator.updateCheckStatus {
-                    case .updateAvailable(let rel):
-                        Text(L10n.t("发现新版本 v\(rel.displayVersion)", "New version v\(rel.displayVersion) available"))
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(Color.accentColor)
-                    case .upToDate:
-                        Text(L10n.t("已是最新版本", "Up to date"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    case .failed:
-                        Text(L10n.t("检查失败，请稍后重试", "Check failed, try again later"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    case .checking:
-                        Text(L10n.t("正在检查更新…", "Checking for updates…"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    case .idle:
-                        EmptyView()
-                    }
+                        .foregroundStyle(coordinator.availableUpdate == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.accentColor))
                 }
+
                 Spacer()
+
                 if coordinator.availableUpdate != nil {
                     Button(L10n.t("下载更新", "Download")) {
                         coordinator.openAvailableUpdateDownload()
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                } else {
+                    Button(L10n.t("检查更新", "Check for Updates")) {
+                        coordinator.checkForUpdates(manual: true)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(coordinator.isCheckingForUpdates)
                 }
-                Button(L10n.t("检查更新", "Check")) {
-                    coordinator.checkForUpdates(manual: true)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(coordinator.isCheckingForUpdates)
+            }
+            .padding(.vertical, 2)
+            .onAppear {
+                coordinator.refreshSecureEventInputStatus()
             }
 
-            Toggle(L10n.t("启动时自动检查更新", "Check for Updates on Launch"), isOn: Binding(
+            // Shown only when something needs attention. Missing permission already has a banner at the top.
+            if coordinator.isAccessibilityTrusted && !coordinator.isRuntimeHealthy {
+                attentionRow(
+                    L10n.t("权限需要刷新，重启后恢复正常", "Relaunch to refresh permissions"),
+                    button: L10n.t("重启 iRing", "Relaunch iRing")
+                ) {
+                    coordinator.relaunchSelf()
+                }
+            } else if coordinator.isRuntimeHealthy && coordinator.isSecureEventInputActive {
+                attentionRow(
+                    L10n.t("输入密码时长按快捷键会暂停", "Hold shortcuts pause while you type a password"),
+                    button: L10n.t("刷新", "Refresh")
+                ) {
+                    coordinator.refreshSecureEventInputStatus()
+                }
+            }
+
+            Toggle(L10n.t("自动检查更新", "Check for Updates Automatically"), isOn: Binding(
                 get: { coordinator.settings.autoCheckForUpdates },
                 set: { val in coordinator.updateSettings { $0.autoCheckForUpdates = val } }
             ))
 
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.t("本地诊断信息", "Local Diagnostics"))
-                    Text(L10n.t(
-                        "仅含版本、屏幕布局与最近异常，不联网、不含隐私内容",
-                        "Version, display layout & recent events only; offline & privacy-safe"
-                    ))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
+                Text(L10n.t("诊断信息", "Diagnostics"))
                 Spacer()
-                Button(L10n.t("复制诊断信息", "Copy Diagnostics")) {
+                Button(L10n.t("复制", "Copy")) {
                     let report = coordinator.buildDiagnosticReportText()
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(report, forType: .string)
@@ -2106,7 +1956,48 @@ private extension SettingsView {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .help(L10n.t(
+                    "仅含版本、屏幕布局与最近异常，不联网、不含隐私内容",
+                    "Version, display layout and recent events only. Nothing is sent, and nothing private is included."
+                ))
             }
+        }
+    }
+
+    private var splitFillPickerHint: String {
+        switch coordinator.settings.splitFillPicker {
+        case .off:
+            return L10n.t("拖窗分屏后只显示一排候选窗口", "Drag to Tile shows just a small row of windows")
+        case .cursorDock:
+            return coordinator.settings.cursorIslandEnabled
+                ? L10n.t("在空出的一侧弹出，选中的应用直接填入", "Opens on the empty side. The app you pick fills it.")
+                : L10n.t("需要先在 Dock 页开启光标 Dock", "Turn on the Cursor Dock on the Dock page first")
+        case .windows:
+            return L10n.t("在空出的一侧平铺所有窗口，点一个直接填入", "Shows every window on the empty side. The one you click fills it.")
+        }
+    }
+
+    private var versionLine: String {
+        let version = coordinator.currentAppVersionString
+        switch coordinator.updateCheckStatus {
+        case .updateAvailable(let release):
+            return L10n.t("\(version)，可更新到 \(release.displayVersion)", "\(version), \(release.displayVersion) is available")
+        case .upToDate: return L10n.t("\(version)，已是最新", "\(version), up to date")
+        case .failed: return L10n.t("\(version)，检查失败，请稍后重试", "\(version), check failed, try again later")
+        case .checking: return L10n.t("\(version)，正在检查…", "\(version), checking…")
+        case .idle: return version
+        }
+    }
+
+    private func attentionRow(_ text: String, button: String, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .foregroundStyle(.orange)
+            Text(text)
+            Spacer()
+            Button(button, action: action)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
         }
     }
 }

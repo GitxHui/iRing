@@ -167,6 +167,23 @@ private struct iRingRoundedVisualEffectBackdrop: NSViewRepresentable {
     }
 }
 
+/// A drop shadow drawn only outside `shape`, so it never greys out clear glass from behind.
+struct iRingOuterShadow<S: Shape>: View {
+    let shape: S
+    let color: Color
+    let radius: CGFloat
+    let y: CGFloat
+
+    var body: some View {
+        ZStack {
+            shape.fill(.black).shadow(color: color, radius: radius, y: y)
+            shape.fill(.black).blendMode(.destinationOut)
+        }
+        .compositingGroup()
+        .allowsHitTesting(false)
+    }
+}
+
 public struct iRingRoundedGlassSurface: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.accessibilityReduceTransparency) private var envReduceTransparency

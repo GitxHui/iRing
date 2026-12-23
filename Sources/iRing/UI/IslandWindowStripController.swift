@@ -266,6 +266,11 @@ public final class IslandWindowStripController {
         panel.contentView = hosting
     }
 
+    /// While filling the open side of a split, any window can be pulled in, so list those on other
+    /// desktops too, but not the one already placed on the other side.
+    var isPickingForSplit = false
+    var placedSplitWindow: CGWindowID?
+
     // MARK: - Show / Hide & Debounce
 
     public func scheduleShowIfMultiWindow(
@@ -657,9 +662,13 @@ public final class IslandWindowStripController {
         let inspected = AXWindowController.listAppWindows(
             for: pid,
             bundleID: item.bundleIdentifier,
-            appName: item.displayName
+            appName: item.displayName,
+            includingOtherDesktops: isPickingForSplit,
+            excluding: isPickingForSplit ? placedSplitWindow : nil
         )
-        coordinator.updateCachedWindowCount(bundleID: item.bundleIdentifier, count: inspected.count)
+        if !isPickingForSplit {
+            coordinator.updateCachedWindowCount(bundleID: item.bundleIdentifier, count: inspected.count)
+        }
         guard inspected.count >= 2 else {
             if !keepWarmOpen && state.isVisible {
                 hide(animated: true)
@@ -797,6 +806,7 @@ private struct WindowStripCardFramesKey: PreferenceKey {
 
 private struct IslandWindowStripView: View {
     @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var coordinator: StageCoordinator
     @ObservedObject var state: IslandWindowStripState
 
@@ -808,10 +818,12 @@ private struct IslandWindowStripView: View {
     let onCardHoverChanged: (String, Bool) -> Void
     let onCardFramesChanged: ([String: CGRect]) -> Void
 
+    @Namespace private var selectionNamespace
+
     private var isAppleGlass: Bool { coordinator.settings.dynamicIslandTheme == .appleGlass }
     private var isDarkSurface: Bool { !isAppleGlass || systemColorScheme == .dark }
     private var shadowPad: CGFloat { AppWindowInspector.WindowStripMetrics.shadowPad }
-    private var cornerRadius: CGFloat { 16 }
+    private var cornerRadius: CGFloat { AppWindowInspector.WindowStripMetrics.outerRadius }
 
     var body: some View {
         let p = min(1.0, max(0.0, state.appearProgress))
@@ -849,7 +861,7 @@ private struct IslandWindowStripView: View {
         }
         .frame(width: visualW, height: visualH)
         .clipShape(shape)
-        .shadow(color: Color.black.opacity(isDarkSurface ? 0.42 : 0.16), radius: 14, y: 5)
+        .shadow(color: Color.black.opacity(isDarkSurface ? 0.34 : 0.16), radius: 9, y: 3)
         .padding(shadowPad)
         .scaleEffect(0.92 + 0.08 * p, anchor: scaleAnchor)
         .offset(x: offsetX, y: offsetY)
@@ -863,11 +875,15 @@ private struct IslandWindowStripView: View {
 
     @ViewBuilder
     private func cardsTray(visualW: CGFloat, visualH: CGFloat) -> some View {
+        let highlightedID = state.hoveredWindowID ?? state.keyboardSelectedWindowID
+        let appIcon = state.activeApp.map { coordinator.discovery.icon(for: $0) }
         let row = HStack(spacing: AppWindowInspector.WindowStripMetrics.cardSpacing) {
             ForEach(state.windows) { win in
                 let isHighlighted = (state.hoveredWindowID == win.id || state.keyboardSelectedWindowID == win.id)
                 WindowStripCardView(
                     window: win,
+                    appIcon: appIcon,
+                    wallpaper: DesktopWallpaper.thumbnail(forScreenID: win.screenID),
                     isHighlighted: isHighlighted,
                     isDarkSurface: isDarkSurface,
                     onTap: { onTapWindow(win) },
@@ -878,6 +894,14 @@ private struct IslandWindowStripView: View {
                     onHoverChanged: { hovering in onCardHoverChanged(win.id, hovering) }
                 )
                 .id(win.id)
+                .background {
+                    // One highlight that glides between cards instead of blinking from card to card.
+                    if isHighlighted {
+                        RoundedRectangle(cornerRadius: AppWindowInspector.WindowStripMetrics.cardRadius, style: .continuous)
+                            .fill(isDarkSurface ? Color.white.opacity(0.14) : Color.black.opacity(0.08))
+                            .matchedGeometryEffect(id: "selection", in: selectionNamespace)
+                    }
+                }
                 .background {
                     GeometryReader { geo in
                         Color.clear.preference(
@@ -890,9 +914,10 @@ private struct IslandWindowStripView: View {
         }
         .padding(.horizontal, AppWindowInspector.WindowStripMetrics.outerPadX)
         .padding(.vertical, AppWindowInspector.WindowStripMetrics.outerPadY)
+        .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.86), value: highlightedID)
 
         if state.needsScroll {
-            let activeScrollID = state.hoveredWindowID ?? state.keyboardSelectedWindowID
+            let activeScrollID = highlightedID
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     row
@@ -913,7 +938,11 @@ private struct IslandWindowStripView: View {
 }
 
 private struct WindowStripCardView: View {
+    typealias Metrics = AppWindowInspector.WindowStripMetrics
+
     let window: AppWindowItem
+    let appIcon: NSImage?
+    let wallpaper: DesktopWallpaper
     let isHighlighted: Bool
     let isDarkSurface: Bool
     let onTap: () -> Void
@@ -926,153 +955,203 @@ private struct WindowStripCardView: View {
     @State private var isPressed = false
 
     var body: some View {
-        let cardShape = RoundedRectangle(cornerRadius: 11, style: .continuous)
-        let cardFill: Color = if isHighlighted {
-            isDarkSurface ? Color.white.opacity(0.15) : Color.accentColor.opacity(0.12)
-        } else {
-            isDarkSurface ? Color.white.opacity(0.05) : Color.black.opacity(0.04)
-        }
-        let borderColor: Color = if isHighlighted {
-            Color.accentColor.opacity(0.85)
-        } else if window.isFocused {
-            isDarkSurface ? Color.white.opacity(0.24) : Color.black.opacity(0.14)
-        } else {
-            isDarkSurface ? Color.white.opacity(0.08) : Color.black.opacity(0.07)
-        }
-
-        ZStack(alignment: .topTrailing) {
-            HStack(spacing: 8) {
-                WindowWireframeGlyph(
-                    normalizedRect: window.normalizedRect,
-                    isMinimized: window.isMinimized,
-                    isFocused: window.isFocused,
-                    isHighlighted: isHighlighted,
-                    isDarkSurface: isDarkSurface
-                )
-
-                VStack(alignment: .leading, spacing: 2.5) {
-                    Text(window.displayTitle)
-                        .font(.system(size: 12, weight: (isHighlighted || window.isFocused) ? .semibold : .medium))
-                        .foregroundStyle(isDarkSurface ? Color.white : Color.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-
-                    if let tag = window.subtitleTag {
-                        Text(tag)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(
-                                window.isFocused
-                                    ? Color.accentColor
-                                    : (isDarkSurface ? Color.white.opacity(0.58) : Color.secondary)
-                            )
-                            .lineLimit(1)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.leading, 8)
-            .padding(.trailing, isHighlighted ? 22 : 8)
-            .frame(
-                width: AppWindowInspector.WindowStripMetrics.cardWidth,
-                height: AppWindowInspector.WindowStripMetrics.cardHeight
+        VStack(spacing: 0) {
+            WindowMiniatureView(
+                window: window,
+                appIcon: appIcon,
+                wallpaper: wallpaper,
+                isHighlighted: isHighlighted,
+                isDarkSurface: isDarkSurface
             )
-            .background(cardShape.fill(cardFill))
-            .overlay(cardShape.strokeBorder(borderColor, lineWidth: isHighlighted ? 1.25 : 0.75))
-            .clipShape(cardShape)
-            .overlay {
-                WindowCardDragTarget(
-                    onPressChanged: { pressed in
-                        withAnimation(.spring(response: 0.14, dampingFraction: 0.72)) {
-                            isPressed = pressed
-                        }
-                    },
-                    onTap: onTap,
-                    onBeginDrag: onBeginDrag,
-                    onUpdateDrag: onUpdateDrag,
-                    onEndDrag: onEndDrag
-                )
-            }
+            .padding(.top, Metrics.cardPad)
 
+            HStack(spacing: 5) {
+                if window.isFocused {
+                    Circle()
+                        .fill(Color.accentColor)
+                        .frame(width: 5, height: 5)
+                }
+                Text(window.displayTitle)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(titleColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .padding(.horizontal, Metrics.cardPad + 2)
+            .frame(height: Metrics.titleHeight)
+        }
+        .frame(width: Metrics.cardWidth, height: Metrics.cardHeight)
+        .overlay {
+            WindowCardDragTarget(
+                onPressChanged: { pressed in
+                    withAnimation(.spring(response: 0.16, dampingFraction: 0.78)) {
+                        isPressed = pressed
+                    }
+                },
+                onTap: onTap,
+                onBeginDrag: onBeginDrag,
+                onUpdateDrag: onUpdateDrag,
+                onEndDrag: onEndDrag
+            )
+        }
+        .overlay(alignment: .topLeading) {
             if isHighlighted {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(isDarkSurface ? Color.white.opacity(0.86) : Color.primary.opacity(0.76))
-                        .frame(width: 16, height: 16)
-                        .background(
-                            Circle()
-                                .fill(isDarkSurface ? Color.white.opacity(0.16) : Color.black.opacity(0.08))
-                        )
+                        .foregroundStyle(.white)
+                        .frame(width: 18, height: 18)
+                        .background(Circle().fill(Color.black.opacity(0.58)))
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.6))
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .padding(5)
+                .padding(Metrics.cardPad + 5)
                 .help(L10n.t("关闭此窗口", "Close Window"))
-                .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                .accessibilityLabel(L10n.t("关闭此窗口", "Close Window"))
+                .transition(.opacity)
             }
         }
-        .scaleEffect(isPressed ? 0.96 : 1.0)
-        .animation(.easeOut(duration: 0.12), value: isHighlighted)
+        .scaleEffect(isPressed ? 0.97 : 1.0)
+        .help(window.displayTitle)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel([window.displayTitle, window.subtitleTag].compactMap { $0 }.joined(separator: ", "))
         .onHover { hovering in
             onHoverChanged(hovering)
         }
     }
+
+    private var titleColor: Color {
+        let base = isDarkSurface ? Color.white : Color.primary
+        return (isHighlighted || window.isFocused) ? base : base.opacity(0.72)
+    }
 }
 
-private struct WindowWireframeGlyph: View {
-    let normalizedRect: CGRect
-    let isMinimized: Bool
-    let isFocused: Bool
+/// A small copy of the window's desktop: the real wallpaper with the window drawn where it really is.
+private struct WindowMiniatureView: View {
+    typealias Metrics = AppWindowInspector.WindowStripMetrics
+
+    let window: AppWindowItem
+    let appIcon: NSImage?
+    @ObservedObject var wallpaper: DesktopWallpaper
     let isHighlighted: Bool
     let isDarkSurface: Bool
 
+    private var size: CGSize { Metrics.previewSize }
+
     var body: some View {
-        let frameW: CGFloat = 36
-        let frameH: CGFloat = 24
-        let screenShape = RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Metrics.previewRadius, style: .continuous)
 
         ZStack(alignment: .topLeading) {
-            screenShape
-                .fill(isDarkSurface ? Color.white.opacity(0.07) : Color.black.opacity(0.06))
-                .overlay(
-                    screenShape.strokeBorder(
-                        isDarkSurface ? Color.white.opacity(0.18) : Color.black.opacity(0.14),
-                        lineWidth: 0.7
-                    )
-                )
+            desktop
 
-            if isMinimized {
-                Capsule()
-                    .fill(Color.secondary.opacity(0.65))
-                    .frame(width: 14, height: 3)
-                    .position(x: frameW * 0.5, y: frameH - 4.5)
-            } else if !normalizedRect.isEmpty {
-                let inset: CGFloat = 2.5
-                let innerW = frameW - inset * 2
-                let innerH = frameH - inset * 2
-                let boxW = max(5, normalizedRect.width * innerW)
-                let boxH = max(5, normalizedRect.height * innerH)
-                let boxX = inset + normalizedRect.minX * innerW
-                let boxY = inset + normalizedRect.minY * innerH
-                let boxFill: Color = (isHighlighted || isFocused)
-                    ? Color.accentColor.opacity(0.82)
-                    : (isDarkSurface ? Color.white.opacity(0.55) : Color.black.opacity(0.38))
-
-                RoundedRectangle(cornerRadius: 2.2, style: .continuous)
-                    .fill(boxFill)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 2.2, style: .continuous)
-                            .strokeBorder(Color.white.opacity(isDarkSurface ? 0.35 : 0.50), lineWidth: 0.5)
-                    )
-                    .frame(width: boxW, height: boxH)
-                    .offset(x: boxX, y: boxY)
+            if window.isMinimized {
+                Color.black.opacity(0.30)
+                icon(side: 34)
+                    .opacity(0.92)
+                    .position(x: size.width * 0.5, y: size.height * 0.5 - 6)
             } else {
-                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                    .fill(isDarkSurface ? Color.white.opacity(0.38) : Color.black.opacity(0.28))
-                    .frame(width: frameW - 8, height: frameH - 8)
-                    .position(x: frameW * 0.5, y: frameH * 0.5)
+                let rect = windowRect
+                miniWindow(rect.size)
+                    .frame(width: rect.width, height: rect.height)
+                    .offset(x: rect.minX, y: rect.minY)
             }
         }
-        .frame(width: frameW, height: frameH)
+        .frame(width: size.width, height: size.height)
+        .overlay(alignment: .bottomTrailing) {
+            if let badge = window.badgeText {
+                Text(badge)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .frame(height: 16)
+                    .background(Capsule().fill(Color.black.opacity(0.52)))
+                    .padding(5)
+            }
+        }
+        .clipShape(shape)
+        .overlay {
+            shape.strokeBorder(
+                isHighlighted
+                    ? Color.accentColor
+                    : (isDarkSurface ? Color.white.opacity(0.16) : Color.black.opacity(0.12)),
+                lineWidth: isHighlighted ? 2 : 0.7
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var desktop: some View {
+        if let image = wallpaper.image {
+            Color.clear.overlay {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+            }
+        } else {
+            LinearGradient(
+                colors: [Color(red: 0.36, green: 0.52, blue: 0.78), Color(red: 0.52, green: 0.44, blue: 0.72)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
+    }
+
+    /// The window's real position, with a small floor so tiny windows stay readable.
+    private var windowRect: CGRect {
+        if window.isFullScreen { return CGRect(origin: .zero, size: size) }
+        let inset: CGFloat = 5
+        let area = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: inset)
+        let source = window.normalizedRect.isEmpty
+            ? CGRect(x: 0.14, y: 0.12, width: 0.72, height: 0.76)
+            : window.normalizedRect
+        let w = min(area.width, max(40, source.width * area.width))
+        let h = min(area.height, max(30, source.height * area.height))
+        return CGRect(
+            x: min(area.maxX - w, area.minX + source.minX * area.width),
+            y: min(area.maxY - h, area.minY + source.minY * area.height),
+            width: w,
+            height: h
+        )
+    }
+
+    private func miniWindow(_ windowSize: CGSize) -> some View {
+        let shape = RoundedRectangle(cornerRadius: window.isFullScreen ? 0 : 5, style: .continuous)
+        let base = isDarkSurface ? Color(white: 0.16) : Color.white
+        let barHeight: CGFloat = 9
+        let iconSide = min(30, windowSize.width * 0.55, (windowSize.height - barHeight) * 0.68)
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 2.5) {
+                ForEach([Color.red, .yellow, .green], id: \.self) { light in
+                    Circle().fill(light.opacity(0.85)).frame(width: 3, height: 3)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 4)
+            .frame(height: barHeight)
+            .background((isDarkSurface ? Color.white : Color.black).opacity(0.06))
+
+            icon(side: iconSide)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(base.opacity(0.88))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder((isDarkSurface ? Color.white : Color.black).opacity(0.14), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.30), radius: 4, y: 2)
+    }
+
+    @ViewBuilder
+    private func icon(side: CGFloat) -> some View {
+        if let appIcon {
+            Image(nsImage: appIcon)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: side, height: side)
+        }
     }
 }
 
