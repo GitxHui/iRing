@@ -96,6 +96,9 @@ final class iRingAppDelegate: NSObject, NSApplicationDelegate {
         windowDragSnapController.isCursorDockPoint = { [weak self] point in
             self?.cursorIslandController.containsDragSource(point) ?? false
         }
+        windowDragSnapController.onCursorDockMotion = { [weak self] in
+            self?.cursorIslandController.updateSplitDragIfNeeded()
+        }
         coordinator.onOnboardingTopBarShowcaseChanged = { [weak self] active in
             self?.windowDragSnapController.setOnboardingTopBarShowcase(active: active)
         }

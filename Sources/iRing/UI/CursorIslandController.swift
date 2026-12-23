@@ -423,6 +423,15 @@ public final class CursorIslandController: NSObject {
         coordinator.isCursorIslandVisible && (panel.frame.contains(point) || windowStrip.containsPanelPoint(point))
     }
 
+    // The existing passive tap sees motion before AppKit delivers coalesced drags.
+    // Read the live point in both paths so a queued event cannot rewind the icon.
+    func updateSplitDragIfNeeded() {
+        guard interactionState.isDraggingAppIcon else { return }
+        let point = NSEvent.mouseLocation
+        guard dragController.canTrackSplit(at: point, islandFrame: capsuleFrameAppKit) else { return }
+        dragController.updateDrag(mouseAppKit: point, islandFrameAppKit: capsuleFrameAppKit, panelFrameAppKit: panel.frame)
+    }
+
     public func toggleOrSummon(holdModifier: NSEvent.ModifierFlags?) {
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastToggleUptime >= 0.12 else { return }
@@ -2032,6 +2041,7 @@ private struct CursorIslandView: View {
             glassNamespace: glassSelectionNS,
             hideIndicatorSlot: hideIndicatorSlot,
             dormantWhenStopped: true,
+            splitDragActive: interactionState.isDraggingAppIcon,
             onClick: { isCmd, isOpt in
                 let sourceIconRect: CGRect? = {
                     let panelFrame = currentPanelFrameAppKit()

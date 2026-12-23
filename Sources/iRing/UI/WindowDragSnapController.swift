@@ -63,6 +63,7 @@ public final class WindowDragSnapController {
     private let coordinator: StageCoordinator
     private let state = WindowDragSnapOverlayState()
     var isCursorDockPoint: ((CGPoint) -> Bool)?
+    var onCursorDockMotion: (() -> Void)?
 
     private let previewPanel: WindowDragOverlayPanel
     private let topBarPanel: WindowDragOverlayPanel
@@ -446,6 +447,7 @@ public final class WindowDragSnapController {
                                        clickCount: Int(event.getIntegerValueField(.mouseEventClickState)),
                                        decision: decision)
         case .leftMouseDragged:
+            if coordinator.isCursorIslandVisible { onCursorDockMotion?() }
             handleLeftMouseDragged(quartzPoint: event.location)
         case .leftMouseUp:
             if !consumeSwallowNextLeftMouseUp() {

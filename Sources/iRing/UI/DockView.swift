@@ -1008,7 +1008,43 @@ public struct DockView: View {
 
 // MARK: - App Icon Cell inside Dynamic Island
 
+// Keep the live glass and image animations, but avoid blurring every resting
+// icon again as the split preview moves underneath the translucent Dock.
+@MainActor
+private enum DockRestingShadow {
+    private static let padding: CGFloat = 10
+    private static let cache: NSCache<NSImage, NSImage> = {
+        let cache = NSCache<NSImage, NSImage>()
+        cache.totalCostLimit = 4 * 1024 * 1024
+        return cache
+    }()
+
+    static func image(for icon: NSImage, size: CGFloat, scale: CGFloat) -> NSImage? {
+        let side = size + 2 * padding
+        let pixels = Int(ceil(side * scale))
+        if let hit = cache.object(forKey: icon), hit.size.width == side,
+           hit.representations.first?.pixelsWide == pixels { return hit }
+        guard let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        var rect = CGRect(x: padding, y: padding, width: size, height: size)
+        guard let source = icon.cgImage(forProposedRect: &rect, context: nil, hints: nil) else { return nil }
+        // Draw the source outside the bitmap so only its shadow lands inside.
+        let shift = CGFloat(pixels) * 2
+        context.setShadow(offset: CGSize(width: shift, height: -1.5 * scale), blur: 5 * scale,
+                          color: NSColor.black.withAlphaComponent(0.18).cgColor)
+        context.interpolationQuality = .high
+        context.draw(source, in: CGRect(x: padding * scale - shift, y: padding * scale,
+                                        width: size * scale, height: size * scale))
+        guard let bitmap = context.makeImage() else { return nil }
+        let shadow = NSImage(cgImage: bitmap, size: NSSize(width: side, height: side))
+        cache.setObject(shadow, forKey: icon, cost: bitmap.bytesPerRow * bitmap.height)
+        return shadow
+    }
+}
+
 struct DockAppIconCell: View {
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.colorScheme) private var systemColorScheme
     let item: StageAppItem
     let shortcutSlotIndex: Int?
@@ -1037,6 +1073,7 @@ struct DockAppIconCell: View {
     let glassNamespace: Namespace.ID
     var hideIndicatorSlot: Bool = false
     var dormantWhenStopped: Bool = false
+    var splitDragActive: Bool = false
 
     let onClick: (Bool, Bool) -> Void
     let onBeginDrag: (CGPoint) -> Void
@@ -1118,6 +1155,9 @@ struct DockAppIconCell: View {
             ? 0
             : (islandEdge == .top ? (lift + bounceOffsetY) : (islandEdge == .bottom ? -(lift + bounceOffsetY) : -(lift * 0.45 + bounceOffsetY * 0.5)))
 
+        let resting = splitDragActive && !isBeingDragged && !isHovered && effectiveScale == 1 && waveScale == 1
+            && bounceOffsetY == 0 && (!settings.showNotificationBadges || runtime.badgeLabel?.isEmpty != false)
+        let shadow = resting ? DockRestingShadow.image(for: iconImage, size: iconSize, scale: displayScale) : nil
         let iconTile = ZStack {
             if isPrimaryActive {
                 let fillTop = isDarkSurface ? Color.white.opacity(0.13) : Color.white.opacity(0.52)
@@ -1168,10 +1208,17 @@ struct DockAppIconCell: View {
                 .offset(x: waveOffsetX, y: waveOffsetY)
                 .zIndex(10)
                 .shadow(
-                    color: Color.black.opacity(effectiveScale > 1.05 ? 0.30 : 0.18),
-                    radius: effectiveScale > 1.05 ? 6 : 2.5,
+                    color: shadow != nil ? .clear : Color.black.opacity(effectiveScale > 1.05 ? 0.30 : 0.18),
+                    radius: shadow != nil ? 0 : (effectiveScale > 1.05 ? 6 : 2.5),
                     y: effectiveScale > 1.05 ? 3.5 : 1.5
                 )
+                .background {
+                    if let shadow {
+                        Image(nsImage: shadow)
+                            .opacity(isDormantIdle ? 0.58 : 1)
+                            .allowsHitTesting(false)
+                    }
+                }
         }
         .frame(width: pillWidth, height: pillHeight)
         .overlay(alignment: .topLeading) {
@@ -1469,8 +1516,9 @@ private final class IslandIconDragNSView: NSView {
             guard hypot(current.x - start.x, current.y - start.y) >= 6.0 else { return }
             hasStartedDrag = true
             onPressChanged?(false)
-            NSCursor.closedHand.set()
+            // Setting the system cursor can wait on WindowServer. Start the drag first.
             onBeginDrag?(current)
+            NSCursor.closedHand.set()
             return
         }
         onUpdateDrag?(current)

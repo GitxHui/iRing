@@ -1034,7 +1034,13 @@ public final class StageCoordinator: ObservableObject {
         divider: (screenID: String, dividerXQuartz: CGFloat)? = nil
     ) {
         let pid = running.processIdentifier
-        Task { @MainActor [weak self] in
+        let fromCursorDock: Bool
+        if #available(macOS 26, *) {
+            fromCursorDock = isCursorIslandVisible
+        } else {
+            fromCursorDock = false
+        }
+        let place: @MainActor () async -> Void = { [weak self] in
             guard let self else { return }
             let isCurrent = { self.windowAlignGeneration == generation && self.isAccessibilityTrusted }
             let isHere = { AXWindowController.isOnVisibleSpace(win, pid: pid) }
@@ -1075,6 +1081,7 @@ public final class StageCoordinator: ObservableObject {
                         .flatMap { DisplayGeometry.screen(containingQuartzRect: $0, screens: screens)?.id } == target?.id
                 }
             }
+            if fromCursorDock { await Task.yield() }
             guard isCurrent() else { return }
             guard arrived else {
                 NSLog("[iRing] Split fill: window of pid \(pid) could not be brought to this desktop")
@@ -1094,6 +1101,13 @@ public final class StageCoordinator: ObservableObject {
             if let divider {
                 self.onSplitLayoutAutoFilled?(divider.screenID, divider.dividerXQuartz)
             }
+        }
+        // Submit the frame before the Dock dismissal lays out all its cells.
+        // Focus and verification can wait until the mouse-up handler returns.
+        if #available(macOS 26, *), fromCursorDock {
+            Task.immediate { @MainActor in await place() }
+        } else {
+            Task { @MainActor in await place() }
         }
     }
 

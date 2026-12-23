@@ -310,6 +310,14 @@ public final class IslandDragSplitController {
         updateDrag(mouseAppKit: startMouseAppKit, islandFrameAppKit: islandFrameAppKit, panelFrameAppKit: panelFrameAppKit)
     }
 
+    // Only accelerate motion outside the Dock. Arming actions, reordering,
+    // cancellation and release remain owned by the source view and monitors.
+    func canTrackSplit(at point: CGPoint, islandFrame: CGRect) -> Bool {
+        activeItem != nil && state.armedAction == .none &&
+        !islandFrame.insetBy(dx: -6, dy: -8).contains(point) &&
+        dropAction(at: point, islandFrameAppKit: islandFrame) == .none
+    }
+
     public func updateDrag(
         mouseAppKit: CGPoint,
         islandFrameAppKit: CGRect,
@@ -317,6 +325,7 @@ public final class IslandDragSplitController {
     ) {
         guard let item = activeItem else { return }
 
+        if activeSplitCommit != nil, mouseAppKit == lastMouseAppKit, islandFrameAppKit == lastIslandFrame { return }
         lastIslandFrame = islandFrameAppKit
         let dx = mouseAppKit.x - lastMouseAppKit.x
         lastMouseAppKit = mouseAppKit
@@ -682,7 +691,11 @@ public final class IslandDragSplitController {
         } else if speed.isInstant {
             state.previewTargetRectLocal = localRect
         } else {
-            let anim = Animation.spring(response: max(0.14, speed.previewFrameDuration), dampingFraction: 0.80)
+            // Start the same spring slightly into its slow leading edge on a
+            // zone change. Keep initial appearance, damping and fade untouched.
+            let response = max(0.14, speed.previewFrameDuration)
+            let spring = Animation.spring(response: response, dampingFraction: 0.80)
+            let anim = coordinator.isCursorIslandVisible ? spring.delay(-min(response / 15, 1.0 / 60)) : spring
             withAnimation(anim) {
                 state.previewTargetRectLocal = localRect
             }
@@ -807,16 +820,16 @@ public final class IslandDragSplitController {
         }
         localMouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
             if let self, self.activeItem != nil {
-                NSCursor.arrow.set()
                 self.endDrag(mouseAppKit: NSEvent.mouseLocation)
+                NSCursor.arrow.set()
             }
             return event
         }
         globalMouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in
             Task { @MainActor in
                 if let self, self.activeItem != nil {
-                    NSCursor.arrow.set()
                     self.endDrag(mouseAppKit: NSEvent.mouseLocation)
+                    NSCursor.arrow.set()
                 }
             }
         }
@@ -824,8 +837,8 @@ public final class IslandDragSplitController {
             MainActor.assumeIsolated {
                 guard let self, self.activeItem != nil else { return }
                 if !CGEventSource.buttonState(.hidSystemState, button: .left) {
-                    NSCursor.arrow.set()
                     self.endDrag(mouseAppKit: NSEvent.mouseLocation)
+                    NSCursor.arrow.set()
                 }
             }
         }
