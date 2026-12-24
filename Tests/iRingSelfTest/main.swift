@@ -4241,6 +4241,22 @@ do {
         expect(rects.count == count && inside && apart, "\(count) windows fit the open side without overlapping")
     }
 
+    let dials = (0..<MechanicalSound.dialVariants).map { MechanicalSound.samples(MechanicalSound.dial(variant: $0), peak: 0.16) }
+    let latch = MechanicalSound.samples(MechanicalSound.latch, peak: 0.3)
+    func seconds(_ samples: [Double]) -> Double { Double(samples.count) / Double(MechanicalSound.sampleRate) }
+    expect(
+        dials.allSatisfy { seconds($0) < 0.07 && abs(($0.map(abs).max() ?? 0) - 0.16) < 0.001 && abs($0.last ?? 1) < 0.001 }
+            && seconds(latch) < 0.25 && abs(latch.last ?? 1) < 0.001,
+        "Lock sounds are short, end in silence and never exceed their level"
+    )
+    expect(
+        dials.indices.allSatisfy { i in dials.indices.allSatisfy { $0 <= i || dials[$0] != dials[i] } }
+            && dials[0] == MechanicalSound.samples(MechanicalSound.dial(variant: 0), peak: 0.16),
+        "Dial clicks differ from one another, and each is the same every time"
+    )
+    let wav = MechanicalSound.wav(latch)
+    expect(wav.count == 44 + latch.count * 2 && wav.prefix(4) == Data("RIFF".utf8), "Lock sounds are valid WAV data")
+
     // A config saved while single-window focus still existed must keep loading.
     let oldConfig = Data(#"{"hideInactiveStagedApps": true, "splitAutoFillEnabled": false}"#.utf8)
     expect(

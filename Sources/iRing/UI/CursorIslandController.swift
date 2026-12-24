@@ -14,9 +14,7 @@ private final class CursorIslandAudioFeedback {
     private init() {}
 
     func playSummon(soundEnabled: Bool, hapticsEnabled: Bool) {
-        if soundEnabled {
-            IslandSound.play(path: "/System/Library/Sounds/Pop.aiff", volume: 0.18, holdDuration: 0.45)
-        }
+        if soundEnabled { InterfaceSound.prepare() }
         performHaptic(.alignment, enabled: hapticsEnabled)
     }
 
@@ -24,28 +22,17 @@ private final class CursorIslandAudioFeedback {
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastHoverTickUptime >= 0.04 else { return }
         lastHoverTickUptime = now
-        if soundEnabled {
-            IslandSound.play(path: "/System/Library/Sounds/Tink.aiff", volume: 0.06, holdDuration: 0.25)
-        }
+        if soundEnabled { InterfaceSound.dial() }
         performHaptic(.alignment, enabled: hapticsEnabled)
     }
 
-    func playCommit(soundEnabled: Bool, hapticsEnabled: Bool) {
-        if soundEnabled {
-            IslandSound.play(path: "/System/Library/Sounds/Glass.aiff", volume: 0.20, holdDuration: 0.70)
-        }
+    /// Silent on purpose: the app coming forward is the feedback.
+    func playCommit(hapticsEnabled: Bool) {
         performHaptic(.generic, enabled: hapticsEnabled)
     }
 
     func playQuickQuit(soundEnabled: Bool, hapticsEnabled: Bool) {
-        if soundEnabled {
-            let dockPoofPath = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/dock/poof item off dock.aif"
-            if FileManager.default.fileExists(atPath: dockPoofPath) {
-                IslandSound.play(path: dockPoofPath, volume: 0.65, holdDuration: 1.0)
-            } else {
-                IslandSound.play(path: "/System/Library/Sounds/Blow.aiff", volume: 0.35, holdDuration: 0.8)
-            }
-        }
+        if soundEnabled { InterfaceSound.poof() }
         if hapticsEnabled {
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.07) {
@@ -195,10 +182,7 @@ public final class CursorIslandController: NSObject {
     private func setupWindowStripController() {
         windowStrip.onFocusWindow = { [weak self] app, win, ax in
             guard let self else { return }
-            CursorIslandAudioFeedback.shared.playCommit(
-                soundEnabled: self.coordinator.settings.cursorIslandSoundEffects,
-                hapticsEnabled: self.coordinator.settings.radialHapticsEnabled
-            )
+            CursorIslandAudioFeedback.shared.playCommit(hapticsEnabled: self.coordinator.settings.radialHapticsEnabled)
             self.dismiss(animated: true, committed: true)
             if self.fillOpenSide(bundleID: app.bundleIdentifier, pid: win.pid, window: ax) { return }
             self.coordinator.focusSpecificWindow(
@@ -313,10 +297,7 @@ public final class CursorIslandController: NSObject {
                 if !isCmd, !isOpt,
                    let selectedWin = self.windowStrip.activeHighlightedWindow(),
                    selectedWin.item.bundleID == item.bundleIdentifier {
-                    CursorIslandAudioFeedback.shared.playCommit(
-                        soundEnabled: self.coordinator.settings.cursorIslandSoundEffects,
-                        hapticsEnabled: self.coordinator.settings.radialHapticsEnabled
-                    )
+                    CursorIslandAudioFeedback.shared.playCommit(hapticsEnabled: self.coordinator.settings.radialHapticsEnabled)
                     self.dismiss(animated: true, committed: true)
                     if self.fillOpenSide(bundleID: item.bundleIdentifier, pid: selectedWin.item.pid, window: selectedWin.axElement) { return }
                     self.coordinator.focusSpecificWindow(
@@ -327,10 +308,7 @@ public final class CursorIslandController: NSObject {
                     )
                     return
                 }
-                CursorIslandAudioFeedback.shared.playCommit(
-                    soundEnabled: self.coordinator.settings.cursorIslandSoundEffects,
-                    hapticsEnabled: self.coordinator.settings.radialHapticsEnabled
-                )
+                CursorIslandAudioFeedback.shared.playCommit(hapticsEnabled: self.coordinator.settings.radialHapticsEnabled)
                 if !isCmd, !isOpt, self.fillOpenSide(bundleID: item.bundleIdentifier) {
                     self.dismiss(animated: true, committed: true)
                     return
@@ -985,10 +963,7 @@ public final class CursorIslandController: NSObject {
         let elapsed = ProcessInfo.processInfo.systemUptime - openUptime
 
         if let targetWin = windowStrip.activeHighlightedWindow() {
-            CursorIslandAudioFeedback.shared.playCommit(
-                soundEnabled: coordinator.settings.cursorIslandSoundEffects,
-                hapticsEnabled: coordinator.settings.radialHapticsEnabled
-            )
+            CursorIslandAudioFeedback.shared.playCommit(hapticsEnabled: coordinator.settings.radialHapticsEnabled)
             dismiss(animated: true, committed: true)
             if fillOpenSide(bundleID: targetWin.item.bundleID, pid: targetWin.item.pid, window: targetWin.axElement) { return }
             coordinator.focusSpecificWindow(
@@ -998,10 +973,7 @@ public final class CursorIslandController: NSObject {
                 fallbackFrameQuartz: targetWin.item.frameQuartz
             )
         } else if hasUserAimed, let targetID = state.hoveredBundleID {
-            CursorIslandAudioFeedback.shared.playCommit(
-                soundEnabled: coordinator.settings.cursorIslandSoundEffects,
-                hapticsEnabled: coordinator.settings.radialHapticsEnabled
-            )
+            CursorIslandAudioFeedback.shared.playCommit(hapticsEnabled: coordinator.settings.radialHapticsEnabled)
             dismiss(animated: true, committed: true)
             if fillOpenSide(bundleID: targetID) { return }
             coordinator.switchToApp(bundleID: targetID)
@@ -1130,10 +1102,7 @@ public final class CursorIslandController: NSObject {
 
         case 36: // Return -> commit highlighted window or app
             if let targetWin = windowStrip.activeHighlightedWindow() {
-                CursorIslandAudioFeedback.shared.playCommit(
-                    soundEnabled: coordinator.settings.cursorIslandSoundEffects,
-                    hapticsEnabled: coordinator.settings.radialHapticsEnabled
-                )
+                CursorIslandAudioFeedback.shared.playCommit(hapticsEnabled: coordinator.settings.radialHapticsEnabled)
                 dismiss(animated: true, committed: true)
                 if fillOpenSide(bundleID: targetWin.item.bundleID, pid: targetWin.item.pid, window: targetWin.axElement) { return true }
                 coordinator.focusSpecificWindow(
@@ -1148,10 +1117,7 @@ public final class CursorIslandController: NSObject {
                 dismiss(animated: true, committed: false)
                 return true
             }
-            CursorIslandAudioFeedback.shared.playCommit(
-                soundEnabled: coordinator.settings.cursorIslandSoundEffects,
-                hapticsEnabled: coordinator.settings.radialHapticsEnabled
-            )
+            CursorIslandAudioFeedback.shared.playCommit(hapticsEnabled: coordinator.settings.radialHapticsEnabled)
             dismiss(animated: true, committed: true)
             if fillOpenSide(bundleID: targetID) { return true }
             coordinator.switchToApp(bundleID: targetID)

@@ -2098,17 +2098,7 @@ public final class LoopRadialController {
     }
 
     private func playRingQuickQuitFeedback() {
-        if coordinator.settings.cursorIslandSoundEffects {
-            let dockPoofPath = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/dock/poof item off dock.aif"
-            let path = FileManager.default.fileExists(atPath: dockPoofPath)
-                ? dockPoofPath
-                : "/System/Library/Sounds/Blow.aiff"
-            if FileManager.default.fileExists(atPath: path),
-               let sound = NSSound(contentsOfFile: path, byReference: true) {
-                sound.volume = path.contains("poof") ? 0.65 : 0.35
-                sound.play()
-            }
-        }
+        if coordinator.settings.cursorIslandSoundEffects { InterfaceSound.poof() }
         if coordinator.settings.radialHapticsEnabled {
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.07) {

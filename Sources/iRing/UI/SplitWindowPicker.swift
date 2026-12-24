@@ -139,10 +139,9 @@ public final class SplitWindowPickerController {
     private func pick(_ window: PickableWindow) {
         guard let target else { return }
         dismiss()
-        IslandDragAudioFeedback.shared.playSplitCommit(
-            soundEnabled: !coordinator.settings.isMuted,
-            hapticsEnabled: coordinator.settings.radialHapticsEnabled
-        )
+        if coordinator.settings.radialHapticsEnabled {
+            NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+        }
         coordinator.fillOpenSide(
             target.frameQuartz,
             screenID: target.screenID,

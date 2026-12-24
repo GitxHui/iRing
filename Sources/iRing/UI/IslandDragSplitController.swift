@@ -6,24 +6,6 @@ import SwiftUI
 
 // MARK: - Audio & Haptic Feedback Engine
 
-// NSSound.play() can synchronously open the audio device. Keep that work and
-// the lifetime of each overlapping sound off the input and animation thread.
-enum IslandSound {
-    private static let queue = DispatchQueue(label: "com.iring.island-sound", qos: .userInitiated)
-
-    static func play(path: String, volume: Float, holdDuration: TimeInterval) {
-        queue.async {
-            guard let sound = NSSound(contentsOfFile: path, byReference: true) else { return }
-            sound.volume = volume
-            guard sound.play() else { return }
-            let life = max(holdDuration, sound.duration + 0.15)
-            queue.asyncAfter(deadline: .now() + life, execute: DispatchWorkItem {
-                withExtendedLifetime(sound) {}
-            })
-        }
-    }
-}
-
 @MainActor
 final class IslandDragAudioFeedback {
     static let shared = IslandDragAudioFeedback()
@@ -31,12 +13,11 @@ final class IslandDragAudioFeedback {
     private init() {}
 
     func playPickup(soundEnabled: Bool, hapticsEnabled: Bool) {
-        if soundEnabled { IslandSound.play(path: "/System/Library/Sounds/Tink.aiff", volume: 0.16, holdDuration: 0.4) }
+        if soundEnabled { InterfaceSound.dial() }
         performHaptic(.alignment, enabled: hapticsEnabled)
     }
 
-    func playUnpinHover(soundEnabled: Bool, hapticsEnabled: Bool) {
-        if soundEnabled { IslandSound.play(path: "/System/Library/Sounds/Pop.aiff", volume: 0.30, holdDuration: 0.5) }
+    func playUnpinHover(hapticsEnabled: Bool) {
         performHaptic(.levelChange, enabled: hapticsEnabled)
     }
 
@@ -45,21 +26,12 @@ final class IslandDragAudioFeedback {
     }
 
     func playSplitCommit(soundEnabled: Bool, hapticsEnabled: Bool) {
-        if soundEnabled { IslandSound.play(path: "/System/Library/Sounds/Glass.aiff", volume: 0.28, holdDuration: 0.8) }
+        if soundEnabled { InterfaceSound.latch() }
         performHaptic(.generic, enabled: hapticsEnabled)
     }
 
     func playUnpinConfirm(soundEnabled: Bool, hapticsEnabled: Bool) {
-        if soundEnabled {
-            let dockPoofPath = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/dock/poof item off dock.aif"
-            if FileManager.default.fileExists(atPath: dockPoofPath) {
-                IslandSound.play(path: dockPoofPath, volume: 0.90, holdDuration: 1.2)
-            } else {
-                IslandSound.play(path: "/System/Library/Sounds/Blow.aiff", volume: 0.45, holdDuration: 1.0)
-            }
-            IslandSound.play(path: "/System/Library/Sounds/Pop.aiff", volume: 0.28, holdDuration: 0.5)
-        }
-
+        if soundEnabled { InterfaceSound.poof() }
         if hapticsEnabled {
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.075) {
@@ -353,7 +325,7 @@ public final class IslandDragSplitController {
                     state.armedAction = hitAction
                     state.activeSplitTarget = nil
                 }
-                IslandDragAudioFeedback.shared.playUnpinHover(soundEnabled: !coordinator.settings.isMuted, hapticsEnabled: coordinator.settings.radialHapticsEnabled)
+                IslandDragAudioFeedback.shared.playUnpinHover(hapticsEnabled: coordinator.settings.radialHapticsEnabled)
             }
             activeSplitCommit = nil
             hidePreview()

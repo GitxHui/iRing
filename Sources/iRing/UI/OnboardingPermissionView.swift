@@ -61,22 +61,19 @@ private final class OnboardingAudioFeedback {
 
     func playOptionSelect(soundEnabled: Bool, hapticsEnabled: Bool) {
         if soundEnabled {
-            playSound(path: "/System/Library/Sounds/Tink.aiff", volume: 0.09, holdDuration: 0.25)
+            InterfaceSound.dial()
         }
         performHaptic(.alignment, enabled: hapticsEnabled)
     }
 
     func playStepCheck(soundEnabled: Bool, hapticsEnabled: Bool) {
         if soundEnabled {
-            playSound(path: "/System/Library/Sounds/Pop.aiff", volume: 0.16, holdDuration: 0.42)
+            InterfaceSound.latch()
         }
         performHaptic(.generic, enabled: hapticsEnabled)
     }
 
-    func playSkip(soundEnabled: Bool, hapticsEnabled: Bool) {
-        if soundEnabled {
-            playSound(path: "/System/Library/Sounds/Tink.aiff", volume: 0.06, holdDuration: 0.20)
-        }
+    func playSkip(hapticsEnabled: Bool) {
         performHaptic(.alignment, enabled: hapticsEnabled)
     }
 
@@ -1161,7 +1158,7 @@ public struct OnboardingPermissionView: View {
         guard let next = OnboardingStep(rawValue: currentStep.rawValue + 1) else { return }
 
         if !fromAffirmedPractice {
-            OnboardingAudioFeedback.shared.playSkip(soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
+            OnboardingAudioFeedback.shared.playSkip(hapticsEnabled: hapticsEnabled)
         }
 
         captureBaselines()
