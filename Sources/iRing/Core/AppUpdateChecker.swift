@@ -151,7 +151,7 @@ public enum AppUpdateChecker {
     public static var currentAppVersion: String {
         let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? "0.1.0-beta.10" : trimmed
+        return trimmed.isEmpty ? "0.1.0-beta.11" : trimmed
     }
 
     public static var currentArchitecture: String {
