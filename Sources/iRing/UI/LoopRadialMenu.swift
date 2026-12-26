@@ -255,7 +255,7 @@ public final class LoopRadialController {
     nonisolated(unsafe) private var localMonitor: Any?
     nonisolated(unsafe) private var globalMonitor: Any?
     private let eventTap = SessionEventTap()
-    private let capture = OSAllocatedUnfairLock(initialState: (ring: false, dock: false, button: -1, dockKey: Int64(-1), quitKey: Int64(-1), optionTab: false))
+    private let capture = OSAllocatedUnfairLock(initialState: (ring: false, dock: false, button: -1, dockKey: Int64(-1), quitKey: Int64(-1), optionTab: false, threeFingers: false))
     private var visibilityObserver: AnyCancellable?
     private var cgEventTap: CFMachPort? { eventTap.port }
 
@@ -269,6 +269,7 @@ public final class LoopRadialController {
     private var lastResizePointerAppKit: CGPoint?
     private var lastWheelResizeUptime: TimeInterval = 0
     private var scrollLock = RingScrollLock()
+    private var ringSwipe = RingSwipe()
     private var splitDoubleTapArmedKeyCode: UInt16? = nil
     private var lastSplitTapKeyCode: UInt16 = 0
     private var lastSplitTapUpUptime: TimeInterval = 0
@@ -327,7 +328,7 @@ public final class LoopRadialController {
             self?.handleSplitHotkeyReleased()
         }
 
-        let keys = coordinator.$settings.map { ($0.effectiveCursorIslandShortcut?.keyCode, $0.optionTabAction != nil) }
+        let keys = coordinator.$settings.map { ($0.effectiveCursorIslandShortcut?.keyCode, $0.optionTabAction != nil, $0.usesThreeFingersOnRing) }
             .removeDuplicates { $0 == $1 }
         visibilityObserver = state.$isVisible.combineLatest(coordinator.$isCursorIslandVisible, keys)
             .sink { [weak self] ring, dock, key in
@@ -336,9 +337,14 @@ public final class LoopRadialController {
                     $0.dock = dock
                     $0.dockKey = key.0.map(Int64.init) ?? -1
                     $0.optionTab = key.1
+                    $0.threeFingers = key.2
                 }
+                ThreeFingerReader.shared.setRunning(ring && key.2)
                 self?.updateCapturedButton(visible: ring)
             }
+        ThreeFingerReader.shared.onMove = { [weak self] right, up, began in
+            self?.handleRingSwipe(fingers: .three, right: right, up: up, began: began)
+        }
         coordinator.onEdgeDockQuitKeyChanged = { [capture] code in
             capture.withLock { $0.quitKey = code.map(Int64.init) ?? -1 }
         }
@@ -434,7 +440,7 @@ public final class LoopRadialController {
         let eventTypes: [CGEventType] = [
             .otherMouseDown, .otherMouseDragged, .otherMouseUp,
             .rightMouseDown, .rightMouseDragged, .rightMouseUp,
-            .leftMouseDown, .mouseMoved, .flagsChanged, .scrollWheel, .keyDown
+            .leftMouseDown, .mouseMoved, .flagsChanged, .scrollWheel, .keyDown, .systemSwipe
         ]
         let mask: CGEventMask = eventTypes.reduce(0) { $0 | (1 << $1.rawValue) }
 
@@ -449,7 +455,11 @@ public final class LoopRadialController {
                 if snapshot.ring || snapshot.dock || code == snapshot.quitKey { return .decidePatiently }
                 return optionTab || code == snapshot.dockKey ? .decide : .observe
             case .leftMouseDown:
+                // With three-finger dragging on, macOS turns the swipe into a press.
+                if snapshot.ring, snapshot.threeFingers, ThreeFingerReader.shared.hasThreeFingersDown { return .consume }
                 return snapshot.ring || snapshot.dock ? .decidePatiently : .observe
+            case .systemSwipe:
+                return snapshot.ring && snapshot.threeFingers ? .consume : .ignore
             case .scrollWheel:
                 // The ring takes every scroll, so there is no answer to wait for.
                 if snapshot.ring { return .consume }
@@ -515,7 +525,8 @@ public final class LoopRadialController {
             if tapSessionActive() {
                 handleRingScrollComponents(
                     rawDX: scroll.rawDX, rawDY: scroll.rawDY, precise: scroll.precise,
-                    isDirectionInverted: scroll.isDirectionInverted, isMomentum: scroll.isMomentum, flags: flags
+                    isDirectionInverted: scroll.isDirectionInverted, isMomentum: scroll.isMomentum,
+                    hasPhase: scroll.hasPhase, isBegan: scroll.isBegan, flags: flags
                 )
                 return true
             }
@@ -935,7 +946,7 @@ public final class LoopRadialController {
         return mask
     }
 
-    private static func extractScrollEventComponents(from event: CGEvent) -> (rawDX: CGFloat, rawDY: CGFloat, precise: Bool, isDirectionInverted: Bool, isMomentum: Bool, isBegan: Bool) {
+    private static func extractScrollEventComponents(from event: CGEvent) -> (rawDX: CGFloat, rawDY: CGFloat, precise: Bool, isDirectionInverted: Bool, isMomentum: Bool, isBegan: Bool, hasPhase: Bool) {
         let precise = event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0
         let dx: CGFloat
         let dy: CGFloat
@@ -963,9 +974,9 @@ public final class LoopRadialController {
             dx = d2
         }
         let isMomentum = event.getIntegerValueField(.scrollWheelEventMomentumPhase) != 0
-        let isBegan = event.getIntegerValueField(.scrollWheelEventScrollPhase) == 1
+        let phase = event.getIntegerValueField(.scrollWheelEventScrollPhase)
         let inverted = NSEvent(cgEvent: event)?.isDirectionInvertedFromDevice ?? false
-        return (dx, dy, precise, inverted, isMomentum, isBegan)
+        return (dx, dy, precise, inverted, isMomentum, phase == 1, phase != 0 || isMomentum)
     }
 
     private static func extractScrollDelta(from event: CGEvent) -> (delta: CGFloat, precise: Bool) {
@@ -1189,6 +1200,8 @@ public final class LoopRadialController {
                     precise: event.hasPreciseScrollingDeltas,
                     isDirectionInverted: event.isDirectionInvertedFromDevice,
                     isMomentum: !event.momentumPhase.isEmpty,
+                    hasPhase: !event.phase.isEmpty || !event.momentumPhase.isEmpty,
+                    isBegan: event.phase.contains(.began),
                     flags: event.modifierFlags
                 )
             } else if tapShouldStartOptionScrollSplit(flags: event.modifierFlags) {
@@ -1972,20 +1985,59 @@ public final class LoopRadialController {
         precise: Bool,
         isDirectionInverted: Bool,
         isMomentum: Bool = false,
+        hasPhase: Bool = false,
+        isBegan: Bool = false,
         flags: NSEvent.ModifierFlags
     ) {
         guard (isHoldingTrigger || isKeyboardLatched), state.isVisible else { return }
-        // Glide left over from a flick must not resize whatever is pointed at next, or hold the lock.
-        if isMomentum && !scrollLock.isLocked { return }
+        if precise, hasPhase {
+            handleRingSwipe(
+                fingers: .two,
+                right: isDirectionInverted ? rawDX : -rawDX,
+                up: isDirectionInverted ? -rawDY : rawDY,
+                began: isBegan,
+                isMomentum: isMomentum
+            )
+            return
+        }
 
         let raw = abs(rawDY) >= abs(rawDX) ? rawDY : rawDX
         let delta = isDirectionInverted ? -raw : raw
         handleScroll(delta: delta, precise: precise, flags: flags)
 
-        if precise, !isMomentum, coordinator.settings.ringScrollResizeEnabled, state.pendingFillFrameQuartz == nil,
-           state.mode == .splitLayout || state.selectedIndex != nil {
-            scrollLock.scrolled(at: lastPointerAppKit ?? NSEvent.mouseLocation, now: ProcessInfo.processInfo.systemUptime)
+        if precise, coordinator.settings.ringScrollResizeEnabled { holdRingChoice() }
+    }
+
+    /// Keeps what is chosen while fingers are moving on the trackpad.
+    private func holdRingChoice() {
+        guard state.pendingFillFrameQuartz == nil, state.mode == .splitLayout || state.selectedIndex != nil else { return }
+        scrollLock.scrolled(at: lastPointerAppKit ?? NSEvent.mouseLocation, now: ProcessInfo.processInfo.systemUptime)
+    }
+
+    private func handleRingSwipe(fingers: RingGestureFingers, right: CGFloat, up: CGFloat, began: Bool, isMomentum: Bool = false) {
+        guard (isHoldingTrigger || isKeyboardLatched), state.isVisible else { return }
+        let canAim = coordinator.settings.ringSplitSwipe == fingers && state.pendingFillFrameQuartz == nil
+        let canResize = coordinator.settings.ringResizeSwipe == fingers
+        guard canAim || canResize else { return }
+        if began { ringSwipe = RingSwipe() }
+        // Glide left over from a flick must not resize whatever is pointed at next, or hold the lock.
+        if isMomentum && !(ringSwipe.isResizing && scrollLock.isLocked) { return }
+
+        switch ringSwipe.moved(right: right, up: up, canAim: canAim, canResize: canResize) {
+        case .wait: break
+        case .aim(let direction): aimSplitRing(direction)
+        case .resize(let delta): handleScroll(delta: delta, precise: true)
         }
+        if !isMomentum { holdRingChoice() }
+    }
+
+    private func aimSplitRing(_ direction: CGVector) {
+        if state.mode == .appSwitcher { switchVisibleRingToSplitMode() }
+        guard state.mode == .splitLayout else { return }
+        updateSplitSelection(for: CGPoint(
+            x: ringCenterAppKit.x + direction.dx * deadzoneRadius * 2,
+            y: ringCenterAppKit.y + direction.dy * deadzoneRadius * 2
+        ))
     }
 
     func handleScroll(delta: CGFloat, precise: Bool, flags: NSEvent.ModifierFlags = NSEvent.modifierFlags) {
@@ -2438,6 +2490,7 @@ public final class LoopRadialController {
         holdTimer?.cancel()
         holdTimer = nil
         scrollLock = RingScrollLock()
+        ringSwipe = RingSwipe()
         let wasVisible = state.isVisible
         let currentMode = state.mode
         let lockedApp = state.lockedSplitApp

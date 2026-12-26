@@ -612,16 +612,6 @@ public struct SettingsView: View {
                     .foregroundStyle(.secondary)
                 }
             }
-
-            Toggle(
-                coordinator.settings.inputControlMode == .mouse
-                    ? L10n.t("环内滚轮缩放", "Scroll to Resize")
-                    : L10n.t("环内双指缩放", "Two-Finger Resize"),
-                isOn: Binding(
-                    get: { coordinator.settings.ringScrollResizeEnabled },
-                    set: { val in coordinator.updateSettings { $0.ringScrollResizeEnabled = val } }
-                )
-            )
         }
 
         Section(L10n.t("协同与补位", "Coordination & Auto-Fill")) {
@@ -1872,15 +1862,37 @@ private extension SettingsView {
         }
     }
 
+    @ViewBuilder
     var quickActionsSection: some View {
-        Section {
-            HStack {
-                Label(L10n.t("指向应用图标", "Point to an app"), systemImage: "cursorarrow")
-                Spacer()
-                Text(L10n.t("滚动或双指滑动切换窗口", "Scroll or swipe to switch windows"))
+        Section(L10n.t("圆环手势", "Loop Gestures")) {
+            ringGestureRow(L10n.t("左右滑分屏", "Swipe Sideways to Tile"), \.ringSplitSwipe)
+            ringGestureRow(L10n.t("上下滑缩放", "Swipe Up/Down to Resize"), \.ringResizeSwipe)
+            if coordinator.settings.usesThreeFingersOnRing, ThreeFingerReader.isTakenBySystem {
+                Text(L10n.t("系统也在使用三指滑动，两者可能同时触发。", "macOS also uses three-finger swipes, so both may respond."))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            .font(.callout)
+        }
+        Section(L10n.t("更多操作", "More Actions")) {
+            LabeledContent(L10n.t("圆环内按 Tab 或点按", "Tab or Click in Loop"), value: L10n.t("切换到分屏环", "Switch to Split Ring"))
+            LabeledContent(L10n.t("圆环指向应用并停留", "Rest on an App in Loop"), value: L10n.t("展开它的窗口", "Fan Out Its Windows"))
+            LabeledContent(L10n.t("Dock 图标上滚动", "Scroll on a Dock Icon"), value: L10n.t("切换窗口", "Switch Windows"))
+        }
+    }
+
+    private func ringGestureRow(_ title: String, _ gesture: WritableKeyPath<StageSettings, RingGestureFingers>) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Picker(title, selection: Binding(
+                get: { coordinator.settings[keyPath: gesture] },
+                set: { val in coordinator.updateSettings { $0[keyPath: gesture] = val } }
+            )) {
+                ForEach(RingGestureFingers.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
         }
     }
 

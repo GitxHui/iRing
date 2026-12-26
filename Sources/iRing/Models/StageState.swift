@@ -987,6 +987,21 @@ public enum SplitMouseTriggerMode: String, Codable, CaseIterable, Identifiable, 
     }
 }
 
+/// How many fingers a gesture on the open ring takes.
+public enum RingGestureFingers: String, Codable, CaseIterable, Identifiable, Sendable {
+    case two, three, off
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .two: return L10n.t("双指", "Two Fingers")
+        case .three: return L10n.t("三指", "Three Fingers")
+        case .off: return L10n.t("关闭", "Off")
+        }
+    }
+}
+
 /// What tapping Right-Click while holding Middle-Click (or a custom side button) triggers.
 public enum MouseChordAction: String, Codable, CaseIterable, Identifiable, Sendable {
     case disabled
@@ -1516,6 +1531,9 @@ public struct StageSettings: Codable, Equatable, Sendable {
     public var optionKeyboardRole: OptionKeyboardRole = .holdAppTabSplit
     public var ringResizeModifier: RingResizeModifier = .command
     public var ringScrollResizeEnabled: Bool = true
+    /// Only `ringResizeSwipe` should read this: it leaves out whether resizing is on.
+    public var ringResizeFingers: RingGestureFingers = .two
+    public var ringSplitSwipe: RingGestureFingers = .two
     public var numberSwitchModifier: NumberSwitchModifier = .disabled
     public var customNumberSwitchModifiers: UInt32 = CustomKeyCombo.modCommand
     public var language: AppLanguage = .system
@@ -2549,6 +2567,8 @@ public struct StageSettings: Codable, Equatable, Sendable {
         self.ringResizeModifier = decodedResizeMod
         self.ringScrollResizeEnabled = try c.decodeIfPresent(Bool.self, forKey: .ringScrollResizeEnabled)
             ?? (decodedResizeMod != .disabled)
+        self.ringResizeFingers = (try? c.decodeIfPresent(RingGestureFingers.self, forKey: .ringResizeFingers)) ?? .two
+        self.ringSplitSwipe = (try? c.decodeIfPresent(RingGestureFingers.self, forKey: .ringSplitSwipe)) ?? .two
         self.numberSwitchModifier = try c.decodeIfPresent(NumberSwitchModifier.self, forKey: .numberSwitchModifier) ?? .disabled
         let decodedCustomNumMods = try c.decodeIfPresent(UInt32.self, forKey: .customNumberSwitchModifiers) ?? CustomKeyCombo.modCommand
         self.customNumberSwitchModifiers = decodedCustomNumMods != 0 ? decodedCustomNumMods : CustomKeyCombo.modCommand

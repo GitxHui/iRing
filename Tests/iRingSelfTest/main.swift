@@ -4694,6 +4694,65 @@ do {
     expect(free && drift && settled && moved, "Two fingers cannot drag the ring to another app, moving on afterwards can")
 }
 
+// 13b. Swiping on the ring
+do {
+    func target(_ aim: CGVector) -> RadialLayoutTarget {
+        DisplayGeometry.loopSplitTarget(from: .zero, to: CGPoint(x: aim.dx * 44, y: aim.dy * 44), deadzoneRadius: 22).target
+    }
+    /// Swipes in steps of 4 points and lists the places it goes through.
+    func places(_ swipe: inout RingSwipe, right: CGFloat, up: CGFloat, steps: Int) -> [RadialLayoutTarget] {
+        var seen: [RadialLayoutTarget] = []
+        for _ in 0..<steps {
+            guard case .aim(let aim) = swipe.moved(right: right, up: up, canAim: true, canResize: true) else { continue }
+            if seen.last != target(aim) { seen.append(target(aim)) }
+        }
+        return seen
+    }
+    var swipe = RingSwipe()
+    let sideways = places(&swipe, right: 4, up: 1, steps: 6)
+    let upwards = places(&swipe, right: 0, up: 4, steps: 30)
+    expect(sideways == [.rightHalf] && upwards == [.rightHalf, .topRightQuarter, .topHalf] && !swipe.isResizing,
+           "Setting off sideways and turning up reaches the top half without resizing")
+    let down = places(&swipe, right: 0, up: -4, steps: 40)
+    expect(down.contains(.maximize) && down.last == .bottomHalf, "The same swipe goes on through the middle to the bottom half")
+
+    var left = RingSwipe()
+    expect(places(&left, right: -4, up: 0, steps: 5) == [.leftHalf], "Swiping left picks the left half")
+
+    var vertical = RingSwipe()
+    let first = vertical.moved(right: 1, up: 6, canAim: true, canResize: true)
+    let second = vertical.moved(right: 1, up: 6, canAim: true, canResize: true)
+    let later = vertical.moved(right: 30, up: 2, canAim: true, canResize: true)
+    expect(first == .wait && second == .resize(12) && later == .resize(-30), "Setting off up or down only ever resizes")
+
+    var onlyResize = RingSwipe(), neither = RingSwipe()
+    expect(onlyResize.moved(right: 0, up: 2, canAim: false, canResize: true) == .resize(2)
+           && neither.moved(right: 0, up: 40, canAim: true, canResize: false) == .wait, "Each gesture can be off on its own")
+
+    var tracker = ThreeFingerTracker()
+    func hand(_ x: CGFloat, _ n: Int = 3) -> [CGPoint] { (0..<n).map { CGPoint(x: x + CGFloat($0) * 0.1, y: 0.5) } }
+    let two = tracker.frame(hand(0.1, 2)) == nil && tracker.frame(hand(0.2, 2)) == nil
+    let landing = tracker.frame(hand(0.2)) == nil
+    let begin = tracker.frame(hand(0.21)), go = tracker.frame(hand(0.22))
+    // A finger that comes off for a moment neither jumps nor starts over.
+    let slip = tracker.frame(hand(0.3, 2)) == nil && tracker.frame(hand(0.4)) == nil
+    let resumed = tracker.frame(hand(0.41))
+    _ = tracker.frame([]); _ = tracker.frame(hand(0.2))
+    let again = tracker.frame(hand(0.21))
+    expect(two && landing && slip && begin?.began == true && abs((begin?.right ?? 0) - 9) < 0.01 && go?.began == false
+           && resumed?.began == false && abs((resumed?.right ?? 0) - 9) < 0.01 && again?.began == true,
+           "Only three fingers count, and one trip stays one swipe")
+
+    var settings = StageSettings()
+    let defaults = settings.ringSplitSwipe == .two && settings.ringResizeSwipe == .two && !settings.usesThreeFingersOnRing
+    settings.ringSplitSwipe = .three
+    settings.ringResizeSwipe = .off
+    let saved = try JSONDecoder().decode(StageSettings.self, from: JSONEncoder().encode(settings))
+    let old = try JSONDecoder().decode(StageSettings.self, from: Data(#"{"ringScrollResizeEnabled": false, "ringSplitSwipe": "five"}"#.utf8))
+    expect(defaults && saved.ringSplitSwipe == .three && saved.ringResizeSwipe == .off && saved.usesThreeFingersOnRing
+           && old.ringResizeSwipe == .off && old.ringSplitSwipe == .two, "Ring gestures start with two fingers and are remembered")
+}
+
 // 14. The quit key on a Dock that is always there
 do {
     typealias Key = EdgeDockQuitKey

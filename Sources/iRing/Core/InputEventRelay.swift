@@ -1,6 +1,11 @@
 import CoreGraphics
 import Foundation
 
+package extension CGEventType {
+    /// What the Dock reads to change desktops or open Mission Control. CoreGraphics has no name for it.
+    static let systemSwipe = CGEventType(rawValue: 30)!
+}
+
 package enum TapRoute: Sendable {
     case ignore, observe, consume, decide
     /// Like `decide`, for rare events where a slow answer is better than none.
@@ -133,7 +138,7 @@ package final class TapRelay: @unchecked Sendable {
         guard route != .ignore, let copy = event.copy() else { return false }
         let motion = type == .mouseMoved || type == .leftMouseDragged || type == .otherMouseDragged || type == .rightMouseDragged
         // A late position or scroll step is still true. Only a late press or key can leave a gesture stuck.
-        let survivesDelay = motion || type == .scrollWheel
+        let survivesDelay = motion || type == .scrollWheel || type == .systemSwipe
         var coalesced = false
         let pending: Pending? = lock.withLock {
             guard !invalidated, !suspended else { return nil }

@@ -146,11 +146,11 @@ Tile windows effortlessly with just a drag:
 | --- | --- | --- |
 | **Open the ring** | Hold left **⌥** (swappable with `⌥ + Tab`) | Hold the **middle button** |
 | **Switch** | Point, release **⌥** | Point, release the **middle button** |
-| **8-way Tile** | **Tab** or trackpad tap while the ring is open | Assign a side button or right-click in Loop |
+| **8-way Tile** | Swipe two fingers sideways, press **Tab** or tap the trackpad while the ring is open | Assign a side button or right-click in Loop |
 | **Keyless Drag Snap** | — | Left/Right edges for halves (`64%`), top/bottom **`18%`** corners for quarters |
 | **Top Snap Bar &amp; Full Screen** | Drag onto any of the 5 layout cards | Push pointer into centered menu bar; **double-click full-screen titlebar to restore** |
 | **Cursor Dock** | **`⌥ + Space`** | **Hold Middle + Tap Right** (or side button) |
-| **Resize** | Two-finger swipe while the ring is open | Scroll the wheel while the ring is open |
+| **Resize** | Swipe two fingers up or down while the ring is open | Scroll the wheel while the ring is open |
 
 <details>
 <summary><b>All shortcuts &amp; gestures</b></summary>
@@ -159,11 +159,11 @@ Tile windows effortlessly with just a drag:
 | Action | Default control &amp; behavior |
 | --- | --- |
 | Switch apps | Hold left **⌥** or middle mouse button, point, and release (optional modifier + `1–9` direct slot switching) |
-| Ring tiling | Hold **⌥** and press **Tab** (one-click swappable with app switch) or tap the trackpad |
+| Ring tiling | Hold **⌥** and press **Tab** (one-click swappable with app switch), swipe two fingers sideways or tap the trackpad |
 | Keyless edge snap | Drag to left/right screen edges; scroll mid-drag for `1/2` vs `2/3`; pick a partner window or dormant app in Snap Assist |
 | Top Snap Bar &amp; 100% full screen | Push pointer into centered menu bar (`±220pt`) to pick a card; double-click empty titlebar in native full screen to exit and restore size |
 | Live center seam `↔` | Hover between two tiled side-by-side windows and drag the `↔` divider |
-| Resize a window | With the ring open, swipe two fingers on the trackpad or scroll the mouse wheel (`45%–100%`) |
+| Resize a window | With the ring open, swipe two fingers up or down on the trackpad or scroll the mouse wheel (`45%–100%`) |
 | Summon Cursor Dock | **⌥ + Space** or **Hold Middle + Tap Right** (glide-select, `Q` to quit, `↑ / ↓` across rows, or drag off into 9-zone split) |
 | Move Edge Dock to next display | **⌃ + ⌥ + →**, or drag any empty space on Edge Dock to another monitor |
 | Toggle Edge Dock | Off by default. Assign in Settings → Shortcuts. |
