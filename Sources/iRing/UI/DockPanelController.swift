@@ -178,7 +178,7 @@ public final class DockPanelController: NSObject {
         setupWindowStripController()
         setupGlassContent()
         bindCoordinatorCallbacks()
-        applyWindowLevel(isTopDynamicIsland: coordinator.settings.dockShape == .dynamicIsland && coordinator.settings.islandPosition == .top)
+        applyWindowLevel(isTopDynamicIsland: coordinator.settings.islandCoversMenuBar)
         let attachMonitors = StageCoordinator.shouldAttachEdgeIslandMouseMonitors(
             dockShape: coordinator.settings.dockShape,
             isStageHidden: coordinator.isStageHidden,
@@ -436,7 +436,7 @@ public final class DockPanelController: NSObject {
                     self.panel.orderOut(nil)
                     return
                 }
-                self.applyWindowLevel(isTopDynamicIsland: self.coordinator.settings.dockShape == .dynamicIsland && self.coordinator.settings.islandPosition == .top)
+                self.applyWindowLevel(isTopDynamicIsland: self.coordinator.settings.islandCoversMenuBar)
                 self.panel.orderFrontRegardless()
             case .normalBelow(let frontWindowNumber):
                 guard !self.coordinator.isStageHidden && self.coordinator.settings.dockShape != .radialOnly else {
@@ -923,7 +923,7 @@ public final class DockPanelController: NSObject {
             let screens = DisplayGeometry.allScreens()
             if let mouseScreen = DisplayGeometry.screen(containingQuartzPoint: mouseQuartz, screens: screens),
                mouseScreen.id != coordinator.pinnedScreenID {
-                let nearPinnedEdge: Bool = switch coordinator.settings.islandPosition {
+                let atEdge: Bool = switch coordinator.settings.islandPosition {
                 case .top:
                     mouseQuartz.y <= mouseScreen.frameQuartz.minY + 48
                 case .bottom:
@@ -933,7 +933,8 @@ public final class DockPanelController: NSObject {
                 case .right:
                     mouseQuartz.x >= mouseScreen.frameQuartz.maxX - 48
                 }
-                if nearPinnedEdge {
+                // Away from the edges there is none to reach for, so the Dock follows after a moment.
+                if atEdge && !coordinator.settings.islandFloats {
                     screenFollowWorkItem?.cancel()
                     screenFollowWorkItem = nil
                     coordinator.followToScreen(mouseScreen, animated: false)

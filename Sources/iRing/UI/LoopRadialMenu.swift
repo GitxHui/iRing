@@ -293,9 +293,9 @@ public final class LoopRadialController {
     private let deadzoneRadius: CGFloat = 22
     private let windowSpotlight = WindowSpotlightOverlayController()
     private var selectedAppAXWindowsByID: [String: AXUIElement] = [:]
-    private var inspectedRingBundleID: String? = nil
-    private var ringWindowScrollAccumulator: CGFloat = 0
-    private var lastRingWindowScrollUptime: TimeInterval = 0
+    private let windowArc: RingWindowArcController
+    private var windowArcWork: DispatchWorkItem?
+    private var windowArcRequest: UInt64 = 0
 
     public init(coordinator: StageCoordinator) {
         self.coordinator = coordinator
@@ -307,6 +307,8 @@ public final class LoopRadialController {
             contentRect: NSRect(x: 0, y: 0, width: 480, height: 360),
             level: NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue - 1)
         )
+
+        windowArc = RingWindowArcController(coordinator: coordinator)
 
         ringPanel.contentView = Self.makeHost(LoopRadialRingView(coordinator: coordinator, state: state))
         previewPanel.contentView = Self.makeHost(LoopPreviewView(coordinator: coordinator, state: state))
@@ -510,8 +512,7 @@ public final class LoopRadialController {
             if tapSessionActive(), decision.resolve(true) {
                 handleRingScrollComponents(
                     rawDX: scroll.rawDX, rawDY: scroll.rawDY, precise: scroll.precise,
-                    isDirectionInverted: scroll.isDirectionInverted, isMomentum: scroll.isMomentum,
-                    isBegan: scroll.isBegan, flags: flags
+                    isDirectionInverted: scroll.isDirectionInverted, flags: flags
                 )
             } else if tapShouldStartOptionScrollSplit(flags: flags), decision.resolve(true) {
                 let (delta, precise) = Self.extractScrollDelta(from: event)
@@ -1164,8 +1165,6 @@ public final class LoopRadialController {
                     rawDY: event.scrollingDeltaY,
                     precise: event.hasPreciseScrollingDeltas,
                     isDirectionInverted: event.isDirectionInvertedFromDevice,
-                    isMomentum: !event.momentumPhase.isEmpty,
-                    isBegan: event.phase.contains(.began),
                     flags: event.modifierFlags
                 )
             } else if tapShouldStartOptionScrollSplit(flags: event.modifierFlags) {
@@ -1742,6 +1741,12 @@ public final class LoopRadialController {
             return
         }
 
+        if windowArc.isShown, let card = windowArc.select(at: current) {
+            chooseWindow(at: card)
+            return
+        }
+        chooseWindow(at: nil)
+
         let count = state.sessionApps.isEmpty ? coordinator.radialDisplayedApps.count : state.sessionApps.count
         let result = DisplayGeometry.radialSelectedIndex(
             from: ringCenterAppKit,
@@ -1767,8 +1772,8 @@ public final class LoopRadialController {
         // Animate the wedge and affected icons, not the entire preview hierarchy.
         state.selectedIndex = result.index
         clearRingWindowSelection(hideSpotlight: true)
-        // Hover uses the cached count. Read full AX window details only on scroll.
         updatePreview()
+        scheduleWindowArc()
     }
 
     private func updateSplitSelection(for currentAppKit: CGPoint) {
@@ -1820,10 +1825,11 @@ public final class LoopRadialController {
     }
 
     private func clearRingWindowSelection(hideSpotlight: Bool = true) {
+        windowArcWork?.cancel()
+        windowArcWork = nil
+        windowArcRequest &+= 1
+        windowArc.hide()
         selectedAppAXWindowsByID.removeAll()
-        inspectedRingBundleID = nil
-        ringWindowScrollAccumulator = 0
-        lastRingWindowScrollUptime = 0
         if !state.selectedAppWindows.isEmpty { state.selectedAppWindows = [] }
         if state.selectedAppWindowIndex != nil { state.selectedAppWindowIndex = nil }
         if hideSpotlight {
@@ -1838,38 +1844,89 @@ public final class LoopRadialController {
         return apps[idx]
     }
 
-    @discardableResult
-    private func ensureSelectedAppWindowsLoaded(for item: StageAppItem) -> [AppWindowItem] {
-        let bid = item.bundleIdentifier
-        if inspectedRingBundleID == bid {
-            return state.selectedAppWindows
-        }
-        inspectedRingBundleID = bid
-        selectedAppAXWindowsByID.removeAll()
-        state.selectedAppWindowIndex = nil
+    // MARK: Windows of the app being pointed at
 
-        guard let pid = coordinator.runtimeInfo[bid]?.pid
-            ?? AXWindowController.runningApp(bundleIdentifier: bid)?.processIdentifier
-        else {
-            state.selectedAppWindows = []
-            return []
+    /// Resting on an app with several windows fans them out. Sweeping past never does.
+    private func scheduleWindowArc() {
+        guard let item = selectedAppForRing(), coordinator.isAccessibilityTrusted,
+              !state.sessionQuitBundleIDs.contains(item.bundleIdentifier),
+              item.bundleIdentifier != Bundle.main.bundleIdentifier,
+              let pid = coordinator.runtimeInfo[item.bundleIdentifier]?.pid
+                ?? AXWindowController.runningApp(bundleIdentifier: item.bundleIdentifier)?.processIdentifier
+        else { return }
+        let request = windowArcRequest
+        let restedAt = ProcessInfo.processInfo.systemUptime + Self.windowArcRest
+        let screens = DisplayGeometry.allScreens()
+        let work = DispatchWorkItem { [weak self] in
+            // Asking an app for its windows can take a while, so keep it away from the ring's animation.
+            DispatchQueue.global(qos: .userInteractive).async {
+                let found = AXWindowController.listAppWindows(
+                    for: pid, bundleID: item.bundleIdentifier, appName: item.displayName,
+                    includingOtherDesktops: true, screens: screens
+                )
+                let elements = LoadedWindows(entries: found)
+                let wait = max(0, restedAt - ProcessInfo.processInfo.systemUptime)
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+                    self?.showWindowArc(elements.entries, of: item, request: request)
+                }
+            }
         }
+        windowArcWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.windowArcRest * 0.4, execute: work)
+    }
 
-        let inspected = AXWindowController.listAppWindows(for: pid, bundleID: bid, appName: item.displayName)
-        coordinator.updateCachedWindowCount(bundleID: bid, count: inspected.count)
-        var axMap: [String: AXUIElement] = [:]
-        var list: [AppWindowItem] = []
-        for entry in inspected {
-            axMap[entry.item.id] = entry.axElement
-            list.append(entry.item)
-        }
-        selectedAppAXWindowsByID = axMap
-        state.selectedAppWindows = list
-        return list
+    private static let windowArcRest: TimeInterval = 0.2
+
+    private struct LoadedWindows: @unchecked Sendable {
+        let entries: [AXWindowController.InspectedAppWindow]
+    }
+
+    private func showWindowArc(_ found: [AXWindowController.InspectedAppWindow], of item: StageAppItem, request: UInt64) {
+        guard request == windowArcRequest, state.isVisible,
+              selectedAppForRing()?.bundleIdentifier == item.bundleIdentifier, let index = state.selectedIndex
+        else { return }
+        coordinator.updateCachedWindowCount(
+            bundleID: item.bundleIdentifier,
+            count: found.count { !$0.item.isOnOtherDesktop }
+        )
+        guard found.count >= 2 else { return }
+        selectedAppAXWindowsByID = Dictionary(found.map { ($0.item.id, $0.axElement) }, uniquingKeysWith: { first, _ in first })
+        state.selectedAppWindows = found.map(\.item)
+
+        let count = state.sessionApps.isEmpty ? coordinator.radialDisplayedApps.count : state.sessionApps.count
+        let metrics = LoopArtworkMetrics(settings: coordinator.settings, count: count)
+        let angle = -CGFloat.pi / 2 + 2 * .pi * CGFloat(index) / CGFloat(max(1, count))
+        let icon = coordinator.discovery.icon(for: item)
+        let pointer = lastPointerAppKit ?? NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(ringCenterAppKit) } ?? NSScreen.main
+        windowArc.present(
+            windows: state.selectedAppWindows,
+            icon: icon,
+            palette: LoopThemeColors.colors(for: coordinator.settings, adaptiveIcon: icon, adaptiveCacheKey: item.bundleIdentifier),
+            ringCenter: ringCenterAppKit,
+            iconCenter: CGPoint(
+                x: ringCenterAppKit.x + cos(angle) * metrics.orbit,
+                y: ringCenterAppKit.y - sin(angle) * metrics.orbit
+            ),
+            innerRadius: metrics.orbit + metrics.iconSize * 0.64,
+            pointer: pointer,
+            within: (screen?.visibleFrame ?? ringPanel.frame).insetBy(dx: 8, dy: 8),
+            below: ringPanel,
+            animated: !coordinator.settings.ringAnimationSpeed.isInstant
+        )
+        performHaptic(.generic)
+    }
+
+    private func chooseWindow(at index: Int?) {
+        guard state.selectedAppWindowIndex != index else { return }
+        state.selectedAppWindowIndex = index
+        if index != nil { performHaptic(.alignment) }
+        updateRingWindowSpotlight(for: state.activeSelectedWindowItem)
+        updatePreview()
     }
 
     private func updateRingWindowSpotlight(for win: AppWindowItem?) {
-        guard let win, !win.isMinimized, win.frameQuartz.width > 40, win.frameQuartz.height > 40 else {
+        guard let win, !win.isMinimized, !win.isOnOtherDesktop, win.frameQuartz.width > 40, win.frameQuartz.height > 40 else {
             windowSpotlight.hide(animated: true)
             return
         }
@@ -1886,67 +1943,9 @@ public final class LoopRadialController {
         rawDY: CGFloat,
         precise: Bool,
         isDirectionInverted: Bool,
-        isMomentum: Bool,
-        isBegan: Bool,
         flags: NSEvent.ModifierFlags
     ) {
         guard (isHoldingTrigger || isKeyboardLatched), state.isVisible else { return }
-
-        if state.mode == .appSwitcher && state.pendingFillFrameQuartz == nil && !flags.contains(.command) {
-            if state.selectedIndex == nil {
-                let apps = state.sessionApps.isEmpty ? coordinator.radialDisplayedApps : state.sessionApps
-                if let idx = DisplayGeometry.radialSelectedIndex(
-                    from: ringCenterAppKit,
-                    to: lastPointerAppKit ?? NSEvent.mouseLocation,
-                    itemCount: apps.count,
-                    deadzoneRadius: deadzoneRadius
-                ).index {
-                    state.selectedIndex = idx
-                }
-            }
-            if let item = selectedAppForRing() {
-                let wins = ensureSelectedAppWindowsLoaded(for: item)
-                if wins.count >= 2 {
-                    if isMomentum { return }
-                    let isHorizontal = abs(rawDX) > abs(rawDY)
-                    let raw = isHorizontal ? rawDX : rawDY
-                    if precise {
-                        if isBegan {
-                            ringWindowScrollAccumulator = 0
-                        }
-                        ringWindowScrollAccumulator += raw
-                        guard abs(ringWindowScrollAccumulator) >= 24.0 else { return }
-                    } else {
-                        guard abs(raw) >= 0.5 else { return }
-                        ringWindowScrollAccumulator = raw
-                    }
-
-                    let now = ProcessInfo.processInfo.systemUptime
-                    guard now - lastRingWindowScrollUptime >= 0.085 else { return }
-                    guard let step = AppWindowInspector.scrollStepDirection(
-                        rawDeltaX: isHorizontal ? ringWindowScrollAccumulator : 0,
-                        rawDeltaY: isHorizontal ? 0 : ringWindowScrollAccumulator,
-                        isDirectionInverted: isDirectionInverted
-                    ) else { return }
-                    ringWindowScrollAccumulator = 0
-                    lastRingWindowScrollUptime = now
-
-                    let firstIsActiveFrontmost = wins.first?.isFocused == true
-                        && NSWorkspace.shared.frontmostApplication?.processIdentifier == wins.first?.pid
-                    guard let nextIdx = AppWindowInspector.nextWheelSelectedWindowIndex(
-                        currentIndex: state.selectedAppWindowIndex,
-                        windowCount: wins.count,
-                        delta: step,
-                        firstWindowIsActiveFrontmost: firstIsActiveFrontmost
-                    ) else { return }
-
-                    state.selectedAppWindowIndex = nextIdx
-                    performHaptic(.alignment)
-                    updateRingWindowSpotlight(for: wins[nextIdx])
-                    return
-                }
-            }
-        }
 
         let raw = abs(rawDY) >= abs(rawDX) ? rawDY : rawDX
         let delta = isDirectionInverted ? -raw : raw
@@ -2214,6 +2213,10 @@ public final class LoopRadialController {
                 within: autoSlot.fillFrameQuartz,
                 anchor: .stage
             )
+        }
+        if isPreservingAppSwitchPreview, let chosen = state.activeSelectedWindowItem {
+            // Minimized windows and ones on other desktops have no place here to show.
+            return chosen.isMinimized || chosen.isOnOtherDesktop || chosen.frameQuartz.isEmpty ? nil : chosen.frameQuartz
         }
         if isPreservingAppSwitchPreview {
             let apps = state.sessionApps.isEmpty ? coordinator.radialDisplayedApps : state.sessionApps
@@ -4915,18 +4918,6 @@ private struct LoopPreviewView: View {
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                                     .frame(maxWidth: max(140, targetRect.width - 48))
-                            } else if state.mode == .appSwitcher {
-                                let totalWins = max(
-                                    state.selectedAppWindows.count,
-                                    coordinator.runtimeInfo[item.bundleIdentifier]?.windowCount ?? 0
-                                )
-                                if totalWins >= 2 {
-                                    Text(L10n.t("\(totalWins) 个窗口，滚轮切窗", "\(totalWins) windows, scroll to switch"))
-                                        .font(.system(size: 11.5, weight: .medium))
-                                        .monospacedDigit()
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
                             }
                         }
                         .padding(16)

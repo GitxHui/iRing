@@ -178,7 +178,7 @@ public struct DockView: View {
         let flareTarget = expandedTopFlare
         let topFlare: CGFloat = 9 + max(0, flareTarget - 9) * p
         let bottomRadius: CGFloat = 12 + 8 * p
-        let islandShape = DynamicIslandShape(topFlare: topFlare, bottomRadius: bottomRadius, edge: islandEdge)
+        let islandShape = DynamicIslandShape(topFlare: topFlare, bottomRadius: bottomRadius, edge: islandEdge, floats: coordinator.isIslandAfloat)
         let rawOverflow: CGFloat = (coordinator.settings.islandExpandAxis == .alongEdge)
             ? DisplayGeometry.magnificationOverflow(settings: coordinator.settings)
             : 0
@@ -281,8 +281,8 @@ public struct DockView: View {
     @ViewBuilder
     private func islandBackground(topFlare: CGFloat, bottomRadius: CGFloat, progress: CGFloat) -> some View {
         let t = Double(min(1, max(0, progress)))
-        let shape = DynamicIslandShape(topFlare: topFlare, bottomRadius: bottomRadius, edge: islandEdge)
-        let openRim = DynamicIslandShape(topFlare: topFlare, bottomRadius: bottomRadius, edge: islandEdge, closeAttachedEdge: false)
+        let shape = DynamicIslandShape(topFlare: topFlare, bottomRadius: bottomRadius, edge: islandEdge, floats: coordinator.isIslandAfloat)
+        let openRim = DynamicIslandShape(topFlare: topFlare, bottomRadius: bottomRadius, edge: islandEdge, floats: coordinator.isIslandAfloat, closeAttachedEdge: false)
         let reduceTransparency = envReduceTransparency || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         let increaseContrast = (envContrast == .increased) || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         let isDark = !isAppleGlassIsland || (systemColorScheme == .dark)
@@ -342,6 +342,7 @@ public struct DockView: View {
                             topFlare: topFlare,
                             bottomRadius: bottomRadius,
                             edge: islandEdge,
+                            floats: coordinator.isIslandAfloat,
                             material: material,
                             blurAlpha: CGFloat(m.legacyBlurAlpha)
                         )
@@ -529,7 +530,8 @@ public struct DockView: View {
                             collapsedIcon(item, size: isActive ? 19 : 15, isActive: isActive)
                         }
                     }
-                    Spacer(minLength: 2)
+                    // Afloat, the round ends want the contents gathered in the middle.
+                    if !coordinator.isIslandAfloat { Spacer(minLength: 2) }
                     Circle()
                         .fill(statusColor)
                         .frame(width: 5.5, height: 5.5)
@@ -552,8 +554,8 @@ public struct DockView: View {
         .animation(islandSpring(baseResponse: 0.28, damping: 0.80), value: coordinator.activeBundleID)
         .contextMenu { overflowMenuItems }
         .help(L10n.t(
-            "点击展开或按住空白处拖动停靠到屏幕顶部、底端、左端、右端",
-            "Click to expand or drag empty space to snap to Top, Bottom, Left, or Right edge"
+            "点击展开，按住空白处可拖到屏幕任意位置",
+            "Click to expand, or drag empty space to place it anywhere"
         ))
     }
 
@@ -1557,6 +1559,8 @@ private struct DynamicIslandShape: InsettableShape, Sendable {
     let topFlare: CGFloat
     let bottomRadius: CGFloat
     let edge: DockEdgePosition
+    /// Away from every edge: a full capsule instead of a shape growing out of one.
+    var floats: Bool = false
     var closeAttachedEdge: Bool = true
     var insetAmount: CGFloat = 0
 
@@ -1566,7 +1570,22 @@ private struct DynamicIslandShape: InsettableShape, Sendable {
         return copy
     }
 
+    /// Same body as the attached shape, so nothing inside has to move when the Dock leaves its edge.
+    static func floatingBody(in rect: CGRect, edge: DockEdgePosition, topFlare: CGFloat, bottomRadius: CGFloat) -> (rect: CGRect, radius: CGFloat) {
+        let flare = min(topFlare, (edge.isVertical ? rect.height : rect.width) * 0.14)
+        let body = edge.isVertical ? rect.insetBy(dx: 0, dy: flare) : rect.insetBy(dx: flare, dy: 0)
+        return (body, min(bottomRadius + 5, min(body.width, body.height) / 2))
+    }
+
     func path(in rect: CGRect) -> Path {
+        if floats {
+            let (body, radius) = Self.floatingBody(in: rect, edge: edge, topFlare: topFlare, bottomRadius: bottomRadius)
+            return Path(
+                roundedRect: body.insetBy(dx: insetAmount, dy: insetAmount),
+                cornerRadius: max(1, radius - insetAmount),
+                style: .continuous
+            )
+        }
         let r = edge.isVertical ? rect.insetBy(dx: 0, dy: insetAmount) : rect.insetBy(dx: insetAmount, dy: 0)
         guard r.width > 8, r.height > 8 else {
             return Path(r)
@@ -1629,6 +1648,7 @@ private struct IslandFrostedBackdrop: NSViewRepresentable {
     let topFlare: CGFloat
     let bottomRadius: CGFloat
     let edge: DockEdgePosition
+    let floats: Bool
     let material: NSVisualEffectView.Material
     let blurAlpha: CGFloat
 
@@ -1641,6 +1661,7 @@ private struct IslandFrostedBackdrop: NSViewRepresentable {
         view.topFlare = topFlare
         view.bottomRadius = bottomRadius
         view.edge = edge
+        view.floats = floats
         return view
     }
 
@@ -1650,6 +1671,7 @@ private struct IslandFrostedBackdrop: NSViewRepresentable {
         nsView.topFlare = topFlare
         nsView.bottomRadius = bottomRadius
         nsView.edge = edge
+        nsView.floats = floats
         nsView.refreshMaskIfNeeded()
     }
 }
@@ -1658,6 +1680,8 @@ private final class MaskedIslandVisualEffectView: NSVisualEffectView {
     var topFlare: CGFloat = 10
     var bottomRadius: CGFloat = 14
     var edge: DockEdgePosition = .top
+    var floats = false
+    private var lastFloats = false
     private var lastMaskSize: CGSize = .zero
     private var lastFlare: CGFloat = -1
     private var lastBottomRadius: CGFloat = -1
@@ -1681,12 +1705,26 @@ private final class MaskedIslandVisualEffectView: NSVisualEffectView {
             || abs(topFlare - lastFlare) > 0.25
             || abs(bottomRadius - lastBottomRadius) > 0.25
             || edge != lastEdge
+            || floats != lastFloats
         else { return }
 
         lastMaskSize = sz
         lastFlare = topFlare
         lastBottomRadius = bottomRadius
         lastEdge = edge
+        lastFloats = floats
+
+        if floats {
+            let (body, radius) = DynamicIslandShape.floatingBody(
+                in: CGRect(origin: .zero, size: sz), edge: edge, topFlare: topFlare, bottomRadius: bottomRadius
+            )
+            maskImage = NSImage(size: sz, flipped: true) { _ in
+                NSColor.black.setFill()
+                NSBezierPath(roundedRect: body, xRadius: radius, yRadius: radius).fill()
+                return true
+            }
+            return
+        }
 
         let span = edge.isVertical ? sz.height : sz.width
         let depth = edge.isVertical ? sz.width : sz.height

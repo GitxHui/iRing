@@ -423,6 +423,7 @@ public final class StageCoordinator: ObservableObject {
 
     private var dragStartDockOriginQuartz: CGPoint = .zero
     private var dragStartDockSize: CGSize = .zero
+    private var dragSitsCentered = false
     private var resizeInitialWidth: Double = 66
     private var resizeInitialHeight: Double = 460
     private var resizeInitialOriginQuartz: CGPoint = .zero
@@ -497,7 +498,7 @@ public final class StageCoordinator: ObservableObject {
             }
         }
         onMenuBarVisibilityShouldChange?(!settings.hideMenuBarIcon)
-        onDockWindowLevelShouldUpdate?(settings.dockShape == .dynamicIsland && settings.islandPosition == .top)
+        onDockWindowLevelShouldUpdate?(settings.islandCoversMenuBar)
         syncDockFrame(animated: false)
         onDockVisibilityShouldChange?(settings.dockShape != .radialOnly)
 
@@ -570,7 +571,7 @@ public final class StageCoordinator: ObservableObject {
     public func syncDockFrame(animated: Bool) {
         let scr = resolvedScreen()
         if let scr {
-            let hasNotch = scr.notchWidth > 0
+            let hasNotch = scr.notchWidth > 0 && !settings.islandFloats
             let notchH: CGFloat = hasNotch ? max(30, scr.safeAreaTop) : 26
             if screenHasNotch != hasNotch {
                 screenHasNotch = hasNotch
@@ -647,7 +648,7 @@ public final class StageCoordinator: ObservableObject {
         if mode != .dynamicIsland {
             isDynamicIslandExpanded = false
         }
-        onDockWindowLevelShouldUpdate?(mode == .dynamicIsland && settings.islandPosition == .top)
+        onDockWindowLevelShouldUpdate?(settings.islandCoversMenuBar)
         updateGlassCornerRadius()
         syncDockFrame(animated: true)
         onDockVisibilityShouldChange?(mode != .radialOnly && !isStageHidden)
@@ -1739,7 +1740,25 @@ public final class StageCoordinator: ObservableObject {
         dragStartDockOriginQuartz = dock.origin
         dragStartDockSize = dock.size
         isDraggingDock = true
-        dragPreviewEdge = settings.dockShape == .dynamicIsland ? settings.islandPosition : nil
+        dragPreviewEdge = settings.dockShape == .dynamicIsland && !settings.islandFloats ? settings.islandPosition : nil
+        dragSitsCentered = settings.islandPlacement == nil
+    }
+
+    /// Whether the Dock is drawn as a free capsule rather than growing out of an edge.
+    public var isIslandAfloat: Bool {
+        isDraggingDock ? dragPreviewEdge == nil : settings.islandFloats
+    }
+
+    /// The part of the dragged Dock that shows. The room kept for magnified icons does not count.
+    private func visibleDock(_ frame: CGRect) -> CGRect {
+        guard settings.islandExpandAxis == .alongEdge, isDynamicIslandExpanded || settings.dynamicIslandPinned else { return frame }
+        let spare = DisplayGeometry.magnificationOverflow(settings: settings)
+        return switch settings.islandPosition {
+        case .top: CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: max(24, frame.height - spare))
+        case .bottom: CGRect(x: frame.minX, y: frame.minY + spare, width: frame.width, height: max(24, frame.height - spare))
+        case .left: CGRect(x: frame.minX, y: frame.minY, width: max(24, frame.width - spare), height: frame.height)
+        case .right: CGRect(x: frame.minX + spare, y: frame.minY, width: max(24, frame.width - spare), height: frame.height)
+        }
     }
 
     public func updateDockDrag(deltaQuartz: CGPoint) {
@@ -1768,9 +1787,14 @@ public final class StageCoordinator: ObservableObject {
             onDockFrameShouldUpdate?(DisplayGeometry.quartzToAppKit(liveRect, primaryHeight: primaryH), false)
 
             if settings.dockShape == .dynamicIsland {
-                let candidate = DisplayGeometry.nearestEdge(forQuartzPoint: mouseQuartz, on: targetScreen)
-                if dragPreviewEdge != candidate {
-                    dragPreviewEdge = candidate
+                let drop = DisplayGeometry.islandDrop(
+                    of: visibleDock(liveRect), pointer: mouseQuartz, on: targetScreen, from: settings.islandPosition
+                )
+                let edge = drop.placement?.floats == true ? nil : drop.edge
+                let sitsCentered = drop.placement == nil
+                if dragPreviewEdge != edge || dragSitsCentered != sitsCentered {
+                    if dragPreviewEdge != edge { dragPreviewEdge = edge }
+                    dragSitsCentered = sitsCentered
                     if settings.radialHapticsEnabled {
                         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
                     }
@@ -1790,11 +1814,13 @@ public final class StageCoordinator: ObservableObject {
         if let targetScreen = screens.first(where: { $0.frameQuartz.contains(mouseQuartz) }) ?? resolvedScreen() {
             pinnedScreenID = targetScreen.id
             if settings.dockShape == .dynamicIsland {
-                let snappedEdge = DisplayGeometry.nearestEdge(forQuartzPoint: mouseQuartz, on: targetScreen)
-                if settings.islandPosition != snappedEdge {
-                    settings.islandPosition = snappedEdge
-                    onDockWindowLevelShouldUpdate?(snappedEdge == .top)
-                }
+                let dropped = CGRect(origin: customDockOriginQuartz ?? dragStartDockOriginQuartz, size: dragStartDockSize)
+                let drop = DisplayGeometry.islandDrop(
+                    of: visibleDock(dropped), pointer: mouseQuartz, on: targetScreen, from: settings.islandPosition
+                )
+                if settings.islandPosition != drop.edge { settings.islandPosition = drop.edge }
+                if settings.islandPlacement != drop.placement { settings.islandPlacement = drop.placement }
+                onDockWindowLevelShouldUpdate?(settings.islandCoversMenuBar)
             }
         }
 
@@ -1811,6 +1837,7 @@ public final class StageCoordinator: ObservableObject {
 
     public func resetCustomDockLayout() {
         customDockOriginQuartz = nil
+        settings.islandPlacement = nil
         settings.iconSize = 44
         updateGlassCornerRadius()
         syncDockFrame(animated: true)
@@ -2107,7 +2134,7 @@ public final class StageCoordinator: ObservableObject {
 
         if settings.dockShape == .radialOnly {
             settings.dockShape = .dynamicIsland
-            onDockWindowLevelShouldUpdate?(settings.islandPosition == .top)
+            onDockWindowLevelShouldUpdate?(settings.islandCoversMenuBar)
         }
 
         if isStageHidden {
@@ -2223,9 +2250,13 @@ public final class StageCoordinator: ObservableObject {
               let prefs = discovery.readSystemDockPreferences()
         else { return }
 
+        // A spot the user picked outranks the system Dock's edge, unless they ask for the match.
+        let kept = force ? nil : settings.islandPlacement
+        let position = kept == nil ? prefs.position : settings.islandPosition
         let needsChange = abs(settings.iconSize - prefs.iconSize) > 0.5
             || abs(settings.magnificationScale - prefs.magnificationScale) > 0.01
-            || settings.islandPosition != prefs.position
+            || settings.islandPosition != position
+            || settings.islandPlacement != kept
             || settings.dynamicIslandPinned != prefs.pinnedExpanded
         guard needsChange else { return }
 
@@ -2233,9 +2264,10 @@ public final class StageCoordinator: ObservableObject {
             $0.applySystemDockAppearance(
                 iconSize: prefs.iconSize,
                 magnificationScale: prefs.magnificationScale,
-                position: prefs.position,
+                position: position,
                 pinnedExpanded: prefs.pinnedExpanded
             )
+            $0.islandPlacement = kept
         }
     }
 
@@ -2445,8 +2477,9 @@ public final class StageCoordinator: ObservableObject {
             || previous.effectiveNumberSwitchModifiers != settings.effectiveNumberSwitchModifiers {
             applyHotkeys()
         }
-        if oldShape != settings.dockShape || oldIslandPos != settings.islandPosition {
-            onDockWindowLevelShouldUpdate?(settings.dockShape == .dynamicIsland && settings.islandPosition == .top)
+        if oldShape != settings.dockShape || oldIslandPos != settings.islandPosition
+            || previous.islandPlacement != settings.islandPlacement {
+            onDockWindowLevelShouldUpdate?(settings.islandCoversMenuBar)
             isDockPointerHovering = false
             isAutoHideRevealed = false
         }

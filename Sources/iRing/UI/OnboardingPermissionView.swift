@@ -888,7 +888,9 @@ public struct OnboardingPermissionView: View {
     private var edgeIslandTourColumn: some View {
         VStack(alignment: .leading, spacing: 12) {
             let side = coordinator.settings.islandPosition.label
-            Text(L10n.t("将指针移到屏幕\(side)即可展开。", "Move to the \(side.lowercased()) edge to reveal the Dock."))
+            Text(coordinator.settings.islandFloats
+                ? L10n.t("将指针移到小岛上即可展开。", "Point at the capsule to reveal the Dock.")
+                : L10n.t("将指针移到屏幕\(side)即可展开。", "Move to the \(side.lowercased()) edge to reveal the Dock."))
                 .font(.system(size: 14))
             Text(L10n.t("可在「设置」中开启或关闭。", "Turn it on or off in Settings."))
                 .font(.system(size: 13))

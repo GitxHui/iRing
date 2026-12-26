@@ -1028,7 +1028,7 @@ private struct WindowStripCardView: View {
 }
 
 /// A small copy of the window's desktop: the real wallpaper with the window drawn where it really is.
-private struct WindowMiniatureView: View {
+struct WindowMiniatureView: View {
     typealias Metrics = AppWindowInspector.WindowStripMetrics
 
     let window: AppWindowItem
@@ -1036,11 +1036,12 @@ private struct WindowMiniatureView: View {
     @ObservedObject var wallpaper: DesktopWallpaper
     let isHighlighted: Bool
     let isDarkSurface: Bool
-
-    private var size: CGSize { Metrics.previewSize }
+    var size: CGSize = Metrics.previewSize
+    var cornerRadius: CGFloat = Metrics.previewRadius
+    var showsBadge = true
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Metrics.previewRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
         ZStack(alignment: .topLeading) {
             desktop
@@ -1059,7 +1060,7 @@ private struct WindowMiniatureView: View {
         }
         .frame(width: size.width, height: size.height)
         .overlay(alignment: .bottomTrailing) {
-            if let badge = window.badgeText {
+            if showsBadge, let badge = window.badgeText {
                 Text(badge)
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(.white)

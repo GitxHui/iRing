@@ -45,6 +45,19 @@ public enum DisplayGeometry {
             self.menuBarHeight = max(0, frameAppKit.maxY - visibleFrameAppKit.maxY)
             self.notchWidth = notchWidth ?? (safeAreaTop > 0 ? 186 : 0)
         }
+
+        private init(withoutNotch other: ScreenInfo) {
+            id = other.id
+            frameAppKit = other.frameAppKit
+            visibleFrameAppKit = other.visibleFrameAppKit
+            frameQuartz = other.frameQuartz
+            visibleFrameQuartz = other.visibleFrameQuartz
+            menuBarHeight = other.menuBarHeight
+            safeAreaTop = 0
+            notchWidth = 0
+        }
+
+        var ignoringNotch: ScreenInfo { ScreenInfo(withoutNotch: self) }
     }
 
     public static func primaryScreenHeight(screens: [NSScreen] = NSScreen.screens) -> CGFloat {
@@ -265,7 +278,82 @@ public enum DisplayGeometry {
         return ceil(effectiveTop + pillSpan + edgeInset)
     }
 
+    /// The edge Dock's frame where the user put it.
     public static func dynamicIslandFramesQuartz(
+        on screen: ScreenInfo,
+        settings: StageSettings,
+        expanded: Bool,
+        desiredExpandedWidth: CGFloat
+    ) -> (island: CGRect, stage: CGRect) {
+        let centered = centeredIslandFramesQuartz(
+            on: settings.islandFloats ? screen.ignoringNotch : screen,
+            settings: settings,
+            expanded: expanded,
+            desiredExpandedWidth: desiredExpandedWidth
+        )
+        guard let placement = settings.islandPlacement else { return centered }
+        let vis = screen.visibleFrameQuartz
+        let spot = CGPoint(x: vis.minX + vis.width * placement.x, y: vis.minY + vis.height * placement.y)
+        var island = centered.island
+        if placement.floats {
+            if !expanded { island.size = floatingIslandSize }
+            island.origin.x = spot.x - island.width / 2
+            island.origin.y = settings.islandPosition == .bottom ? spot.y - island.height : spot.y
+            island.origin.y = min(max(island.minY, vis.minY + floatingIslandMargin), vis.maxY - floatingIslandMargin - island.height)
+        } else if settings.islandPosition.isVertical {
+            island.origin.y = min(max(spot.y - island.height / 2, vis.minY + floatingIslandMargin), vis.maxY - floatingIslandMargin - island.height)
+            return (island.integral, centered.stage)
+        } else if settings.islandPosition == .top, screen.notchWidth > 0 {
+            // The notch is where it is.
+            return centered
+        } else {
+            island.origin.x = spot.x - island.width / 2
+        }
+        island.origin.x = min(max(island.minX, vis.minX + floatingIslandMargin), vis.maxX - floatingIslandMargin - island.width)
+        return (island.integral, centered.stage)
+    }
+
+    public static let floatingIslandSize = CGSize(width: 192, height: 34)
+    private static let floatingIslandMargin: CGFloat = 8
+
+    /// Where a dragged Dock ends up: on an edge when the pointer takes it there, otherwise right where it is.
+    /// - Parameter dock: The visible Dock while it is being dragged.
+    public static func islandDrop(
+        of dock: CGRect,
+        pointer: CGPoint,
+        on screen: ScreenInfo,
+        from current: DockEdgePosition
+    ) -> (edge: DockEdgePosition, placement: IslandPlacement?) {
+        let vis = screen.visibleFrameQuartz
+        func share(_ p: CGPoint) -> (x: Double, y: Double) {
+            (Double((p.x - vis.minX) / max(1, vis.width)), Double((p.y - vis.minY) / max(1, vis.height)))
+        }
+        let catches: CGFloat = 26
+        let touching: [(edge: DockEdgePosition, distance: CGFloat)] = [
+            (.top, min(pointer.y - vis.minY, current.isVertical ? .infinity : dock.minY - vis.minY + catches - 6)),
+            (.bottom, min(vis.maxY - pointer.y, current.isVertical ? .infinity : vis.maxY - dock.maxY + catches - 6)),
+            (.left, min(pointer.x - vis.minX, current.isVertical ? dock.minX - vis.minX + catches - 6 : .infinity)),
+            (.right, min(vis.maxX - pointer.x, current.isVertical ? vis.maxX - dock.maxX + catches - 6 : .infinity))
+        ].filter { $0.distance <= catches }
+
+        if let edge = touching.min(by: { $0.distance < $1.distance })?.edge {
+            // A Dock turning to run along another edge has no middle to keep yet, so the pointer sets it.
+            let middle = edge.isVertical == current.isVertical ? CGPoint(x: dock.midX, y: dock.midY) : pointer
+            let offCenter = edge.isVertical ? middle.y - vis.midY : middle.x - vis.midX
+            if abs(offCenter) <= 44 || (edge == .top && screen.notchWidth > 0) { return (edge, nil) }
+            let spot = share(middle)
+            return (edge, IslandPlacement(x: spot.x, y: spot.y, floats: false))
+        }
+
+        let opensDown = dock.midY < vis.midY
+        let anchor = current.isVertical
+            ? CGPoint(x: pointer.x, y: pointer.y + (opensDown ? -floatingIslandSize.height : floatingIslandSize.height) / 2)
+            : CGPoint(x: dock.midX, y: opensDown ? dock.minY : dock.maxY)
+        let spot = share(anchor)
+        return (opensDown ? .top : .bottom, IslandPlacement(x: spot.x, y: spot.y, floats: true))
+    }
+
+    private static func centeredIslandFramesQuartz(
         on screen: ScreenInfo,
         settings: StageSettings,
         expanded: Bool,

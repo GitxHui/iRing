@@ -97,7 +97,7 @@ Keyboard users hold left **⌥**. Mouse users hold the **middle button**. Both s
 
 <p align="center"><img src="docs/media/film/island-en.webp" width="720" alt="The island expanding by the notch, switching by slot and docking to the screen edges" /></p>
 
-- **Edge Dock**: Rests slim beside the notch or any screen edge while keeping unread badges visible, always preserving full vivid native Dock colors. Drag any icon off the Dock to preview and tile into **9 screen zones**, unpin, or quit.
+- **Edge Dock**: Rests slim beside the notch, on any screen edge, or anywhere you drop it while keeping unread badges visible, always preserving full vivid native Dock colors. Drag any icon off the Dock to preview and tile into **9 screen zones**, unpin, or quit.
 - **Cursor Dock**: Press **`⌥ + Space`** or **hold Middle-Click + tap Right-Click** anywhere to summon a floating Dock capsule directly under your pointer for glide switching, instant `Q` quit, or drag-to-split.
 - **2-Row Split / 1-Row Dock Toggle**: Cursor Dock and split Snap Assist default to a **2-Row Split** layout (running apps on top, compact pinned stopped apps below with `↑ / ↓` row navigation), and can switch back to a classic **1-Row Dock** layout anytime in Settings.
 - **Dormant Dark Idle &amp; Full-Color Hover Wake-Up**: In Cursor Dock and Snap Assist, unlaunched apps render in a subtle dark dormant tint and spring smoothly back to **100% full original color** on hover or keyboard focus, while Edge Dock stays permanently full-color.

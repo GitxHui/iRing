@@ -397,13 +397,21 @@ public struct SettingsView: View {
                 }
 
                 if hasEdgeIsland {
-                    Picker(L10n.t("边缘位置", "Edge Position"), selection: Binding(
-                        get: { coordinator.settings.islandPosition },
-                        set: { val in coordinator.updateSettings { $0.islandPosition = val } }
+                    // `nil` stands for anywhere on the screen.
+                    Picker(L10n.t("位置", "Position"), selection: Binding<DockEdgePosition?>(
+                        get: { coordinator.settings.islandFloats ? nil : coordinator.settings.islandPosition },
+                        set: { edge in
+                            coordinator.updateSettings {
+                                $0.islandPosition = edge ?? .bottom
+                                $0.islandPlacement = edge == nil ? .defaultFloating : nil
+                            }
+                        }
                     )) {
                         ForEach(DockEdgePosition.allCases) { pos in
-                            Text(pos.label).tag(pos)
+                            Text(pos.label).tag(DockEdgePosition?.some(pos))
                         }
+                        Divider()
+                        Text(L10n.t("自由摆放", "Anywhere")).tag(DockEdgePosition?.none)
                     }
 
                     Toggle(L10n.t("固定展开", "Keep Edge Dock Expanded"), isOn: Binding(

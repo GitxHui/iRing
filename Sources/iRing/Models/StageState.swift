@@ -685,6 +685,26 @@ public enum DockEdgePosition: String, Codable, CaseIterable, Identifiable, Senda
     }
 }
 
+/// Where the edge Dock was dropped, as a share of the screen's usable area, so it holds on any display.
+/// Without one the Dock sits in the middle of its edge.
+public struct IslandPlacement: Codable, Equatable, Sendable {
+    /// Along a horizontal edge only `x` counts, along a vertical one only `y`. Afloat, both do:
+    /// they mark the middle of the side the Dock opens from.
+    public var x: Double
+    public var y: Double
+    /// Away from every edge.
+    public var floats: Bool
+
+    public init(x: Double, y: Double, floats: Bool) {
+        self.x = min(1, max(0, x))
+        self.y = min(1, max(0, y))
+        self.floats = floats
+    }
+
+    /// A quiet spot low on the screen, for choosing "Anywhere" without dragging.
+    public static let defaultFloating = IslandPlacement(x: 0.5, y: 0.88, floats: true)
+}
+
 public enum IslandExpandAxis: String, Codable, CaseIterable, Identifiable, Sendable {
     case alongEdge = "along_edge"
     case perpendicular = "perpendicular"
@@ -1411,7 +1431,12 @@ public struct StageSettings: Codable, Equatable, Sendable {
     public var dynamicIslandPinned: Bool = false
     public var dynamicIslandTheme: DynamicIslandTheme = .obsidian
     public var appearanceMode: AppAppearanceMode = .system
+    /// The edge the Dock belongs to. Afloat, the side it opens away from: `.top` opens downward.
     public var islandPosition: DockEdgePosition = .top
+    public var islandPlacement: IslandPlacement? = nil
+    public var islandFloats: Bool { islandPlacement?.floats == true }
+    /// Only a Dock attached to the top edge may cover the menu bar.
+    public var islandCoversMenuBar: Bool { dockShape == .dynamicIsland && islandPosition == .top && !islandFloats }
     public var islandExpandAxis: IslandExpandAxis = .alongEdge
     public var islandCustomWidth: Double = 0
     public var islandCustomHeight: Double = 0
@@ -1653,6 +1678,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
         iconSize = min(64.0, max(28.0, round(targetIconSize)))
         magnificationScale = targetMag <= 1.02 ? 1.0 : min(1.80, max(1.04, (targetMag * 50.0).rounded() / 50.0))
         islandPosition = targetPosition
+        islandPlacement = nil
         dynamicIslandPinned = targetPinned
         islandCustomWidth = 0
         islandCustomHeight = 0
@@ -2436,6 +2462,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
         self.dynamicIslandTheme = try c.decodeIfPresent(DynamicIslandTheme.self, forKey: .dynamicIslandTheme) ?? .obsidian
         self.appearanceMode = try c.decodeIfPresent(AppAppearanceMode.self, forKey: .appearanceMode) ?? .system
         self.islandPosition = try c.decodeIfPresent(DockEdgePosition.self, forKey: .islandPosition) ?? .top
+        self.islandPlacement = (try? c.decodeIfPresent(IslandPlacement.self, forKey: .islandPlacement)) ?? nil
         self.islandExpandAxis = try c.decodeIfPresent(IslandExpandAxis.self, forKey: .islandExpandAxis) ?? .alongEdge
         self.islandCustomWidth = try c.decodeIfPresent(Double.self, forKey: .islandCustomWidth) ?? 0
         self.islandCustomHeight = try c.decodeIfPresent(Double.self, forKey: .islandCustomHeight) ?? 0

@@ -4579,6 +4579,104 @@ do {
     expect(!AXWindowController.isProcessAlive(pid, bundlePath: "/bin"), "An app counts as quit once its process is gone")
 }
 
+// 11. Windows fanned out beyond the ring
+do {
+    typealias Arc = RingWindowArcLayout
+    let bounds = CGRect(x: 0, y: 0, width: 1512, height: 950)
+    let middle = CGPoint(x: 756, y: 475)
+    var clean = true, inside = true, clears = true, readable = true
+    for count in 1...Arc.maxCards {
+        for degrees in stride(from: CGFloat(-180), to: 180, by: 15) {
+            let angle = degrees * .pi / 180
+            guard let fan = Arc.placement(count: count, center: middle, innerRadius: 160, towards: angle, within: bounds) else { clean = false; continue }
+            clean = clean && fan.frames.count == count
+            for (i, a) in fan.frames.enumerated() {
+                inside = inside && bounds.contains(a)
+                let near = CGPoint(x: min(max(middle.x, a.minX), a.maxX), y: min(max(middle.y, a.minY), a.maxY))
+                clears = clears && hypot(near.x - middle.x, near.y - middle.y) >= 160
+                for b in fan.frames[(i + 1)...] where a.intersects(b) { clean = false }
+                let hit = Arc.cardIndex(at: CGPoint(x: a.midX, y: a.midY), center: middle, placement: fan)
+                clean = clean && hit == i
+            }
+        }
+    }
+    let top = Arc.placement(count: 3, center: middle, innerRadius: 160, towards: -.pi / 2, within: bounds)!.frames
+    let bottom = Arc.placement(count: 3, center: middle, innerRadius: 160, towards: .pi / 2, within: bounds)!.frames
+    let left = Arc.placement(count: 3, center: middle, innerRadius: 160, towards: .pi, within: bounds)!.frames
+    readable = top[0].midX < top[2].midX && bottom[0].midX < bottom[2].midX && left[0].midY > left[2].midY
+        && top[1].midY > middle.y && bottom[1].midY < middle.y
+    expect(clean && inside, "Window cards never overlap, stay on screen and can each be reached")
+    expect(clears, "Window cards never cover the app icons")
+    expect(readable, "Window cards read left to right and top to bottom on every side of the ring")
+
+    let corner = CGPoint(x: 1512 - 200, y: 950 - 200)
+    let cornered = Arc.placement(count: 4, center: corner, innerRadius: 160, towards: -.pi / 4, within: bounds)!
+    expect(cornered.frames.allSatisfy(bounds.contains), "In a corner the cards move round the ring instead of leaving the screen")
+
+    let fan = Arc.placement(count: 2, center: middle, innerRadius: 160, towards: 0, within: bounds)!
+    expect(
+        Arc.cardIndex(at: CGPoint(x: middle.x + 120, y: middle.y), center: middle, placement: fan) == nil
+            && Arc.cardIndex(at: CGPoint(x: middle.x - 220, y: middle.y), center: middle, placement: fan) == nil
+            && Arc.cardIndex(at: CGPoint(x: middle.x + 168, y: middle.y + 20), center: middle, placement: fan) == 0,
+        "Pulling back to the ring or over to another app lets go of the windows"
+    )
+}
+
+// 12. A Dock dropped anywhere
+do {
+    let screen = DisplayGeometry.ScreenInfo(
+        id: "main", frameAppKit: CGRect(x: 0, y: 0, width: 1512, height: 982),
+        visibleFrameAppKit: CGRect(x: 0, y: 0, width: 1512, height: 944), primaryHeight: 982, safeAreaTop: 38
+    )
+    let vis = screen.visibleFrameQuartz
+    var settings = StageSettings()
+    settings.dockShape = .dynamicIsland
+    func frame(_ expanded: Bool) -> CGRect {
+        DisplayGeometry.dynamicIslandFramesQuartz(on: screen, settings: settings, expanded: expanded, desiredExpandedWidth: 620).island
+    }
+    let capsule = DisplayGeometry.floatingIslandSize
+
+    var stays = true, grows = true, inside = true
+    for x in stride(from: vis.minX + 30, through: vis.maxX - 30 - capsule.width, by: 97) {
+        for y in stride(from: vis.minY + 30, through: vis.maxY - 30 - capsule.height, by: 61) {
+            let dropped = CGRect(origin: CGPoint(x: x, y: y), size: capsule)
+            let drop = DisplayGeometry.islandDrop(of: dropped, pointer: CGPoint(x: dropped.midX, y: dropped.midY), on: screen, from: .top)
+            settings.islandPosition = drop.edge
+            settings.islandPlacement = drop.placement
+            let small = frame(false), big = frame(true)
+            stays = stays && drop.placement?.floats == true && abs(small.minX - x) <= 1 && abs(small.minY - y) <= 1
+            grows = grows && big.insetBy(dx: -1, dy: -1).contains(small)
+            inside = inside && vis.contains(big)
+        }
+    }
+    expect(stays, "A Dock dropped in the open shrinks to a capsule exactly where it was left")
+    expect(grows && inside, "The capsule opens around itself and never past the screen, wherever it is")
+
+    let restored = try? JSONDecoder().decode(StageSettings.self, from: JSONEncoder().encode(settings))
+    expect(restored?.islandPlacement == settings.islandPlacement && restored?.islandFloats == true, "The Dock's spot is remembered")
+
+    func drop(_ x: CGFloat, _ y: CGFloat, from edge: DockEdgePosition = .top) -> (edge: DockEdgePosition, placement: IslandPlacement?) {
+        DisplayGeometry.islandDrop(
+            of: CGRect(x: x - capsule.width / 2, y: y - capsule.height / 2, width: capsule.width, height: capsule.height),
+            pointer: CGPoint(x: x, y: y), on: screen, from: edge
+        )
+    }
+    expect(
+        drop(300, vis.maxY - 8).edge == .bottom && drop(300, vis.maxY - 8).placement?.floats == false
+            && drop(vis.midX + 20, vis.maxY - 8).placement == nil
+            && drop(6, 500).edge == .left && drop(vis.maxX - 6, 300).edge == .right
+            && drop(700, vis.minY + 4).edge == .top && drop(700, vis.minY + 4).placement == nil,
+        "Edges still catch the Dock, off center too, and the notch keeps it in the middle"
+    )
+    expect(drop(300, vis.maxY - 80).placement?.floats == true && drop(90, 500).placement?.floats == true, "Near an edge is not on it")
+
+    settings.islandPosition = .top
+    settings.islandPlacement = .defaultFloating
+    let free = settings.islandCoversMenuBar
+    settings.islandPlacement = nil
+    expect(!free && settings.islandCoversMenuBar, "Only a Dock attached to the top may cover the menu bar")
+}
+
 print("\nResults: \(passed) passed, \(failed) failed.")
 if failed > 0 {
     exit(1)
