@@ -255,7 +255,7 @@ public final class LoopRadialController {
     nonisolated(unsafe) private var localMonitor: Any?
     nonisolated(unsafe) private var globalMonitor: Any?
     private let eventTap = SessionEventTap()
-    private let capture = OSAllocatedUnfairLock(initialState: (visible: false, button: -1, dockKey: Int64(-1), optionTab: false))
+    private let capture = OSAllocatedUnfairLock(initialState: (ring: false, dock: false, button: -1, dockKey: Int64(-1), quitKey: Int64(-1), optionTab: false))
     private var visibilityObserver: AnyCancellable?
     private var cgEventTap: CFMachPort? { eventTap.port }
 
@@ -268,6 +268,7 @@ public final class LoopRadialController {
     private var isResizeModifierLatched = false
     private var lastResizePointerAppKit: CGPoint?
     private var lastWheelResizeUptime: TimeInterval = 0
+    private var scrollLock = RingScrollLock()
     private var splitDoubleTapArmedKeyCode: UInt16? = nil
     private var lastSplitTapKeyCode: UInt16 = 0
     private var lastSplitTapUpUptime: TimeInterval = 0
@@ -331,12 +332,16 @@ public final class LoopRadialController {
         visibilityObserver = state.$isVisible.combineLatest(coordinator.$isCursorIslandVisible, keys)
             .sink { [weak self] ring, dock, key in
                 self?.capture.withLock {
-                    $0.visible = ring || dock
+                    $0.ring = ring
+                    $0.dock = dock
                     $0.dockKey = key.0.map(Int64.init) ?? -1
                     $0.optionTab = key.1
                 }
                 self?.updateCapturedButton(visible: ring)
             }
+        coordinator.onEdgeDockQuitKeyChanged = { [capture] code in
+            capture.withLock { $0.quitKey = code.map(Int64.init) ?? -1 }
+        }
         refreshEventTapIfTrusted()
     }
 
@@ -440,9 +445,15 @@ public final class LoopRadialController {
             case .keyDown:
                 let code = event.getIntegerValueField(.keyboardEventKeycode)
                 let optionTab = snapshot.optionTab && code == 48 && event.flags.contains(.maskAlternate)
-                return snapshot.visible || optionTab || code == snapshot.dockKey ? .decide : .observe
-            case .leftMouseDown, .scrollWheel:
-                return snapshot.visible ? .decide : .observe
+                // With one of ours open, a slow answer beats closing it and typing into the app below.
+                if snapshot.ring || snapshot.dock || code == snapshot.quitKey { return .decidePatiently }
+                return optionTab || code == snapshot.dockKey ? .decide : .observe
+            case .leftMouseDown:
+                return snapshot.ring || snapshot.dock ? .decidePatiently : .observe
+            case .scrollWheel:
+                // The ring takes every scroll, so there is no answer to wait for.
+                if snapshot.ring { return .consume }
+                return snapshot.dock ? .decide : .observe
             case .otherMouseDragged, .rightMouseDragged:
                 let button = Int(event.getIntegerValueField(.mouseEventButtonNumber))
                 return snapshot.button == button ? .consume : .observe
@@ -491,6 +502,7 @@ public final class LoopRadialController {
         case .rightMouseUp:
             handleTapRightMouseUp(quartzLocation: event.location, flags: flags)
         case .leftMouseDown:
+            if !state.isVisible { coordinator.onEdgeDockInterrupted?() }
             if tapShouldConsumeLeftClick(), decision?.resolve(true) == true {
                 handleLatchedLeftClick()
             } else {
@@ -499,22 +511,24 @@ public final class LoopRadialController {
         case .flagsChanged:
             handleModifierFlagsChanged(flags: flags, keyCode: UInt16(event.getIntegerValueField(.keyboardEventKeycode)))
         case .scrollWheel:
+            let scroll = Self.extractScrollEventComponents(from: event)
+            if tapSessionActive() {
+                handleRingScrollComponents(
+                    rawDX: scroll.rawDX, rawDY: scroll.rawDY, precise: scroll.precise,
+                    isDirectionInverted: scroll.isDirectionInverted, isMomentum: scroll.isMomentum, flags: flags
+                )
+                return true
+            }
             guard let decision else {
                 _ = tapCancelPendingModifierHoldIfNeeded()
                 return false
             }
-            let scroll = Self.extractScrollEventComponents(from: event)
             if tapHandleCursorIslandScroll(
                 rawDX: scroll.rawDX, rawDY: scroll.rawDY, precise: scroll.precise,
                 isDirectionInverted: scroll.isDirectionInverted, isMomentum: scroll.isMomentum,
                 isBegan: scroll.isBegan, flags: flags
             ) { return true }
-            if tapSessionActive(), decision.resolve(true) {
-                handleRingScrollComponents(
-                    rawDX: scroll.rawDX, rawDY: scroll.rawDY, precise: scroll.precise,
-                    isDirectionInverted: scroll.isDirectionInverted, flags: flags
-                )
-            } else if tapShouldStartOptionScrollSplit(flags: flags), decision.resolve(true) {
+            if tapShouldStartOptionScrollSplit(flags: flags), decision.resolve(true) {
                 let (delta, precise) = Self.extractScrollDelta(from: event)
                 beginOptionScrollSplitSession(delta: delta, precise: precise)
             } else {
@@ -523,6 +537,15 @@ public final class LoopRadialController {
         case .keyDown:
             let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
             let repeated = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            if !state.isVisible {
+                if let decision, code == coordinator.settings.quickQuitCode, !repeated,
+                   flags.intersection([.control, .option, .command]).isEmpty, !coordinator.isCursorIslandVisible,
+                   capture.withLock({ $0.quitKey == Int64(code) }), decision.resolve(true) {
+                    _ = coordinator.onEdgeDockQuitKey?()
+                    return true
+                }
+                coordinator.onEdgeDockInterrupted?()
+            }
             guard let decision else {
                 _ = tapCancelPendingModifierHoldIfNeeded()
                 return false
@@ -1165,6 +1188,7 @@ public final class LoopRadialController {
                     rawDY: event.scrollingDeltaY,
                     precise: event.hasPreciseScrollingDeltas,
                     isDirectionInverted: event.isDirectionInvertedFromDevice,
+                    isMomentum: !event.momentumPhase.isEmpty,
                     flags: event.modifierFlags
                 )
             } else if tapShouldStartOptionScrollSplit(flags: event.modifierFlags) {
@@ -1426,6 +1450,7 @@ public final class LoopRadialController {
     }
 
     private func toggleSplitRingMode() {
+        scrollLock = RingScrollLock()
         if state.mode == .appSwitcher {
             let apps = state.sessionApps.isEmpty ? coordinator.radialDisplayedApps : state.sessionApps
             let pickedItem: StageAppItem? = state.selectedIndex.flatMap { idx in
@@ -1736,6 +1761,9 @@ public final class LoopRadialController {
             }
         }
 
+        // Two fingers on a trackpad nudge the pointer too. Keep the choice until it really moves away.
+        if scrollLock.holds(pointer: current, now: ProcessInfo.processInfo.systemUptime) { return }
+
         if state.mode == .splitLayout {
             updateSplitSelection(for: current)
             return
@@ -1943,13 +1971,21 @@ public final class LoopRadialController {
         rawDY: CGFloat,
         precise: Bool,
         isDirectionInverted: Bool,
+        isMomentum: Bool = false,
         flags: NSEvent.ModifierFlags
     ) {
         guard (isHoldingTrigger || isKeyboardLatched), state.isVisible else { return }
+        // Glide left over from a flick must not resize whatever is pointed at next, or hold the lock.
+        if isMomentum && !scrollLock.isLocked { return }
 
         let raw = abs(rawDY) >= abs(rawDX) ? rawDY : rawDX
         let delta = isDirectionInverted ? -raw : raw
         handleScroll(delta: delta, precise: precise, flags: flags)
+
+        if precise, !isMomentum, coordinator.settings.ringScrollResizeEnabled, state.pendingFillFrameQuartz == nil,
+           state.mode == .splitLayout || state.selectedIndex != nil {
+            scrollLock.scrolled(at: lastPointerAppKit ?? NSEvent.mouseLocation, now: ProcessInfo.processInfo.systemUptime)
+        }
     }
 
     func handleScroll(delta: CGFloat, precise: Bool, flags: NSEvent.ModifierFlags = NSEvent.modifierFlags) {
@@ -2186,6 +2222,7 @@ public final class LoopRadialController {
         }
         guard let slot = sessionOpenSlot else { return nil }
         if let window = state.activeSelectedWindowItem {
+            guard canShowHere(window) else { return nil }
             return window.windowNumber == slot.anchor.windowNumber ? nil : slot
         }
 
@@ -2199,10 +2236,18 @@ public final class LoopRadialController {
         return slot
     }
 
+    /// With one display there is no way to bring a window over from another desktop, only to go to it.
+    private func canShowHere(_ window: AppWindowItem) -> Bool {
+        AXWindowController.canShowOnThisDesktop(
+            isOnVisibleSpace: !window.isOnOtherDesktop, isMinimized: window.isMinimized, displayCount: NSScreen.screens.count
+        )
+    }
+
     private func resolvedPreviewFrameQuartz() -> CGRect? {
         if let pinned = state.pendingFillFrameQuartz {
             return pinned
         }
+        if let window = state.activeSelectedWindowItem, !canShowHere(window) { return nil }
         if let autoSlot = activeAutoFillSlotForSelectedApp() {
             guard state.customWindowScale < 0.999 else {
                 return autoSlot.fillFrameQuartz
@@ -2392,6 +2437,7 @@ public final class LoopRadialController {
         guard isHoldingTrigger || isKeyboardLatched || state.isVisible || triggerSource != .none else { return }
         holdTimer?.cancel()
         holdTimer = nil
+        scrollLock = RingScrollLock()
         let wasVisible = state.isVisible
         let currentMode = state.mode
         let lockedApp = state.lockedSplitApp

@@ -189,30 +189,6 @@ public enum DisplayGeometry {
         return ordered[(idx + 1) % ordered.count]
     }
 
-    public static func nearestEdge(forQuartzPoint point: CGPoint, on screen: ScreenInfo) -> DockEdgePosition {
-        let vis = screen.visibleFrameQuartz
-        guard vis.width > 0, vis.height > 0 else { return .top }
-        let dTop = max(0, point.y - vis.minY) / vis.height
-        let dBottom = max(0, vis.maxY - point.y) / vis.height
-        let dLeft = max(0, point.x - vis.minX) / vis.width
-        let dRight = max(0, vis.maxX - point.x) / vis.width
-
-        var bestEdge: DockEdgePosition = .top
-        var bestDist = dTop
-        if dBottom < bestDist {
-            bestDist = dBottom
-            bestEdge = .bottom
-        }
-        if dLeft < bestDist {
-            bestDist = dLeft
-            bestEdge = .left
-        }
-        if dRight < bestDist {
-            bestEdge = .right
-        }
-        return bestEdge
-    }
-
     // MARK: - Strictly Locked Stage & Multi-Shape Draggable/Resizable Dock Geometry
 
     public static func fullStageFrameQuartz(on screen: ScreenInfo, margin: CGFloat) -> CGRect {
@@ -336,9 +312,17 @@ public enum DisplayGeometry {
             (.right, min(vis.maxX - pointer.x, current.isVertical ? vis.maxX - dock.maxX + catches - 6 : .infinity))
         ].filter { $0.distance <= catches }
 
+        // An open Dock is wide and stops at the side of the screen long before the hand does.
+        // From there on the hand says where it goes, or the capsule could never reach a corner.
+        var middle = CGPoint(x: dock.midX, y: dock.midY)
+        if dock.maxX >= screen.frameQuartz.maxX - 1 { middle.x = max(middle.x, pointer.x) }
+        if dock.minX <= screen.frameQuartz.minX + 1 { middle.x = min(middle.x, pointer.x) }
+        if dock.maxY >= screen.frameQuartz.maxY - 1 { middle.y = max(middle.y, pointer.y) }
+        if dock.minY <= screen.frameQuartz.minY + 1 { middle.y = min(middle.y, pointer.y) }
+
         if let edge = touching.min(by: { $0.distance < $1.distance })?.edge {
             // A Dock turning to run along another edge has no middle to keep yet, so the pointer sets it.
-            let middle = edge.isVertical == current.isVertical ? CGPoint(x: dock.midX, y: dock.midY) : pointer
+            if edge.isVertical != current.isVertical { middle = pointer }
             let offCenter = edge.isVertical ? middle.y - vis.midY : middle.x - vis.midX
             if abs(offCenter) <= 44 || (edge == .top && screen.notchWidth > 0) { return (edge, nil) }
             let spot = share(middle)
@@ -348,7 +332,7 @@ public enum DisplayGeometry {
         let opensDown = dock.midY < vis.midY
         let anchor = current.isVertical
             ? CGPoint(x: pointer.x, y: pointer.y + (opensDown ? -floatingIslandSize.height : floatingIslandSize.height) / 2)
-            : CGPoint(x: dock.midX, y: opensDown ? dock.minY : dock.maxY)
+            : CGPoint(x: middle.x, y: opensDown ? dock.minY : dock.maxY)
         let spot = share(anchor)
         return (opensDown ? .top : .bottom, IslandPlacement(x: spot.x, y: spot.y, floats: true))
     }

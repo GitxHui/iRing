@@ -9,6 +9,7 @@ public final class DockInteractionState: ObservableObject {
     @Published public var pointerInPanel: CGPoint? = nil
     @Published public var islandExpandProgress: CGFloat = 0.0
     @Published public var draggingBundleID: String? = nil
+    @Published public var quitFlashBundleID: String? = nil
     public var isDraggingAppIcon: Bool { draggingBundleID != nil }
     public var cellCentersInPanel: [String: CGPoint] = [:]
     public init() {}
@@ -105,6 +106,8 @@ public final class DockPanelController: NSObject {
     private var islandDragController: IslandDragSplitController!
     private let windowStrip: IslandWindowStripController
     private var hoveredEdgeAppBundleID: String? = nil
+    private var quitKey = EdgeDockQuitKey()
+    private var quitKeyExpiry: DispatchWorkItem?
     nonisolated(unsafe) private var scrollEventMonitor: Any?
     nonisolated(unsafe) private var localMouseMonitor: Any?
     nonisolated(unsafe) private var globalMouseMonitor: Any?
@@ -178,6 +181,7 @@ public final class DockPanelController: NSObject {
         setupWindowStripController()
         setupGlassContent()
         bindCoordinatorCallbacks()
+        bindQuitKey()
         applyWindowLevel(isTopDynamicIsland: coordinator.settings.islandCoversMenuBar)
         let attachMonitors = StageCoordinator.shouldAttachEdgeIslandMouseMonitors(
             dockShape: coordinator.settings.dockShape,
@@ -581,7 +585,9 @@ public final class DockPanelController: NSObject {
         case .left: abs(current.minX - rounded.minX)
         case .right: abs(current.maxX - rounded.maxX)
         }
-        let isSameScreenInPlace = !coordinator.isDraggingDock && sameEdgeAndScreen && edgeOffset < 120
+        // Pinning jumps the anchored side to its target, so only pin what is already there.
+        // A Dock let go away from its resting place glides over instead.
+        let isSameScreenInPlace = !coordinator.isDraggingDock && sameEdgeAndScreen && edgeOffset <= 1.5
 
         if isSameScreenInPlace {
             pinnedAnchorEdge = edge
@@ -849,6 +855,7 @@ public final class DockPanelController: NSObject {
             if !coordinator.isAccessibilityTrusted { islandDragController.cancelDrag() }
             windowStrip.hide(animated: false, force: true)
             hoveredEdgeAppBundleID = nil
+            refreshQuitKey()
             hoverExitWorkItem?.cancel()
             hoverExitWorkItem = nil
             islandExpandWorkItem?.cancel()
@@ -893,7 +900,91 @@ public final class DockPanelController: NSObject {
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
     }
 
+    // MARK: - Quit Key
+
+    private func bindQuitKey() {
+        coordinator.onEdgeDockQuitKey = { [weak self] in self?.quitPointedApp() ?? false }
+        coordinator.onEdgeDockInterrupted = { [weak self] in
+            guard let self else { return }
+            self.quitKey.interrupt()
+            self.publishQuitKey()
+        }
+    }
+
+    /// What the quit key would act on: the window under the pointer in the strip, or the app.
+    private var quitTarget: EdgeDockQuitKey.Target? {
+        guard coordinator.settings.dockShape == .dynamicIsland, !coordinator.isStageHidden, panel.isVisible,
+              !coordinator.isCursorIslandVisible, !coordinator.isHotkeysSuspended,
+              !coordinator.isDraggingDock, !interactionState.isDraggingAppIcon, !isMenuTracking
+        else { return nil }
+        if let window = windowStrip.activeHighlightedWindow() {
+            return .init(bundleID: window.item.bundleID, windowID: window.item.id)
+        }
+        guard let id = hoveredEdgeAppBundleID, id != Bundle.main.bundleIdentifier,
+              coordinator.runtimeInfo[id]?.isRunning == true
+        else { return nil }
+        return .init(bundleID: id, windowID: nil)
+    }
+
+    private func refreshQuitKey() {
+        let now = ProcessInfo.processInfo.systemUptime
+        quitKey.update(target: quitTarget, pointer: NSEvent.mouseLocation, now: now)
+        publishQuitKey()
+    }
+
+    private func publishQuitKey() {
+        quitKeyExpiry?.cancel()
+        quitKeyExpiry = nil
+        let now = ProcessInfo.processInfo.systemUptime
+        guard quitKey.armedTarget(now: now) != nil else {
+            coordinator.onEdgeDockQuitKeyChanged?(nil)
+            return
+        }
+        coordinator.onEdgeDockQuitKeyChanged?(coordinator.settings.quickQuitCode)
+        let work = DispatchWorkItem { [weak self] in self?.publishQuitKey() }
+        quitKeyExpiry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + EdgeDockQuitKey.attention + 0.02, execute: work)
+    }
+
+    private func quitPointedApp() -> Bool {
+        guard let target = quitKey.armedTarget(now: ProcessInfo.processInfo.systemUptime), target == quitTarget else { return false }
+        if let windowID = target.windowID {
+            windowStrip.closeWindow(id: windowID)
+            return true
+        }
+        windowStrip.hide(animated: true, force: true)
+        interactionState.quitFlashBundleID = target.bundleID
+        CursorIslandAudioFeedback.shared.playQuickQuit(
+            soundEnabled: coordinator.settings.cursorIslandSoundEffects,
+            hapticsEnabled: coordinator.settings.radialHapticsEnabled
+        )
+        coordinator.quitApp(bundleID: target.bundleID)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+            if self?.interactionState.quitFlashBundleID == target.bundleID { self?.interactionState.quitFlashBundleID = nil }
+        }
+        return true
+    }
+
+    // MARK: - Icon Drag
+
+    /// Whether a press at this point belongs to the Dock rather than to the window under it.
+    func containsDragSource(_ point: CGPoint) -> Bool {
+        guard coordinator.settings.dockShape == .dynamicIsland, !coordinator.isStageHidden, panel.isVisible else { return false }
+        return currentBackgroundFrame.contains(point) || windowStrip.containsPanelPoint(point)
+    }
+
+    /// Same early motion path the Cursor Dock uses, so the split preview keeps up with the hand.
+    func updateSplitDragIfNeeded() {
+        guard interactionState.isDraggingAppIcon else { return }
+        let point = NSEvent.mouseLocation
+        guard islandDragController.canTrackSplit(at: point, islandFrame: currentBackgroundFrame) else { return }
+        islandDragController.updateDrag(
+            mouseAppKit: point, islandFrameAppKit: currentBackgroundFrame, panelFrameAppKit: currentVisibleFrame
+        )
+    }
+
     private func processPointerLocation() {
+        defer { refreshQuitKey() }
         guard !coordinator.isStageHidden, panel.isVisible else {
             if interactionState.pointerInPanel != nil {
                 interactionState.pointerInPanel = nil

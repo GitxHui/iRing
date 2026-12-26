@@ -6,7 +6,7 @@ import SwiftUI
 // MARK: - Audio & Haptic Engine
 
 @MainActor
-private final class CursorIslandAudioFeedback {
+final class CursorIslandAudioFeedback {
     static let shared = CursorIslandAudioFeedback()
 
     private var lastHoverTickUptime: TimeInterval = 0

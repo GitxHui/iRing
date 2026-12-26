@@ -59,6 +59,22 @@ MainActor.assumeIsolated {
     expect(timely && delivered.isEmpty && resets == 1,
            "Stalled UI passes the key through without replaying it after recovery")
 
+    // With the ring open, its scrolls are taken without asking, so a busy moment cannot close it.
+    var ringResets = 0, scrolls = 0
+    let ring = TapRelay(route: { type, _ in type == .scrollWheel ? .consume : .observe }, reset: { ringResets += 1 }) { type, _, _ in
+        if type == .scrollWheel { scrolls += 1 }
+        return true
+    }
+    var allTaken = true
+    for _ in 0..<40 { allTaken = ring.receive(.scrollWheel, event) && allTaken }
+    _ = ring.receive(.mouseMoved, event)
+    Thread.sleep(forTimeInterval: 0.16)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+    let kept = scrolls
+    for _ in 0..<100 { allTaken = ring.receive(.scrollWheel, event) && allTaken }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+    expect(allTaken && kept == 40 && ringResets == 0, "Scrolling through a stall neither closes the ring nor leaks to the app below")
+
     for _ in 0..<100 { _ = relay.receive(.flagsChanged, event) }
     RunLoop.main.run(until: Date().addingTimeInterval(0.03))
     expect(delivered.isEmpty && resets == 2, "An overloaded input queue drops stale gestures and resets once")
@@ -143,28 +159,6 @@ do {
     expect(screen.contains(left) && left.maxX < settings.minX, "Permission guide flips left near the screen edge")
     let tight = DisplayGeometry.accessibilityGuideFrame(settings: screen, visible: screen, size: guideSize)
     expect(screen.contains(tight) && tight.maxX < screen.midX, "Full-screen Settings leaves the list exposed")
-
-    // Magnetic 4-edge normalized distance snap (standard + ultrawide + secondary display)
-    let ultrawide = DisplayGeometry.ScreenInfo(
-        id: "ultrawide",
-        frameAppKit: CGRect(x: 0, y: 0, width: 3440, height: 1440),
-        visibleFrameAppKit: CGRect(x: 0, y: 60, width: 3440, height: 1355),
-        primaryHeight: 1440
-    )
-    expect(
-        DisplayGeometry.nearestEdge(forQuartzPoint: CGPoint(x: 1720, y: 80), on: ultrawide) == .top
-            && DisplayGeometry.nearestEdge(forQuartzPoint: CGPoint(x: 1720, y: 1320), on: ultrawide) == .bottom
-            && DisplayGeometry.nearestEdge(forQuartzPoint: CGPoint(x: 180, y: 400), on: ultrawide) == .left
-            && DisplayGeometry.nearestEdge(forQuartzPoint: CGPoint(x: 3260, y: 400), on: ultrawide) == .right,
-        "nearestEdge snaps cleanly to top/bottom/left/right without ultrawide bias"
-    )
-    expect(
-        DisplayGeometry.nearestEdge(forQuartzPoint: CGPoint(x: -1460, y: 450), on: scrSecondary) == .left
-            && DisplayGeometry.nearestEdge(forQuartzPoint: CGPoint(x: -60, y: 450), on: scrSecondary) == .right
-            && DisplayGeometry.nearestEdge(forQuartzPoint: CGPoint(x: -756, y: 50), on: scrSecondary) == .top
-            && DisplayGeometry.nearestEdge(forQuartzPoint: CGPoint(x: -756, y: 940), on: scrSecondary) == .bottom,
-        "nearestEdge handles negative-X secondary display coordinates accurately"
-    )
 
     // Loop Radial Menu Sector Math & Edge Clamping
     let anchor = CGPoint(x: 500, y: 500)
@@ -4670,11 +4664,63 @@ do {
     )
     expect(drop(300, vis.maxY - 80).placement?.floats == true && drop(90, 500).placement?.floats == true, "Near an edge is not on it")
 
+    // The open Dock stops at the side of the screen, the hand goes on.
+    let wide = CGRect(x: vis.maxX - 620, y: 400, width: 620, height: 60)
+    let cornered = DisplayGeometry.islandDrop(of: wide, pointer: CGPoint(x: vis.maxX - 60, y: 430), on: screen, from: .top)
+    settings.islandPosition = cornered.edge
+    settings.islandPlacement = cornered.placement
+    expect(
+        cornered.placement?.floats == true && abs(frame(false).maxX - (vis.maxX - 8)) <= 1 && abs(frame(false).minY - 400) <= 1
+            && abs(frame(true).maxX - vis.maxX) <= 9,
+        "An open Dock pushed against the side shrinks into the corner, under the hand"
+    )
+
     settings.islandPosition = .top
     settings.islandPlacement = .defaultFloating
     let free = settings.islandCoversMenuBar
     settings.islandPlacement = nil
     expect(!free && settings.islandCoversMenuBar, "Only a Dock attached to the top may cover the menu bar")
+}
+
+// 13. Scrolling on the ring keeps its app
+do {
+    var lock = RingScrollLock()
+    let start = CGPoint(x: 400, y: 400)
+    let free = !lock.holds(pointer: start, now: 0)
+    lock.scrolled(at: start, now: 1)
+    let drift = (1...10).allSatisfy { lock.holds(pointer: CGPoint(x: 400 + CGFloat($0) * 6, y: 400), now: 1 + Double($0) * 0.02) }
+    let settled = lock.holds(pointer: CGPoint(x: 466, y: 400), now: 1.8)
+    let moved = !lock.holds(pointer: CGPoint(x: 490, y: 400), now: 1.9) && !lock.isLocked
+    expect(free && drift && settled && moved, "Two fingers cannot drag the ring to another app, moving on afterwards can")
+}
+
+// 14. The quit key on a Dock that is always there
+do {
+    typealias Key = EdgeDockQuitKey
+    let mail = Key.Target(bundleID: "mail", windowID: nil), notes = Key.Target(bundleID: "notes", windowID: nil)
+    var key = Key()
+    key.update(target: mail, pointer: CGPoint(x: 1, y: 1), now: 10)
+    let pointing = key.armedTarget(now: 11) == mail
+    key.update(target: mail, pointer: CGPoint(x: 1, y: 1), now: 12)
+    let resting = key.armedTarget(now: 13) == nil
+    key.update(target: mail, pointer: CGPoint(x: 2, y: 1), now: 14)
+    key.interrupt()
+    key.update(target: mail, pointer: CGPoint(x: 3, y: 1), now: 14.1)
+    let typing = key.armedTarget(now: 14.2) == nil
+    key.update(target: notes, pointer: CGPoint(x: 40, y: 1), now: 14.3)
+    let next = key.armedTarget(now: 14.4) == notes
+    key.update(target: nil, pointer: CGPoint(x: 90, y: 90), now: 14.5)
+    expect(pointing && next && key.armedTarget(now: 14.6) == nil, "The quit key follows the pointer from app to app")
+    expect(resting && typing, "A pointer left on the Dock never turns typing into quitting")
+}
+
+// 15. Going to a chosen window
+do {
+    let can = AXWindowController.canShowOnThisDesktop
+    expect(
+        can(true, false, 1) && can(false, true, 1) && can(false, false, 2) && !can(false, false, 1),
+        "On one display a window from another desktop is gone to, never pulled into a split"
+    )
 }
 
 print("\nResults: \(passed) passed, \(failed) failed.")

@@ -2298,8 +2298,10 @@ public final class AXWindowController {
             var matchedWindowNumber: CGWindowID? = nil
             var zRank = Int.max
             if !minimized && !onOtherDesktop && !frameQuartz.isEmpty {
-                var bestIdx: Int?
-                var bestScore = CGFloat.greatestFiniteMagnitude
+                // Windows of the same size on top of each other can only be told apart by number.
+                let number = windowNumber(of: win)
+                var bestIdx = number.flatMap { n in cgEntries.firstIndex { $0.windowNumber == n } }
+                var bestScore = bestIdx == nil ? CGFloat.greatestFiniteMagnitude : -1
                 for (cgIdx, entry) in cgEntries.enumerated() where !usedCGIndices.contains(cgIdx) {
                     let score = abs(entry.frame.origin.x - frameQuartz.origin.x)
                         + abs(entry.frame.origin.y - frameQuartz.origin.y)

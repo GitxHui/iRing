@@ -93,11 +93,13 @@ final class iRingAppDelegate: NSObject, NSApplicationDelegate {
         }
         loopRadialController = LoopRadialController(coordinator: coordinator)
         windowDragSnapController = WindowDragSnapController(coordinator: coordinator)
-        windowDragSnapController.isCursorDockPoint = { [weak self] point in
-            self?.cursorIslandController.containsDragSource(point) ?? false
+        windowDragSnapController.isDockPoint = { [weak self] point in
+            guard let self else { return false }
+            return self.cursorIslandController.containsDragSource(point) || self.dockController.containsDragSource(point)
         }
-        windowDragSnapController.onCursorDockMotion = { [weak self] in
+        windowDragSnapController.onDockMotion = { [weak self] in
             self?.cursorIslandController.updateSplitDragIfNeeded()
+            self?.dockController.updateSplitDragIfNeeded()
         }
         coordinator.onOnboardingTopBarShowcaseChanged = { [weak self] active in
             self?.windowDragSnapController.setOnboardingTopBarShowcase(active: active)

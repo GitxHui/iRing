@@ -400,6 +400,11 @@ public final class StageCoordinator: ObservableObject {
     public var onSplitFillBlocked: ((String) -> Void)?
     /// Opens the Cursor Dock on the empty side of a split: the open frame, its screen, and the app already placed.
     public var onSplitFillPickerRequested: ((CGRect, String, String?) -> Void)?
+    /// The key that quits the app under the pointer in the edge Dock, or `nil` while there is none to quit.
+    public var onEdgeDockQuitKeyChanged: ((Int?) -> Void)?
+    public var onEdgeDockQuitKey: (() -> Bool)?
+    /// A click or another key: the pointer is resting on the Dock, not pointing at an app to quit.
+    public var onEdgeDockInterrupted: (() -> Void)?
     public var onCursorIslandKeyEvent: ((Int, NSEvent.ModifierFlags) -> Bool)?
     public var onCursorIslandScrollEvent: ((_ rawDeltaX: CGFloat, _ rawDeltaY: CGFloat, _ precise: Bool, _ isDirectionInverted: Bool, _ isMomentum: Bool, _ isBegan: Bool, _ flags: NSEvent.ModifierFlags) -> Bool)?
     public var onOpenSettingsRequested: (() -> Void)?
@@ -1377,7 +1382,9 @@ public final class StageCoordinator: ObservableObject {
             isAccessibilityTrusted = AXWindowController.isAccessibilityTrusted(promptIfNeeded: false)
         }
         // Filling an open split slot comes first, for a chosen window as well as for a chosen app.
+        // A window that cannot come here is one to go to instead.
         if settings.splitAutoFillEnabled, isAccessibilityTrusted,
+           AXWindowController.canShowOnThisDesktop(win, pid: running.processIdentifier),
            let number = AXWindowController.windowNumber(of: win) {
             let screens = DisplayGeometry.allScreens()
             let mouse = NSEvent.mouseLocation
@@ -1411,11 +1418,35 @@ public final class StageCoordinator: ObservableObject {
         lastSwitchedBundleID = bundleID
         switchBounceTick &+= 1
 
-        AXWindowController.focusSpecificWindow(win, app: running)
+        focusWhereItIs(win, app: running)
         if let frame = AXWindowController.frame(of: win), frame.width > 1, frame.height > 1 {
             warpCursorToCenterIfNeeded(of: frame)
         }
         scheduleSave()
+    }
+
+    /// Focuses this very window, going to its desktop first when it is on another one.
+    private func focusWhereItIs(_ win: AXUIElement, app running: NSRunningApplication) {
+        let pid = running.processIdentifier
+        guard isAccessibilityTrusted, !AXWindowController.isMinimized(win), !AXWindowController.isOnVisibleSpace(win, pid: pid),
+              AXWindowController.goToDesktop(of: win, app: running)
+        else {
+            AXWindowController.focusSpecificWindow(win, app: running)
+            return
+        }
+        let generation = windowAlignGeneration
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            // Activating the app any earlier would hold macOS on this desktop. Once there it is safe, and
+            // makes sure this window is in front rather than another one the app has on that desktop.
+            let arrived = await self.waitUntil(1.2) {
+                self.windowAlignGeneration != generation || AXWindowController.isOnVisibleSpace(win, pid: pid)
+            }
+            guard self.windowAlignGeneration == generation else { return }
+            if !arrived { NSLog("[iRing] The desktop of pid \(pid)'s window did not come up, activating the app instead") }
+            self.switchInFlightUntil = ProcessInfo.processInfo.systemUptime + 0.35
+            AXWindowController.focusSpecificWindow(win, app: running)
+        }
     }
 
     @discardableResult
@@ -1493,7 +1524,7 @@ public final class StageCoordinator: ObservableObject {
         } else {
             AXWindowController.unminimizeIfNeeded(win)
             AXWindowController.setFrame(frameQuartz, of: win, pid: pid)
-            AXWindowController.focusSpecificWindow(win, app: running)
+            focusWhereItIs(win, app: running)
             scheduleFrameVerification(
                 pid: pid,
                 window: win,

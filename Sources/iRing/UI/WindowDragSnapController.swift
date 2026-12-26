@@ -62,8 +62,8 @@ private final class WindowDragOverlayPanel: NSPanel {
 public final class WindowDragSnapController {
     private let coordinator: StageCoordinator
     private let state = WindowDragSnapOverlayState()
-    var isCursorDockPoint: ((CGPoint) -> Bool)?
-    var onCursorDockMotion: (() -> Void)?
+    var isDockPoint: ((CGPoint) -> Bool)?
+    var onDockMotion: (() -> Void)?
 
     private let previewPanel: WindowDragOverlayPanel
     private let topBarPanel: WindowDragOverlayPanel
@@ -447,7 +447,7 @@ public final class WindowDragSnapController {
                                        clickCount: Int(event.getIntegerValueField(.mouseEventClickState)),
                                        decision: decision)
         case .leftMouseDragged:
-            if coordinator.isCursorIslandVisible { onCursorDockMotion?() }
+            onDockMotion?()
             handleLeftMouseDragged(quartzPoint: event.location)
         case .leftMouseUp:
             if !consumeSwallowNextLeftMouseUp() {
@@ -642,7 +642,7 @@ public final class WindowDragSnapController {
         let previousPlan = doubleClickPlan
         doubleClickPlan = nil
         // A Dock press cannot start a title-bar drag on the window underneath.
-        guard isCursorDockPoint?(ptAppKit) != true else { return false }
+        guard isDockPoint?(ptAppKit) != true else { return false }
         if clickCount <= 2,
            UserDefaults(suiteName: UserDefaults.globalDomain)?.string(forKey: "AppleActionOnDoubleClick") != "Minimize" {
             let screens = DisplayGeometry.allScreens()

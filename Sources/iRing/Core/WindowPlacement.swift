@@ -113,6 +113,56 @@ extension AXWindowController {
         return CGRect(dictionaryRepresentation: bounds)
     }
 
+    /// Whether a window can end up on the desktop that is showing. macOS only lets a window change
+    /// desktops by crossing to another display, so with one display it has to be here already.
+    public static func canShowOnThisDesktop(isOnVisibleSpace: Bool, isMinimized: Bool, displayCount: Int) -> Bool {
+        isOnVisibleSpace || isMinimized || displayCount > 1
+    }
+
+    static func canShowOnThisDesktop(_ window: AXUIElement, pid: pid_t) -> Bool {
+        canShowOnThisDesktop(
+            isOnVisibleSpace: isOnVisibleSpace(window, pid: pid),
+            isMinimized: isMinimized(window),
+            displayCount: NSScreen.screens.count
+        )
+    }
+
+    // MARK: - Going to a window on another desktop
+
+    private typealias ProcessForPIDFn = @convention(c) (pid_t, UnsafeMutablePointer<ProcessSerialNumber>) -> OSStatus
+    private typealias SetFrontFn = @convention(c) (UnsafeMutablePointer<ProcessSerialNumber>, CGWindowID, UInt32) -> CGError
+    private typealias PostRecordFn = @convention(c) (UnsafeMutablePointer<ProcessSerialNumber>, UnsafeMutablePointer<UInt8>) -> CGError
+    private static let processForPIDFn: ProcessForPIDFn? = symbol("GetProcessForPID")
+    private static let setFrontFn: SetFrontFn? = symbol("_SLPSSetFrontProcessWithOptions")
+    private static let postRecordFn: PostRecordFn? = symbol("SLPSPostEventRecordTo")
+
+    /// Brings an app forward by one particular window, so macOS goes to that window's desktop.
+    /// Activating the app is not enough: with another of its windows here, macOS stays put.
+    /// Returns `false` when the system does not offer this.
+    @MainActor
+    static func goToDesktop(of window: AXUIElement, app: NSRunningApplication) -> Bool {
+        guard let processForPIDFn, let setFrontFn, let postRecordFn, let number = windowNumber(of: window) else { return false }
+        if app.isHidden { app.unhide() }
+        var process = ProcessSerialNumber()
+        guard processForPIDFn(app.processIdentifier, &process) == noErr else { return false }
+        let userGenerated: UInt32 = 0x200
+        guard setFrontFn(&process, number, userGenerated) == .success else { return false }
+        // The press and release that make this one the key window.
+        for phase: UInt8 in [1, 2] {
+            var record = [UInt8](repeating: 0, count: 0xf8)
+            record[0x04] = 0xf8
+            record[0x08] = phase
+            record[0x3a] = 0x10
+            for i in 0x20..<0x30 { record[i] = 0xff }
+            withUnsafeBytes(of: number) { bytes in for i in 0..<4 { record[0x3c + i] = bytes[i] } }
+            _ = postRecordFn(&process, &record)
+        }
+        // Raising is what makes macOS change desktops. The steps above only choose the window.
+        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        raise(window)
+        return true
+    }
+
     // MARK: - Lookup
 
     /// The app's standard windows on every Space.

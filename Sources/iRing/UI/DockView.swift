@@ -244,38 +244,11 @@ public struct DockView: View {
                     .frame(width: bgWidth, height: bgHeight)
                     .transition(.opacity)
                 }
-
-                if coordinator.isDraggingDock, let previewEdge = coordinator.dragPreviewEdge {
-                    dockSnapPreviewBanner(edge: previewEdge)
-                        .frame(width: bgWidth, height: bgHeight)
-                        .clipShape(islandShape)
-                }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: rootAlignment)
         }
         .environment(\.colorScheme, isAppleGlassIsland ? systemColorScheme : .dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func dockSnapPreviewBanner(edge: DockEdgePosition) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: "pin.fill")
-                .font(.system(size: 10, weight: .semibold))
-            Text(L10n.t("松手固定到\(edge.label)", "Release to snap to \(edge.label)"))
-                .font(.system(size: 11, weight: .medium))
-                .lineLimit(1)
-        }
-        .foregroundStyle(isAppleGlassIsland ? Color.primary : Color.white)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(
-            Capsule()
-                .fill(.ultraThinMaterial)
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.75))
-        )
-        .shadow(color: Color.black.opacity(0.20), radius: 8, y: 2)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        .allowsHitTesting(false)
     }
 
     @ViewBuilder
@@ -845,7 +818,8 @@ public struct DockView: View {
             isSplitMode: coordinator.layoutMode == .split2,
             isLaunching: coordinator.launchingBundleIDs.contains(item.bundleIdentifier),
             isHovered: hoveredBundleID == item.bundleIdentifier,
-            isBeingDragged: interactionState.draggingBundleID == item.bundleIdentifier,
+            isBeingDragged: interactionState.draggingBundleID == item.bundleIdentifier
+                || interactionState.quitFlashBundleID == item.bundleIdentifier,
             isTransient: isTransient,
             isPinnedInIsland: isPinnedInIsland,
             isPinnedInRing: isPinnedInRing,
@@ -1824,21 +1798,29 @@ private final class DockDragNSView: NSView {
 
     private var dragStartMouseAppKit: NSPoint?
     private var hasStartedDrag = false
+    private var trackingMonitor: Any?
 
     override var mouseDownCanMoveWindow: Bool { false }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
+        stopTracking()
         dragStartMouseAppKit = NSEvent.mouseLocation
         hasStartedDrag = !requiresDragThreshold
         if hasStartedDrag {
             NSCursor.closedHand.set()
             onDragStart?()
         }
+        // The Dock swaps its small and open contents mid-drag, which can take this view away.
+        // Following the hand from here keeps the drag alive until the button is let go.
+        trackingMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { event in
+            if event.type == .leftMouseUp { self.finishDrag() } else { self.continueDrag() }
+            return event
+        }
     }
 
-    override func mouseDragged(with event: NSEvent) {
+    private func continueDrag() {
         guard let start = dragStartMouseAppKit else { return }
         let current = NSEvent.mouseLocation
         let dx = current.x - start.x
@@ -1852,7 +1834,9 @@ private final class DockDragNSView: NSView {
         onDragDeltaQuartz?(CGPoint(x: dx, y: dyQuartz))
     }
 
-    override func mouseUp(with event: NSEvent) {
+    private func finishDrag() {
+        stopTracking()
+        guard dragStartMouseAppKit != nil else { return }
         let didDrag = hasStartedDrag
         dragStartMouseAppKit = nil
         hasStartedDrag = false
@@ -1863,8 +1847,12 @@ private final class DockDragNSView: NSView {
             onTap?()
         }
     }
-}
 
+    private func stopTracking() {
+        if let trackingMonitor { NSEvent.removeMonitor(trackingMonitor) }
+        trackingMonitor = nil
+    }
+}
 
 /// Direct settings button drawn in the same circle language as the inline "+" button: a faint plate
 /// at rest that brightens on hover.

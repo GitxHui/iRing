@@ -132,6 +132,8 @@ package final class TapRelay: @unchecked Sendable {
         let route = route(type, event)
         guard route != .ignore, let copy = event.copy() else { return false }
         let motion = type == .mouseMoved || type == .leftMouseDragged || type == .otherMouseDragged || type == .rightMouseDragged
+        // A late position or scroll step is still true. Only a late press or key can leave a gesture stuck.
+        let survivesDelay = motion || type == .scrollWheel
         var coalesced = false
         let pending: Pending? = lock.withLock {
             guard !invalidated, !suspended else { return nil }
@@ -143,7 +145,7 @@ package final class TapRelay: @unchecked Sendable {
                 return nil
             }
             guard count < 64 else {
-                suspendUntilReset()
+                if survivesDelay { coalesced = true } else { suspendUntilReset() }
                 return nil
             }
             let pending = Pending(type, copy)
@@ -159,7 +161,7 @@ package final class TapRelay: @unchecked Sendable {
                 self.count -= 1
                 if self.tail === pending { self.tail = nil }
                 guard !self.invalidated, !self.suspended else { return false }
-                guard DispatchTime.now() < pending.enqueued + .milliseconds(120) else {
+                guard survivesDelay || DispatchTime.now() < pending.enqueued + .milliseconds(120) else {
                     self.suspendUntilReset()
                     return false
                 }
