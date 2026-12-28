@@ -3997,16 +3997,16 @@ do {
         "assets": []
       },
       {
-        "tag_name": "v0.1.0-beta.11",
-        "html_url": "https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.11",
+        "tag_name": "v0.1.0-beta.12",
+        "html_url": "https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.12",
         "draft": false,
         "prerelease": true,
         "published_at": "2026-12-04T11:00:00Z",
         "body": "## Release Notes\\n- Added Developer ID notarization & in-app update checker",
         "assets": [
-          {"name": "iRing-v0.1.0-beta.11-macOS-x86_64.dmg", "browser_download_url": "https://example.com/x86.dmg"},
-          {"name": "iRing-v0.1.0-beta.11-macOS-arm64.zip", "browser_download_url": "https://example.com/arm64.zip"},
-          {"name": "iRing-v0.1.0-beta.11-macOS-arm64.dmg", "browser_download_url": "https://example.com/arm64.dmg"}
+          {"name": "iRing-v0.1.0-beta.12-macOS-x86_64.dmg", "browser_download_url": "https://example.com/x86.dmg"},
+          {"name": "iRing-v0.1.0-beta.12-macOS-arm64.zip", "browser_download_url": "https://example.com/arm64.zip"},
+          {"name": "iRing-v0.1.0-beta.12-macOS-arm64.dmg", "browser_download_url": "https://example.com/arm64.dmg"}
         ]
       },
       {
@@ -4032,12 +4032,12 @@ do {
 
     let betaUpdate = AppUpdateChecker.parseLatestUpdate(
         from: releasesJSON,
-        currentVersion: "0.1.0-beta.10",
+        currentVersion: "0.1.0-beta.11",
         preferredArch: "arm64"
     )
     let betaSameVersion = AppUpdateChecker.parseLatestUpdate(
         from: releasesJSON,
-        currentVersion: "0.1.0-beta.11",
+        currentVersion: "0.1.0-beta.12",
         preferredArch: "arm64"
     )
     let stableIgnoresBeta = AppUpdateChecker.parseLatestUpdate(
@@ -4081,7 +4081,7 @@ do {
     let decodedDisabled = try JSONDecoder().decode(StageSettings.self, from: encodedDisabled)
     let legacyDecodedAuto = try JSONDecoder().decode(StageSettings.self, from: "{}".data(using: .utf8)!)
 
-    let parserOK = betaUpdate?.displayVersion == "0.1.0-beta.11"
+    let parserOK = betaUpdate?.displayVersion == "0.1.0-beta.12"
         && betaUpdate?.downloadURL.absoluteString == "https://example.com/arm64.dmg"
         && betaUpdate?.notesSummary == "Added Developer ID notarization & in-app update checker"
         && betaSameVersion == nil
