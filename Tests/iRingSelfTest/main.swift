@@ -1251,6 +1251,33 @@ do {
     )
     let otherWinRect = CGRect(x: -1600, y: 40, width: 700, height: 500)
     let sameWinRect = CGRect(x: 120, y: 80, width: 700, height: 500)
+    do {
+        let ext = DisplayGeometry.ScreenInfo(
+            id: "ext",
+            frameAppKit: CGRect(x: -1920, y: -98, width: 1920, height: 1080),
+            visibleFrameAppKit: CGRect(x: -1920, y: -98, width: 1920, height: 1050),
+            primaryHeight: 982, safeAreaTop: 0, notchWidth: 0
+        )
+        let screens = [switchMainScreen, ext]
+        typealias Snapshot = AXWindowController.OnScreenWindowSnapshot
+        let old = Snapshot(windowNumber: 10, pid: 42, layer: 0, frameQuartz: otherWinRect)
+        let moved = Snapshot(windowNumber: 11, pid: 42, layer: 0, frameQuartz: sameWinRect)
+        let behind = Snapshot(windowNumber: 12, pid: 42, layer: 0, frameQuartz: sameWinRect)
+        let panel = Snapshot(windowNumber: 13, pid: 42, layer: 3, frameQuartz: sameWinRect)
+        let another = Snapshot(windowNumber: 14, pid: 43, layer: 0, frameQuartz: sameWinRect)
+        let visible = [panel, old, another, moved, behind]
+        let local = AXWindowController.switchWindows(in: visible, on: switchMainScreen, screens: screens)
+        expect(local[42] == moved && local[43] == another,
+               "Loop and Dock prefer the invoking screen even when another display had focus")
+        expect(AXWindowController.switchWindows(in: visible, on: ext, screens: screens)[42] == old,
+               "Invoking on the other display chooses that display's window")
+        expect(AXWindowController.switchWindows(in: [behind, moved], on: switchMainScreen, screens: screens)[42] == behind,
+               "Frontmost window identity wins when two windows have identical frames")
+        expect(AXWindowController.switchWindows(in: [panel, moved], on: ext, screens: screens)[42] == moved,
+               "A window on another visible display wins over a floating panel")
+        expect(AXWindowController.switchWindows(in: [panel, another], on: switchMainScreen, screens: screens)[42] == nil,
+               "The previous Space's window is not reused when no normal window is visible")
+    }
     let pullPreserveAction = DisplayGeometry.resolveWindowSwitchAction(
         autoFitWindowOnSwitch: false,
         pullCrossScreenAppsToIsland: true,
@@ -2372,7 +2399,8 @@ do {
     // Legacy JSON without edgeIslandZones/cursorIslandZones migrates via DockAppZone.defaultZones(for:)
     let legacyJSON = "{\"dockShape\":\"dynamic_island\",\"islandAppSource\":\"pinned_only\",\"cursorIslandAppSource\":\"running_only\"}".data(using: .utf8)!
     let migrated = try JSONDecoder().decode(StageSettings.self, from: legacyJSON)
-    let legacyMigratedOK = migrated.edgeIslandZones == [.pinnedStopped, .pinnedRunning]
+    let legacyMigratedOK = migrated.edgeAppList == .shared && migrated.customEdgeAppIDs == nil
+        && migrated.edgeIslandZones == [.pinnedStopped, .pinnedRunning]
         && migrated.cursorIslandZones == [.pinnedRunning, .transientRunning]
 
     // Collapsed pill preserves running apps & notification badges even when Edge Island only shows .pinnedStopped
@@ -2409,6 +2437,109 @@ do {
             && collapsedPreservesRunning,
         "3-Zone Dock Builder composes ordered exclusive groups, applies presets, moves zones cleanly, migrates legacy JSON, and keeps collapsed badges"
     )
+}
+
+// Preview and live cursor Dock use the same split. Empty rows never occupy space.
+do {
+    let a = StageAppItem(bundleIdentifier: "test.a", displayName: "A", appPath: "/A.app")
+    let b = StageAppItem(bundleIdentifier: "test.b", displayName: "B", appPath: "/B.app")
+    let c = StageAppItem(bundleIdentifier: "test.c", displayName: "C", appPath: "/C.app")
+    let stopped = IslandZoneGroup(zone: .pinnedStopped, apps: [a])
+    let running = IslandZoneGroup(zone: .pinnedRunning, apps: [b])
+    let live = IslandZoneGroup(zone: .transientRunning, apps: [c])
+    let split = StageSettings.partitionCursorZoneGroups([stopped, running, live], layoutStyle: .dualRow)
+    expect(split.isDualRow && split.runningGroups == [running, live] && split.stoppedApps == [a],
+           "Cursor Dock places both running groups above stopped pins, regardless of zone order")
+    expect(!StageSettings.partitionCursorZoneGroups([stopped, running], layoutStyle: .singleRow).isDualRow
+           && !StageSettings.partitionCursorZoneGroups([stopped]).isDualRow
+           && !StageSettings.partitionCursorZoneGroups([running, live]).isDualRow
+           && !StageSettings.partitionCursorZoneGroups([]).isDualRow,
+           "Single-row, stopped-only, running-only and empty cursors do not create a blank second row")
+}
+
+MainActor.assumeIsolated {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("iring-edge-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = PersistenceStore(directoryURL: dir)
+    let coord = StageCoordinator(persistence: store)
+    func item(_ id: String) -> StageAppItem {
+        StageAppItem(bundleIdentifier: id, displayName: id, appPath: dir.path)
+    }
+    let a = item("test.a"), b = item("test.b"), c = item("test.c"), d = item("test.d")
+    coord.addApp(a, pinInIsland: true, pinInRing: false)
+    coord.addApp(b)
+    coord.addApp(c, pinInIsland: false, pinInRing: true)
+    coord.runningRegularApps = []
+    expect(coord.settings.edgeAppList == .shared && coord.displayedApps.map(\.id) == [a.id, b.id]
+           && coord.cursorIslandDisplayedApps == coord.displayedApps,
+           "Shared Docks include only Dock pins, never stopped Loop-only apps")
+    coord.setEdgeDockMode(.running)
+    expect(coord.settings.edgeDockMode == .running && coord.displayedApps.isEmpty,
+           "Running mode does not show stopped pins")
+    coord.setEdgeAppList(.customEdge)
+    expect(coord.settings.edgeDockMode == .running && coord.edgePinnedApps == coord.islandPinnedApps
+           && coord.displayedApps.isEmpty, "Custom starts from shared pins and retains the running filter")
+    coord.setPinState(for: a, inIsland: false)
+    coord.setPinState(for: c, inIsland: true, list: .customEdge)
+    coord.moveApp(fromBundleID: c.id, toBundleID: a.id, list: .customEdge)
+    coord.unpinFromIsland(bundleID: b.id, list: .customEdge)
+    coord.ignoreRunningApp(bundleID: d.id)
+    let imported = coord.applyImportedDockApps([d, c, d], replaceIslandList: false, list: .customEdge)
+    expect(imported.addedOrUpdated == 1 && coord.edgePinnedApps.map(\.id) == [c.id, a.id, d.id]
+           && coord.islandPinnedApps.map(\.id) == [b.id] && coord.ringPinnedApps.map(\.id) == [b.id, c.id]
+           && coord.settings.ignoredRunningBundleIDs.contains(d.id),
+           "Custom edge pinning, reordering, unpinning and importing preserve cursor pins, hidden apps and Loop")
+    coord.runningRegularApps = [a, b]
+    coord.runtimeInfo = [a.id: AppRuntimeInfo(isRunning: true), b.id: AppRuntimeInfo(isRunning: true)]
+    coord.activeBundleID = b.id
+    expect(coord.displayedApps.map(\.id) == [a.id] && coord.collapsedDisplayedApps.map(\.id) == [a.id],
+           "Custom running excludes unselected running apps, including the active app")
+    coord.setEdgeDockMode(.unlaunched)
+    expect(coord.displayedApps.map(\.id) == [c.id, d.id] && coord.collapsedDisplayedApps == coord.displayedApps
+           && coord.numberShortcutApps == coord.displayedApps && coord.settings.edgeAppList == .customEdge,
+           "Custom stopped filters keep order across preview, collapsed Dock and shortcuts")
+    coord.launchingBundleIDs = [c.id]
+    expect(coord.displayedApps.map(\.id) == [d.id], "Launching removes a selected app from stopped")
+    coord.setEdgeDockMode(.running)
+    expect(coord.displayedApps.map(\.id) == [c.id, a.id], "Launching adds a selected app in custom order")
+    coord.launchingBundleIDs = []
+    coord.setEdgeDockMode(.all)
+    expect(coord.displayedApps.map(\.id) == [c.id, a.id, d.id] && coord.collapsedDisplayedApps.map(\.id) == [a.id]
+           && coord.settings.edgeIslandZones == [.pinnedStopped, .pinnedRunning],
+           "Custom All preserves the previous custom format and ordering without unrelated live apps")
+    coord.setEdgeDockMode(.off)
+    coord.setEdgeDockMode(.unlaunched)
+    coord.saveImmediately()
+    let saved = StageCoordinator(persistence: store)
+    expect(saved.settings.edgeDockMode == .unlaunched && saved.settings.edgeAppList == .customEdge
+           && saved.edgePinnedApps.map(\.id) == [c.id, a.id, d.id],
+           "The custom source and filter persist independently through disabling and relaunch")
+    coord.setEdgeAppList(.shared)
+    expect(coord.settings.edgeDockMode == .unlaunched && coord.displayedApps.isEmpty,
+           "Stopped mode returns to shared pins without exposing custom or Loop-only apps")
+    coord.setEdgeDockMode(.running)
+    expect(coord.settings.edgeDockMode == .running && coord.displayedApps.map(\.id) == [b.id, a.id],
+           "Running mode restores shared running pins and transient apps")
+    coord.setEdgeDockMode(.off)
+    expect(coord.settings.edgeDockMode == .off, "Turning the edge Dock off retains both lists")
+    coord.setEdgeDockMode(.all)
+    coord.applyImportedDockApps([b], replaceIslandList: true)
+    coord.saveImmediately()
+    let loaded = StageCoordinator(persistence: store)
+    expect(loaded.settings.edgeDockMode == .all && loaded.edgePinnedApps.map(\.id) == [b.id],
+           "Switching back to shared follows the cursor list after relaunch")
+    loaded.setEdgeAppList(.customEdge)
+    expect(loaded.edgePinnedApps.map(\.id) == [c.id, a.id, d.id],
+           "A dormant custom list survives a shared Dock replacement and relaunch")
+    loaded.removeApp(bundleID: c.id)
+    loaded.unpinFromIsland(bundleID: a.id, list: .customEdge)
+    loaded.unpinFromIsland(bundleID: d.id, list: .customEdge)
+    loaded.setEdgeAppList(.shared)
+    loaded.setEdgeAppList(.customEdge)
+    loaded.saveImmediately()
+    let empty = StageCoordinator(persistence: store)
+    expect(empty.settings.edgeAppList == .customEdge && empty.settings.edgeDockMode == .all && empty.edgePinnedApps.isEmpty
+           && empty.apps.map(\.id) == [b.id], "An intentionally empty custom list stays empty across toggles and relaunch")
 }
 
 // 9. InputControlMode UI tab switching preserves simultaneous mouse + trackpad triggers & Island preset cursorIslandEnabled sync
@@ -3997,16 +4128,16 @@ do {
         "assets": []
       },
       {
-        "tag_name": "v0.1.0-beta.12",
-        "html_url": "https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.12",
+        "tag_name": "v0.1.0-beta.13",
+        "html_url": "https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.13",
         "draft": false,
         "prerelease": true,
         "published_at": "2026-12-04T11:00:00Z",
         "body": "## Release Notes\\n- Added Developer ID notarization & in-app update checker",
         "assets": [
-          {"name": "iRing-v0.1.0-beta.12-macOS-x86_64.dmg", "browser_download_url": "https://example.com/x86.dmg"},
-          {"name": "iRing-v0.1.0-beta.12-macOS-arm64.zip", "browser_download_url": "https://example.com/arm64.zip"},
-          {"name": "iRing-v0.1.0-beta.12-macOS-arm64.dmg", "browser_download_url": "https://example.com/arm64.dmg"}
+          {"name": "iRing-v0.1.0-beta.13-macOS-x86_64.dmg", "browser_download_url": "https://example.com/x86.dmg"},
+          {"name": "iRing-v0.1.0-beta.13-macOS-arm64.zip", "browser_download_url": "https://example.com/arm64.zip"},
+          {"name": "iRing-v0.1.0-beta.13-macOS-arm64.dmg", "browser_download_url": "https://example.com/arm64.dmg"}
         ]
       },
       {
@@ -4032,12 +4163,12 @@ do {
 
     let betaUpdate = AppUpdateChecker.parseLatestUpdate(
         from: releasesJSON,
-        currentVersion: "0.1.0-beta.11",
+        currentVersion: "0.1.0-beta.12",
         preferredArch: "arm64"
     )
     let betaSameVersion = AppUpdateChecker.parseLatestUpdate(
         from: releasesJSON,
-        currentVersion: "0.1.0-beta.12",
+        currentVersion: "0.1.0-beta.13",
         preferredArch: "arm64"
     )
     let stableIgnoresBeta = AppUpdateChecker.parseLatestUpdate(
@@ -4081,7 +4212,7 @@ do {
     let decodedDisabled = try JSONDecoder().decode(StageSettings.self, from: encodedDisabled)
     let legacyDecodedAuto = try JSONDecoder().decode(StageSettings.self, from: "{}".data(using: .utf8)!)
 
-    let parserOK = betaUpdate?.displayVersion == "0.1.0-beta.12"
+    let parserOK = betaUpdate?.displayVersion == "0.1.0-beta.13"
         && betaUpdate?.downloadURL.absoluteString == "https://example.com/arm64.dmg"
         && betaUpdate?.notesSummary == "Added Developer ID notarization & in-app update checker"
         && betaSameVersion == nil
@@ -4773,13 +4904,18 @@ do {
     expect(resting && typing, "A pointer left on the Dock never turns typing into quitting")
 }
 
-// 15. Going to a chosen window
+// 15. A split can bring a window here even on a single display.
 do {
+    let slot = CGRect(x: 756, y: 33, width: 756, height: 949)
+    let fits = AXWindowController.occupiesSplitSlot
+    expect(fits(slot, slot) && fits(slot.insetBy(dx: -25, dy: 0), slot), "Split landing accepts a small app size adjustment")
+    expect(!fits(slot.offsetBy(dx: -756, dy: 0), slot) && !fits(slot.insetBy(dx: -378, dy: 0), slot)
+           && !fits(.zero, slot), "A missed slot, a covering window and a missing frame do not count as split fills")
     let can = AXWindowController.canShowOnThisDesktop
-    expect(
-        can(true, false, 1) && can(false, true, 1) && can(false, false, 2) && !can(false, false, 1),
-        "On one display a window from another desktop is gone to, never pulled into a split"
-    )
+    expect(can(false, false, 1, true), "A remote window can preview a split on one display with Space transfer")
+    expect(!can(false, false, 1, false), "A single display without Space transfer cannot promise a remote split")
+    expect(can(true, false, 1, false) && can(false, true, 1, false) && can(false, false, 2, false),
+           "Local, minimized and cross-display split previews remain available")
 }
 
 print("\nResults: \(passed) passed, \(failed) failed.")

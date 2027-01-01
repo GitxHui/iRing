@@ -1,26 +1,89 @@
-MIT License
+iRing Community License 1.0
 
 Copyright (c) 2026 E-xhui
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+中文
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. 适用范围
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+本许可适用于随附本许可的 iRing 源码、应用程序、文档和配套资源（统称“软件”）。
+许可方为对相关内容拥有授权权利的著作权人。旧版本已授予的权利不受影响，详见 NOTICE。
+第三方组件适用各自的许可，Vortex 的许可见 Packages/Vortex/LICENSE。
 
----
+2. 免费使用和修改
 
-Third-Party Notices:
-- Vendored `Packages/Vortex` (1.0.6) is licensed under the MIT License by Paul Hudson (twostraws).
+在遵守本许可的前提下，许可方授予你全球范围、非独占、免许可费的权利，在著作权
+保护期内下载、安装、运行、复制、研究、编译和修改软件，用于个人用途、学习研究、
+非商业项目，或作为个人和组织的内部办公工具。企业可为员工统一部署。使用软件
+完成有偿工作无需另行授权。你可以 Fork 本项目并向原项目提交改进。
+
+3. 非商业分享
+
+你可以出于非商业目的免费分发软件的原版或修改版，包括源码和编译后的应用程序。
+分发时须附上本许可、NOTICE 和适用的第三方许可，保留原有版权声明，并使接收者
+在相同许可条件下获得其中的 iRing 部分。修改版须标明已修改，不得冒充官方版本。
+
+4. 商业授权
+
+除第 2 条允许的办公和内部使用外，利用软件或其任何部分进行商业开发、商业分发
+或其他商业利用，须事先获得许可方的书面授权。此要求同样适用于修改版和衍生作品。
+例如，销售或出租软件、换名或换包装后收费上架、捆绑在付费产品中分发、将代码
+集成到商业软件中，或向客户提供以软件功能为内容的付费服务，均须事先获得授权。
+不单独对 iRing 收费也不免除此要求。
+
+5. 权利保留与责任限制
+
+许可方保留未明确授予的权利。本许可不限制适用法律赋予你的不可排除的权利。
+在法律允许的最大范围内，软件按现状提供，不附带任何明示或默示的保证，作者及
+著作权人不对因使用或无法使用软件而产生的损失承担责任。
+
+中英文如有歧义，以中文为准。
+
+English
+
+1. Scope
+
+This license covers the iRing source code, application, documentation and
+assets distributed with it (the "Software"). The licensors are the copyright
+holders entitled to license the relevant material. Rights already granted
+for earlier releases remain in effect. See NOTICE. Third-party components
+retain their own licenses. See Packages/Vortex/LICENSE for Vortex.
+
+2. Free use and modification
+
+Subject to these terms, the licensors grant you a worldwide, non-exclusive,
+royalty-free license for the duration of copyright to download, install, run,
+copy, study, build and modify the Software for personal use, education,
+research, noncommercial projects and internal use as a productivity tool by
+individuals and organizations. Companies may deploy it to employees. Using
+it as a tool to do paid work requires no separate permission. You may fork
+the project and submit improvements upstream.
+
+3. Noncommercial sharing
+
+You may distribute original or modified copies, in source or binary form,
+free of charge for noncommercial purposes. Include this license, NOTICE and
+applicable third-party licenses, retain existing copyright notices and pass
+on the iRing portions under these same terms. Identify modified versions as
+modified and do not present them as official releases.
+
+4. Commercial authorization
+
+Except for the workplace and internal uses in section 2, commercial
+development, distribution or other commercial exploitation of the Software
+or any part of it requires prior written permission from the licensors.
+This also applies to modified versions and derivative works. Examples
+include selling or renting the Software, charging for a rebranded or
+repackaged app, bundling it with a paid product, integrating its code into
+commercial software, or charging customers for access to its functionality
+as a service. This applies even if there is no separate charge for iRing.
+
+5. Rights reserved and limitation of liability
+
+The licensors reserve all rights not expressly granted. This license does
+not limit rights that applicable law prevents you from waiving. To the
+fullest extent permitted by law, the Software is provided as is, without
+express or implied warranties. The authors and copyright holders are not
+liable for damages arising from use of or inability to use the Software.
+
+If the two language versions differ, the Chinese text governs.

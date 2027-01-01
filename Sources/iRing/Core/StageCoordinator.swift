@@ -96,8 +96,38 @@ public final class StageCoordinator: ObservableObject {
         return nil
     }
 
-    public func isPinnedInIsland(_ bundleID: String) -> Bool {
-        apps.first(where: { $0.bundleIdentifier == bundleID })?.pinInIsland ?? false
+    public func isPinnedInIsland(_ bundleID: String, list: DockAppList = .shared) -> Bool {
+        if list == .customEdge { return settings.customEdgeAppIDs?.contains(bundleID) == true }
+        return apps.first(where: { $0.bundleIdentifier == bundleID })?.pinInIsland ?? false
+    }
+
+    public func setEdgeDockMode(_ mode: EdgeDockMode) {
+        isStageHidden = false
+        guard mode != .off else {
+            setDockShape(.radialOnly)
+            return
+        }
+        setDockShape(.dynamicIsland)
+        updateSettings { $0.setEdgeFilter(mode) }
+    }
+
+    public func setEdgeAppList(_ list: DockAppList) {
+        guard list != settings.edgeAppList else { return }
+        let pins = islandPinnedApps
+        updateSettings {
+            let mode = $0.edgeDockMode
+            $0.edgeAppList = list
+            if list == .customEdge && $0.customEdgeAppIDs == nil {
+                $0.customEdgeAppIDs = pins.map(\.bundleIdentifier)
+            }
+            $0.setEdgeFilter(mode)
+        }
+    }
+
+    public var edgePinnedApps: [StageAppItem] {
+        guard settings.edgeAppList == .customEdge else { return islandPinnedApps }
+        let byID = Dictionary(apps.map { ($0.bundleIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
+        return (settings.customEdgeAppIDs ?? []).compactMap { byID[$0] }
     }
 
     public func isPinnedInRing(_ bundleID: String) -> Bool {
@@ -124,11 +154,22 @@ public final class StageCoordinator: ObservableObject {
         groups: [IslandZoneGroup],
         all: [StageAppItem]
     ) {
+        if settings.edgeAppList == .customEdge {
+            // Filtering never reorders the saved list or brings in unrelated running apps.
+            let pins = edgePinnedApps
+            let visible: [StageAppItem]
+            switch settings.edgeDockMode {
+            case .running: visible = pins.filter { isAppConsideredRunning($0.bundleIdentifier) }
+            case .unlaunched: visible = pins.filter { !isAppConsideredRunning($0.bundleIdentifier) }
+            case .all, .off: visible = pins
+            }
+            return (visible.isEmpty ? [] : [IslandZoneGroup(zone: .customEdge, apps: visible)], visible)
+        }
         let runningIDs = Set(
             (apps + runningRegularApps).map(\.bundleIdentifier).filter { isAppConsideredRunning($0) }
         )
         return StageSettings.composeIslandZoneGroups(
-            pinnedApps: apps,
+            pinnedApps: islandPinnedApps,
             runningRegularApps: runningRegularApps,
             runningBundleIDs: runningIDs,
             ignoredRunningBundleIDs: Set(settings.ignoredRunningBundleIDs),
@@ -160,7 +201,7 @@ public final class StageCoordinator: ObservableObject {
             (apps + runningRegularApps).map(\.bundleIdentifier).filter { isAppConsideredRunning($0) }
         )
         return StageSettings.composeIslandZoneGroups(
-            pinnedApps: apps,
+            pinnedApps: islandPinnedApps,
             runningRegularApps: runningRegularApps,
             runningBundleIDs: runningIDs,
             ignoredRunningBundleIDs: Set(settings.ignoredRunningBundleIDs),
@@ -187,6 +228,10 @@ public final class StageCoordinator: ObservableObject {
     public var collapsedDisplayedApps: [StageAppItem] {
         let all = displayedApps
         let runningInEdge = all.filter { isAppConsideredRunning($0.bundleIdentifier) }
+        // Never fill a custom Dock with unrelated live apps or the frontmost app.
+        if settings.edgeAppList == .customEdge {
+            return runningInEdge.isEmpty ? all : runningInEdge
+        }
         var base: [StageAppItem]
         if !runningInEdge.isEmpty {
             base = runningInEdge
@@ -195,7 +240,7 @@ public final class StageCoordinator: ObservableObject {
                 (apps + runningRegularApps).map(\.bundleIdentifier).filter { isAppConsideredRunning($0) }
             )
             let runningCombined = StageSettings.composeIslandZoneGroups(
-                pinnedApps: apps,
+                pinnedApps: islandPinnedApps,
                 runningRegularApps: runningRegularApps,
                 runningBundleIDs: runningIDs,
                 ignoredRunningBundleIDs: Set(settings.ignoredRunningBundleIDs),
@@ -616,7 +661,7 @@ public final class StageCoordinator: ObservableObject {
         let iconSz = CGFloat(settings.iconSize)
         let spacing = max(2, round(iconSz * 0.05))
         let pad = max(4, round(iconSz * 0.13))
-        let itemCount = CGFloat(max(1, displayedApps.count))
+        let itemCount = CGFloat(max(1, groups.reduce(0) { $0 + $1.apps.count }))
         let pillSpan = iconSz + 4
         let pitch = pillSpan + spacing
         let flare = min(12, max(9, round(iconSz * 0.25)))
@@ -674,10 +719,9 @@ public final class StageCoordinator: ObservableObject {
         updateGlassCornerRadius()
         syncDockFrame(animated: true)
         if target && settings.showNotificationBadges {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
-                guard let self, self.isDynamicIslandExpanded else { return }
-                self.refreshRuntimeInfo()
-            }
+            // Only request badges here. The normal runtime refresh already tracks apps and windows.
+            let runningIDs = runtimeInfo.compactMap { $0.value.isRunning ? $0.key : nil }
+            scheduleLaunchServicesBadgeRefresh(forBundleIDs: runningIDs, readAXDock: isAccessibilityTrusted)
         }
     }
 
@@ -720,6 +764,7 @@ public final class StageCoordinator: ObservableObject {
         bundleID: String,
         isCommandPressed: Bool,
         isOptionPressed: Bool = false,
+        preferredScreenID: String? = nil,
         sourceIconRectAppKit: CGRect? = nil
     ) {
         if isCommandPressed,
@@ -729,6 +774,7 @@ public final class StageCoordinator: ObservableObject {
         } else {
             switchToApp(
                 bundleID: bundleID,
+                preferredScreenID: preferredScreenID ?? pinnedScreenID,
                 forceAlignToDockScreen: isOptionPressed,
                 sourceIconRectAppKit: sourceIconRectAppKit
             )
@@ -805,6 +851,7 @@ public final class StageCoordinator: ObservableObject {
 
         let screens = DisplayGeometry.allScreens()
         let dockScreen = resolvedScreen()
+        // Use the invocation display without repinning the edge Dock.
         let activeScr: DisplayGeometry.ScreenInfo? = {
             let preferredOrTargetID = preferredScreenID ?? targetScreenID
             if let id = preferredOrTargetID,
@@ -820,13 +867,18 @@ public final class StageCoordinator: ObservableObject {
         var effectiveIsSplitLayout = isSplitLayout
         var autoFilledDivider: (screenID: String, dividerXQuartz: CGFloat)? = nil
 
+        // Decide split placement and window identity from the same Space snapshot.
+        let visibleWindows = isAccessibilityTrusted && !effectiveIsSplitLayout
+            ? AXWindowController.onScreenWindowSnapshots() : []
         let formedSplitSnapshots: [AXWindowController.OnScreenWindowSnapshot] = {
             guard effectiveOverrideFrame == nil,
                   !effectiveIsSplitLayout,
                   !forceAlignToDockScreen,
                   isAccessibilityTrusted,
                   let activeScr else { return [] }
-            return AXWindowController.detectFormedSplit(on: activeScr)
+            return AXWindowController.resolveFormedSplitWindowSnapshots(
+                in: visibleWindows, visibleFrameQuartz: activeScr.visibleFrameQuartz
+            )
         }()
 
         let targetRunningApp = AXWindowController.runningApp(bundleIdentifier: bundleID)
@@ -844,9 +896,11 @@ public final class StageCoordinator: ObservableObject {
             && settings.splitAutoFillEnabled && isAccessibilityTrusted && formedSplitSnapshots.isEmpty {
             let targetPID = targetRunningApp?.processIdentifier
             if let activeScr, let targetRunningApp,
-               let slot = AXWindowController.detectOpenComplementarySlot(on: activeScr),
+               let slot = AXWindowController.resolveOpenComplementarySlot(
+                   in: visibleWindows, visibleFrameQuartz: activeScr.visibleFrameQuartz
+               ),
                slot.anchor.pid == targetRunningApp.processIdentifier,
-               let anchorWindow = AXWindowController.window(for: slot.anchor.pid, matchingFrameQuartz: slot.anchor.frameQuartz) {
+               let anchorWindow = AXWindowController.windowForSwitch(pid: slot.anchor.pid, preferred: slot.anchor) {
                 // The chosen app is the split's own window: focus that one, not a window elsewhere.
                 AXWindowController.focusSpecificWindow(anchorWindow, app: targetRunningApp)
                 warpCursorToCenterIfNeeded(of: slot.anchor.frameQuartz)
@@ -854,7 +908,9 @@ public final class StageCoordinator: ObservableObject {
                 return
             }
             if let activeScr,
-               let openSlot = AXWindowController.detectOpenComplementarySlot(on: activeScr, targetAppPID: targetPID) {
+               let openSlot = AXWindowController.resolveOpenComplementarySlot(
+                   in: visibleWindows, visibleFrameQuartz: activeScr.visibleFrameQuartz, targetAppPID: targetPID
+               ) {
                 clearPairedSplitGroup()
                 effectiveOverrideFrame = openSlot.fillFrameQuartz
                 effectiveIsSplitLayout = true
@@ -863,11 +919,11 @@ public final class StageCoordinator: ObservableObject {
             }
         }
 
-        let matchedGroup = (autoFilledDivider == nil && !effectiveIsSplitLayout && !forceAlignToDockScreen && !shouldOpenNativelyOverFormedSplit)
+        var matchedGroup = (autoFilledDivider == nil && !effectiveIsSplitLayout && !forceAlignToDockScreen && !shouldOpenNativelyOverFormedSplit)
             ? validatedPairedSplitGroup(for: bundleID)
             : nil
 
-
+        var selection: (app: NSRunningApplication, window: AXUIElement)?
         var resolvedMoveFrame: CGRect? = nil
 
         // With an explicit destination, preAlignAndActivate resolves the actual
@@ -877,8 +933,15 @@ public final class StageCoordinator: ObservableObject {
                 && (!effectiveAutoFitOnSwitch || !settings.pullCrossScreenAppsToIsland)) || matchedGroup != nil) {
                 running.unhide()
             }
-            let win = isAccessibilityTrusted ? AXWindowController.primaryWindow(for: running.processIdentifier) : nil
-            let existingFrame = liveWindowFrameQuartz(for: running.processIdentifier, preferredWindow: win)
+            let pid = running.processIdentifier
+            let preferred = AXWindowController.switchWindows(in: visibleWindows, on: activeScr, screens: screens)[pid]
+            let win = isAccessibilityTrusted ? AXWindowController.windowForSwitch(pid: pid, preferred: preferred) : nil
+            if let win { selection = (running, win) }
+            if let group = matchedGroup, let win, let number = AXWindowController.windowNumber(of: win),
+               number != group.leftWindowNumber && number != group.rightWindowNumber {
+                matchedGroup = nil
+            }
+            let existingFrame = liveWindowFrameQuartz(for: pid, preferredWindow: win)
             let winScreenID = existingFrame.flatMap { DisplayGeometry.screen(containingQuartzRect: $0, screens: screens)?.id }
 
             // If a formed split already owns the active desktop, keep any background app's window
@@ -900,20 +963,19 @@ public final class StageCoordinator: ObservableObject {
                 pullCrossScreenAppsToIsland: settings.pullCrossScreenAppsToIsland,
                 existingFrameQuartz: existingFrame,
                 windowScreenID: winScreenID,
-                dockScreen: dockScreen,
+                dockScreen: activeScr,
                 hasExplicitOverrideFrame: effectiveOverrideFrame != nil,
                 forceAlignToDockScreen: forceAlignToDockScreen
             )
 
             switch switchAction {
             case .preserveExisting:
-                if let win {
-                    AXWindowController.unminimizeIfNeeded(win)
-                }
                 if let matchedGroup {
                     restoreSplitPartnerIfNeeded(for: item.bundleIdentifier, group: matchedGroup)
                 }
-                if shouldOpenNativelyOverFormedSplit && isAccessibilityTrusted && win == nil {
+                if let win {
+                    focusWhereItIs(win, app: running)
+                } else if shouldOpenNativelyOverFormedSplit && isAccessibilityTrusted {
                     let reopenCfg = NSWorkspace.OpenConfiguration()
                     reopenCfg.activates = true
                     reopenCfg.hidesOthers = false
@@ -983,7 +1045,7 @@ public final class StageCoordinator: ObservableObject {
             return
         }
 
-        let stage = effectiveOverrideFrame ?? resolvedMoveFrame ?? currentLockedStageFrameQuartz()
+        let stage = effectiveOverrideFrame ?? resolvedMoveFrame ?? stageFrame(on: activeScr)
         // Split / fill placements must align silently BEFORE activation in a single shot (no multi-frame AX resize lag or fullscreen flash).
         let shouldSmoothResize = (effectiveOverrideFrame == nil && resolvedMoveFrame != nil)
             && settings.smoothWindowTransitions
@@ -1000,10 +1062,11 @@ public final class StageCoordinator: ObservableObject {
             to: stage,
             generation: gen,
             smoothResize: shouldSmoothResize,
+            selection: selection,
             pendingSplitDivider: pendingSplitDivider,
             isSplitPlacement: effectiveIsSplitLayout && effectiveOverrideFrame != nil
         )
-        warpCursorToCenterIfNeeded(of: stage)
+        if !effectiveIsSplitLayout { warpCursorToCenterIfNeeded(of: stage) }
         scheduleSave()
     }
 
@@ -1040,6 +1103,9 @@ public final class StageCoordinator: ObservableObject {
         divider: (screenID: String, dividerXQuartz: CGFloat)? = nil
     ) {
         let pid = running.processIdentifier
+        let screens = DisplayGeometry.allScreens()
+        guard let target = DisplayGeometry.screen(containingQuartzRect: frame, screens: screens) else { return }
+        let desktop = AXWindowController.SplitDesktop(screenID: target.id)
         let fromCursorDock: Bool
         if #available(macOS 26, *) {
             fromCursorDock = isCursorIslandVisible
@@ -1048,60 +1114,72 @@ public final class StageCoordinator: ObservableObject {
         }
         let place: @MainActor () async -> Void = { [weak self] in
             guard let self else { return }
-            let isCurrent = { self.windowAlignGeneration == generation && self.isAccessibilityTrusted }
-            let isHere = { AXWindowController.isOnVisibleSpace(win, pid: pid) }
+            let isCurrent = {
+                self.windowAlignGeneration == generation && self.isAccessibilityTrusted
+                    && desktop.isCurrent
+            }
+            let isHere = { desktop.contains(win, pid: pid) }
+            let blocked: () -> Void = {
+                self.onSplitFillBlocked?(AppNames.displayName(of: running) ?? running.bundleIdentifier ?? "")
+            }
             guard isCurrent() else { return }
 
-            var leftFullScreen = false
-            if running.isHidden { running.unhide() }
             if AXWindowController.isFullScreen(win) {
                 AXWindowController.setFullScreen(false, of: win)
-                _ = await self.waitUntil(2.0) { !AXWindowController.isFullScreen(win) }
-                leftFullScreen = true
+                let exited = await self.waitUntil(2.0) { !AXWindowController.isFullScreen(win) || !isCurrent() }
+                guard isCurrent() else { return }
+                guard exited else { return blocked() }
             }
+
+            // AX position and size do not change Space membership. Move the window while it
+            // is still in the background, before unhiding or restoring it can switch desktops.
+            if !isHere() {
+                if let id = desktop.id, AXWindowController.requestDesktopMove(win, to: id) {
+                    _ = await self.waitUntil(0.8) { isHere() || !isCurrent() }
+                } else if let other = screens.first(where: { $0.id != target.id }),
+                          let original = AXWindowController.frame(of: win) {
+                    // Older systems can transfer by changing displays. Keep the original size.
+                    let source = DisplayGeometry.screen(containingQuartzRect: original, screens: screens)
+                    if source?.id == target.id {
+                        AXWindowController.setPosition(other.visibleFrameQuartz.origin, of: win)
+                        _ = await self.waitUntil(0.5) {
+                            AXWindowController.isOnVisibleSpace(win, pid: pid) || !isCurrent()
+                        }
+                        guard isCurrent() else { return }
+                    }
+                    AXWindowController.setPosition(target.visibleFrameQuartz.origin, of: win)
+                    _ = await self.waitUntil(0.7) { isHere() || !isCurrent() }
+                    if isCurrent(), !isHere() { AXWindowController.setPosition(original.origin, of: win) }
+                }
+                guard isCurrent() else { return }
+                guard isHere() else { return blocked() }
+            }
+            if running.isHidden { running.unhide() }
             AXWindowController.unminimizeIfNeeded(win)
             guard isCurrent() else { return }
-
-            let screens = DisplayGeometry.allScreens()
-            let target = DisplayGeometry.screen(containingQuartzRect: frame, screens: screens)
-            let source = AXWindowController.frame(of: win).flatMap { DisplayGeometry.screen(containingQuartzRect: $0, screens: screens) }
-            var arrived = isHere()
+            guard isHere() else { return blocked() }
             AXWindowController.setFrame(frame, of: win, pid: pid)
-            if !arrived, leftFullScreen || source?.id != target?.id {
-                // Crossing to another display puts a window on the desktop that display is showing.
-                arrived = await self.waitUntil(0.5, isHere)
-            }
-            if !arrived, isCurrent(), let detour = screens.first(where: { $0.id != target?.id }) {
-                // Same display, different desktop: go through the other display to land on this one.
-                let vis = detour.visibleFrameQuartz
-                AXWindowController.setFrame(
-                    CGRect(x: vis.minX + 40, y: vis.minY + 40, width: min(frame.width, vis.width - 80), height: min(frame.height, vis.height - 80)),
-                    of: win,
-                    pid: pid
-                )
-                _ = await self.waitUntil(0.7, isHere)
-                guard isCurrent() else { return }
-                AXWindowController.setFrame(frame, of: win, pid: pid)
-                arrived = await self.waitUntil(0.7) {
-                    isHere() && AXWindowController.frame(of: win)
-                        .flatMap { DisplayGeometry.screen(containingQuartzRect: $0, screens: screens)?.id } == target?.id
-                }
-            }
             if fromCursorDock { await Task.yield() }
-            guard isCurrent() else { return }
-            guard arrived else {
-                NSLog("[iRing] Split fill: window of pid \(pid) could not be brought to this desktop")
-                self.onSplitFillBlocked?(AppNames.displayName(of: running) ?? running.bundleIdentifier ?? "")
-                return
+            // A window can impose a minimum size. Verify that it actually occupies the slot.
+            let landed = await self.waitUntil(0.35) {
+                guard isCurrent() else { return true }
+                guard let actual = AXWindowController.frame(of: win),
+                      DisplayGeometry.screen(containingQuartzRect: actual, screens: screens)?.id == target.id
+                else { return false }
+                return AXWindowController.occupiesSplitSlot(actual, slot: frame)
             }
+            guard isCurrent() else { return }
+            guard landed, isHere() else { return blocked() }
 
             self.switchInFlightUntil = ProcessInfo.processInfo.systemUptime + 0.35
             AXWindowController.focusSpecificWindow(win, app: running)
+            self.warpCursorToCenterIfNeeded(of: frame)
             self.scheduleFrameVerification(
                 pid: pid,
                 window: win,
                 targetFrame: frame,
                 generation: generation,
+                splitDesktop: desktop,
                 delays: [0.08, 0.24, 0.45]
             )
             if let divider {
@@ -1125,13 +1203,15 @@ public final class StageCoordinator: ObservableObject {
               let open = AXWindowController.splitComplementFrame(of: frame, visibleFrameQuartz: screen.visibleFrameQuartz)
         else { return }
         let generation = windowAlignGeneration
+        let desktop = AXWindowController.SplitDesktop(screenID: screen.id)
+        let anchorPID = bundleID.flatMap { AXWindowController.runningApp(bundleIdentifier: $0)?.processIdentifier }
         Task { @MainActor [weak self] in
             guard let self else { return }
             // Some apps refuse the exact size, so match on where the window went rather than on its size.
             let landed = await self.waitUntil(3.0) {
-                self.windowAlignGeneration != generation
+                self.windowAlignGeneration != generation || !desktop.isCurrent
                     || AXWindowController.onScreenWindowSnapshots().contains {
-                        $0.layer == 0
+                        $0.layer == 0 && (anchorPID == nil || $0.pid == anchorPID)
                             && abs($0.frameQuartz.minX - frame.minX) <= 24
                             && abs($0.frameQuartz.minY - frame.minY) <= 24
                             && $0.frameQuartz.width <= frame.width + 160
@@ -1139,7 +1219,7 @@ public final class StageCoordinator: ObservableObject {
             }
             // Let the window finish coming forward before the picker appears.
             try? await Task.sleep(nanoseconds: 120_000_000)
-            guard landed, self.windowAlignGeneration == generation, !self.isAutoPausedForExcludedApp,
+            guard landed, desktop.isCurrent, self.windowAlignGeneration == generation, !self.isAutoPausedForExcludedApp,
                   !AXWindowController.isSplitSlotOccupied(open, in: AXWindowController.onScreenWindowSnapshots())
             else { return }
             self.onSplitFillPickerRequested?(open.integral, screen.id, bundleID)
@@ -1162,10 +1242,11 @@ public final class StageCoordinator: ObservableObject {
             // The same app again: use another of its windows and leave the one already placed alone.
             let screens = DisplayGeometry.allScreens()
             let screen = screens.first { $0.id == screenID }
-            let placed = AXWindowController.primaryWindow(for: running.processIdentifier).flatMap { AXWindowController.windowNumber(of: $0) }
+            let placed = AXWindowController.placedSplitWindow(beside: frame, bundleID: besideBundleID)
+                ?? AXWindowController.primaryWindow(for: running.processIdentifier).flatMap { AXWindowController.windowNumber(of: $0) }
             target = AXWindowController.windowForSplitFill(pid: running.processIdentifier, on: screen, excluding: placed)
             guard target != nil else {
-                running.activate()
+                onSplitFillBlocked?(AppNames.displayName(of: running) ?? bundleID)
                 return
             }
         }
@@ -1177,7 +1258,7 @@ public final class StageCoordinator: ObservableObject {
                 window: target,
                 fallbackFrameQuartz: nil,
                 frameQuartz: frame,
-                screenID: screenID,
+                screenID: nil,
                 isSplitLayout: true
             )
         } else {
@@ -1296,7 +1377,6 @@ public final class StageCoordinator: ObservableObject {
             let screen = DisplayGeometry.screen(containingQuartzRect: frameQuartz, screens: DisplayGeometry.allScreens())
             if let win = AXWindowController.windowForSplitFill(pid: pid, on: screen) ?? matched {
                 placeWindowInSplit(win, app: running, frame: frameQuartz, generation: gen)
-                warpCursorToCenterIfNeeded(of: frameQuartz)
             }
             return
         }
@@ -1382,9 +1462,7 @@ public final class StageCoordinator: ObservableObject {
             isAccessibilityTrusted = AXWindowController.isAccessibilityTrusted(promptIfNeeded: false)
         }
         // Filling an open split slot comes first, for a chosen window as well as for a chosen app.
-        // A window that cannot come here is one to go to instead.
         if settings.splitAutoFillEnabled, isAccessibilityTrusted,
-           AXWindowController.canShowOnThisDesktop(win, pid: running.processIdentifier),
            let number = AXWindowController.windowNumber(of: win) {
             let screens = DisplayGeometry.allScreens()
             let mouse = NSEvent.mouseLocation
@@ -1535,7 +1613,7 @@ public final class StageCoordinator: ObservableObject {
             clearPairedSplitGroup()
             onSnapOverlaysDismissRequested?()
         }
-        warpCursorToCenterIfNeeded(of: frameQuartz)
+        if !isSplitLayout { warpCursorToCenterIfNeeded(of: frameQuartz) }
         scheduleSave()
     }
 
@@ -1599,14 +1677,15 @@ public final class StageCoordinator: ObservableObject {
         let stage = scr.map { DisplayGeometry.fullStageFrameQuartz(on: $0, margin: 0) } ?? currentLockedStageFrameQuartz()
         let (leftFrame, rightFrame) = DisplayGeometry.splitFrames(forStage: stage, splitGap: 0)
 
-        preAlignAndActivate(item: rightItem, to: rightFrame, generation: gen)
+        preAlignAndActivate(item: rightItem, to: rightFrame, generation: gen, isSplitPlacement: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
             guard let self, self.windowAlignGeneration == gen, self.layoutMode == .split2 else { return }
             self.preAlignAndActivate(
                 item: leftItem,
                 to: leftFrame,
                 generation: gen,
-                pendingSplitDivider: scr.map { ($0.id, leftFrame.maxX) }
+                pendingSplitDivider: scr.map { ($0.id, leftFrame.maxX) },
+                isSplitPlacement: true
             )
         }
         scheduleSave()
@@ -1684,6 +1763,11 @@ public final class StageCoordinator: ObservableObject {
         scheduleSave()
     }
 
+    private func stageFrame(on screen: DisplayGeometry.ScreenInfo?) -> CGRect {
+        guard let screen, screen.id != pinnedScreenID else { return currentLockedStageFrameQuartz() }
+        return DisplayGeometry.fullStageFrameQuartz(on: screen, margin: CGFloat(settings.effectiveOuterMargin))
+    }
+
     /// Frame (Quartz) where the radial switcher would place an app on the given screen, without moving the Dock.
     public func radialTargetFrameQuartz(screenID: String?, layout: RadialLayoutTarget) -> CGRect? {
         let screens = DisplayGeometry.allScreens()
@@ -1695,9 +1779,7 @@ public final class StageCoordinator: ObservableObject {
         if layout.isSplitLayout {
             base = DisplayGeometry.fullStageFrameQuartz(on: scr, margin: 0)
         } else {
-            base = (scr.id == pinnedScreenID)
-                ? currentLockedStageFrameQuartz()
-                : DisplayGeometry.fullStageFrameQuartz(on: scr, margin: CGFloat(settings.effectiveOuterMargin))
+            base = stageFrame(on: scr)
         }
         return DisplayGeometry.radialLayoutFrameQuartz(
             layout,
@@ -1897,53 +1979,48 @@ public final class StageCoordinator: ObservableObject {
 
     // MARK: - Manual App List Management, Decoupled Pinning & Process Controls
 
-    public func addApp(_ item: StageAppItem, pinInIsland: Bool = true, pinInRing: Bool = true) {
-        guard !Self.excludedBundleIDs.contains(item.bundleIdentifier), (pinInIsland || pinInRing) else { return }
-        if let idx = apps.firstIndex(where: { $0.bundleIdentifier == item.bundleIdentifier }) {
-            if pinInIsland {
-                apps[idx].pinInIsland = true
-            }
-            if pinInRing {
-                apps[idx].pinInRing = true
-            }
-        } else {
-            var newItem = item
-            newItem.pinInIsland = pinInIsland
-            newItem.pinInRing = pinInRing
-            apps.append(newItem)
-        }
-        settings.ignoredRunningBundleIDs.removeAll { $0 == item.bundleIdentifier }
-        syncRingAppOrder()
-        refreshRuntimeInfo()
-        syncDockFrame(animated: true)
-        scheduleSave()
+    public func addApp(_ item: StageAppItem, pinInIsland: Bool = true, pinInRing: Bool = true, list: DockAppList = .shared) {
+        guard pinInIsland || pinInRing else { return }
+        setPinState(for: item, inIsland: pinInIsland ? true : nil, inRing: pinInRing ? true : nil, list: list)
     }
 
     public func setPinState(
         for item: StageAppItem,
         inIsland: Bool? = nil,
-        inRing: Bool? = nil
+        inRing: Bool? = nil,
+        list: DockAppList = .shared
     ) {
         guard !Self.excludedBundleIDs.contains(item.bundleIdentifier) else { return }
-        if let idx = apps.firstIndex(where: { $0.bundleIdentifier == item.bundleIdentifier }) {
-            var updated = apps[idx]
-            if let inIsland { updated.pinInIsland = inIsland }
-            if let inRing { updated.pinInRing = inRing }
-            if !updated.pinInIsland && !updated.pinInRing {
-                removeApp(bundleID: item.bundleIdentifier)
-                return
+        let id = item.bundleIdentifier
+        let index = apps.firstIndex { $0.bundleIdentifier == id }
+        var updated = index.map { apps[$0] } ?? item
+        if index == nil {
+            updated.pinInRing = false
+            updated.pinInIsland = false
+        }
+        if let inRing { updated.pinInRing = inRing }
+        if let inIsland {
+            if list == .customEdge {
+                if inIsland && !isPinnedInIsland(id, list: .customEdge) {
+                    settings.customEdgeAppIDs = (settings.customEdgeAppIDs ?? []) + [id]
+                } else if !inIsland {
+                    settings.customEdgeAppIDs?.removeAll { $0 == id }
+                }
+            } else {
+                updated.pinInIsland = inIsland
             }
-            apps[idx] = updated
-            settings.ignoredRunningBundleIDs.removeAll { $0 == item.bundleIdentifier }
+        }
+        if !updated.pinInIsland && !updated.pinInRing && !isPinnedInIsland(id, list: .customEdge) {
+            if index != nil { removeApp(bundleID: id) }
+            return
+        }
+        if let index {
+            apps[index] = updated
         } else {
-            let pinI = inIsland ?? false
-            let pinR = inRing ?? false
-            guard pinI || pinR else { return }
-            var newItem = item
-            newItem.pinInIsland = pinI
-            newItem.pinInRing = pinR
-            apps.append(newItem)
-            settings.ignoredRunningBundleIDs.removeAll { $0 == item.bundleIdentifier }
+            apps.append(updated)
+        }
+        if list == .shared {
+            settings.ignoredRunningBundleIDs.removeAll { $0 == id }
         }
         syncRingAppOrder()
         refreshRuntimeInfo()
@@ -1951,9 +2028,9 @@ public final class StageCoordinator: ObservableObject {
         scheduleSave()
     }
 
-    public func unpinFromIsland(bundleID: String) {
+    public func unpinFromIsland(bundleID: String, list: DockAppList = .shared) {
         guard let item = apps.first(where: { $0.bundleIdentifier == bundleID }) else { return }
-        setPinState(for: item, inIsland: false)
+        setPinState(for: item, inIsland: false, list: list)
     }
 
     public func ignoreRunningApp(bundleID: String) {
@@ -1991,7 +2068,7 @@ public final class StageCoordinator: ObservableObject {
     }
 
     @discardableResult
-    public func applyImportedDockApps(_ dockItems: [StageAppItem], replaceIslandList: Bool) -> DockImportResult {
+    public func applyImportedDockApps(_ dockItems: [StageAppItem], replaceIslandList: Bool, list: DockAppList = .shared) -> DockImportResult {
         var filteredDock: [StageAppItem] = []
         var seen: Set<String> = []
         for item in dockItems {
@@ -2011,7 +2088,23 @@ public final class StageCoordinator: ObservableObject {
         let existingRingOrder = ringAppOrder
         let addedOrUpdated: Int
 
-        if replaceIslandList {
+        if list == .customEdge {
+            var order = replaceIslandList ? [] : (settings.customEdgeAppIDs ?? [])
+            let initialCount = order.count
+            for var item in filteredDock where !order.contains(item.bundleIdentifier) {
+                order.append(item.bundleIdentifier)
+                if existingByID[item.bundleIdentifier] == nil {
+                    item.pinInIsland = false
+                    item.pinInRing = false
+                    apps.append(item)
+                }
+            }
+            settings.customEdgeAppIDs = order
+            addedOrUpdated = order.count - initialCount
+            if replaceIslandList {
+                apps.removeAll { !$0.pinInIsland && !$0.pinInRing && !order.contains($0.bundleIdentifier) }
+            }
+        } else if replaceIslandList {
             let dockIDs = Set(filteredDock.map(\.bundleIdentifier))
             var rebuilt: [StageAppItem] = []
             rebuilt.reserveCapacity(filteredDock.count + apps.count)
@@ -2021,7 +2114,8 @@ public final class StageCoordinator: ObservableObject {
                 item.pinInRing = existingByID[item.bundleIdentifier]?.pinInRing ?? false
                 rebuilt.append(item)
             }
-            for var oldItem in apps where !dockIDs.contains(oldItem.bundleIdentifier) && oldItem.pinInRing {
+            for var oldItem in apps where !dockIDs.contains(oldItem.bundleIdentifier)
+                && (oldItem.pinInRing || isPinnedInIsland(oldItem.bundleIdentifier, list: .customEdge)) {
                 oldItem.pinInIsland = false
                 rebuilt.append(oldItem)
             }
@@ -2059,9 +2153,9 @@ public final class StageCoordinator: ObservableObject {
     }
 
     @discardableResult
-    public func importSystemDockApps(replaceIslandList: Bool = false) -> DockImportResult {
+    public func importSystemDockApps(replaceIslandList: Bool = false, list: DockAppList = .shared) -> DockImportResult {
         let dockItems = discovery.scanSystemDockApps()
-        return applyImportedDockApps(dockItems, replaceIslandList: replaceIslandList)
+        return applyImportedDockApps(dockItems, replaceIslandList: replaceIslandList, list: list)
     }
 
     @discardableResult
@@ -2333,6 +2427,7 @@ public final class StageCoordinator: ObservableObject {
     }
 
     public func removeApp(bundleID: String) {
+        settings.customEdgeAppIDs?.removeAll { $0 == bundleID }
         apps.removeAll { $0.bundleIdentifier == bundleID }
         syncRingAppOrder()
         if activeBundleID == bundleID {
@@ -2373,8 +2468,18 @@ public final class StageCoordinator: ObservableObject {
         scheduleSave()
     }
 
-    public func moveApp(fromBundleID sourceID: String, toBundleID targetID: String) {
+    public func moveApp(fromBundleID sourceID: String, toBundleID targetID: String, list: DockAppList = .shared) {
         guard sourceID != targetID else { return }
+        if list == .customEdge {
+            guard var order = settings.customEdgeAppIDs,
+                  let from = order.firstIndex(of: sourceID),
+                  let to = order.firstIndex(of: targetID) else { return }
+            order.remove(at: from)
+            order.insert(sourceID, at: to)
+            settings.customEdgeAppIDs = order
+            scheduleSave()
+            return
+        }
 
         // Dragging a transient running app onto a pinned Island app automatically pins it to the Island.
         if !isPinnedInIsland(sourceID),
@@ -2593,16 +2698,19 @@ public final class StageCoordinator: ObservableObject {
         to frame: CGRect,
         generation: UInt64? = nil,
         smoothResize: Bool = false,
+        selection: (app: NSRunningApplication, window: AXUIElement)? = nil,
         pendingSplitDivider: (screenID: String, dividerXQuartz: CGFloat)? = nil,
         isSplitPlacement: Bool = false
     ) {
         let gen = generation ?? windowAlignGeneration
-        if let running = AXWindowController.runningApp(bundleIdentifier: item.bundleIdentifier) {
+        let splitScreen = isSplitPlacement
+            ? DisplayGeometry.screen(containingQuartzRect: frame, screens: DisplayGeometry.allScreens()) : nil
+        let splitDesktop = splitScreen.map { AXWindowController.SplitDesktop(screenID: $0.id) }
+        guard !isSplitPlacement || splitDesktop != nil else { return }
+        if let running = selection?.app ?? AXWindowController.runningApp(bundleIdentifier: item.bundleIdentifier) {
             if isSplitPlacement, isAccessibilityTrusted,
-               let win = AXWindowController.windowForSplitFill(
-                   pid: running.processIdentifier,
-                   on: DisplayGeometry.screen(containingQuartzRect: frame, screens: DisplayGeometry.allScreens())
-               ) {
+               let win = AXWindowController.windowForSplitFill(pid: running.processIdentifier, on: splitScreen)
+                    ?? AXWindowController.primaryWindow(for: running.processIdentifier) {
                 placeWindowInSplit(
                     win,
                     app: running,
@@ -2613,11 +2721,11 @@ public final class StageCoordinator: ObservableObject {
                 return
             }
             let wasHidden = running.isHidden
-            if wasHidden {
+            if wasHidden && !isSplitPlacement {
                 running.unhide()
             }
             if isAccessibilityTrusted {
-                if let win = AXWindowController.primaryWindow(for: running.processIdentifier) {
+                if !isSplitPlacement, let win = selection?.window ?? AXWindowController.primaryWindow(for: running.processIdentifier) {
                     applyAndVerifyFrame(
                         item: item,
                         running: running,
@@ -2635,7 +2743,7 @@ public final class StageCoordinator: ObservableObject {
                     // App is running with no primary window (e.g., closed with Cmd+W): reopen via NSWorkspace
                     // and poll until the newly created window appears, then align and notify split divider.
                     let cfg = NSWorkspace.OpenConfiguration()
-                    cfg.activates = true
+                    cfg.activates = !isSplitPlacement
                     cfg.hidesOthers = false
                     NSWorkspace.shared.openApplication(at: item.appURL, configuration: cfg) { [weak self] _, _ in
                         Task { @MainActor in
@@ -2646,7 +2754,7 @@ public final class StageCoordinator: ObservableObject {
                                 pidHint: running.processIdentifier,
                                 targetFrame: frame,
                                 pendingSplitDivider: pendingSplitDivider,
-                                isSplitPlacement: isSplitPlacement
+                                splitDesktop: splitDesktop
                             )
                         }
                     }
@@ -2665,7 +2773,7 @@ public final class StageCoordinator: ObservableObject {
             item: item,
             targetFrame: frame,
             pendingSplitDivider: pendingSplitDivider,
-            isSplitPlacement: isSplitPlacement
+            splitDesktop: splitDesktop
         )
     }
 
@@ -2680,9 +2788,9 @@ public final class StageCoordinator: ObservableObject {
     ) {
         let wasMinimized = !AXWindowController.isFullScreen(win) && AXWindowController.isMinimized(win)
         let needsExtendedVerify = wasHidden || wasMinimized
-        if smoothResize && !wasMinimized && !AXWindowController.isFullScreen(win) {
-            AXWindowController.unminimizeIfNeeded(win)
-            AXWindowController.activateApplication(running, window: win, appURL: item.appURL)
+        if smoothResize && !wasMinimized && !AXWindowController.isFullScreen(win)
+            && AXWindowController.isOnVisibleSpace(win, pid: running.processIdentifier) {
+            AXWindowController.focusSpecificWindow(win, app: running)
             let pid = running.processIdentifier
             let animDuration = max(0.14, settings.ringAnimationSpeed.previewFrameDuration)
             frameAnimator.animate(
@@ -2714,32 +2822,15 @@ public final class StageCoordinator: ObservableObject {
             AXWindowController.setFrame(frame, of: win, pid: running.processIdentifier)
         }
         // 2. Atomically raise & activate
-        AXWindowController.activateApplication(running, window: win, appURL: item.appURL)
+        AXWindowController.focusSpecificWindow(win, app: running)
 
         // 3. Post-activation confirmations for cross-display, hidden/minimized unhide, or Electron/Chromium windows
         let pid = running.processIdentifier
         let delays = needsExtendedVerify ? [0.06, 0.16, 0.34, 0.55] : [0.06, 0.18, 0.38]
-        for delay in delays {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                guard let self = self,
-                      self.windowAlignGeneration == generation,
-                      self.isAccessibilityTrusted,
-                      self.activeBundleID == item.bundleIdentifier,
-                      let currentWin = AXWindowController.primaryWindow(for: pid),
-                      !AXWindowController.isFullScreen(currentWin)
-                else { return }
-                if let currentF = AXWindowController.frame(of: currentWin) {
-                    let d = abs(currentF.origin.x - frame.origin.x)
-                        + abs(currentF.origin.y - frame.origin.y)
-                        + abs(currentF.width - frame.width)
-                        + abs(currentF.height - frame.height)
-                    if d > 4.0 {
-                        AXWindowController.setFrame(frame, of: currentWin, pid: pid)
-                        AXWindowController.raise(currentWin)
-                    }
-                }
-            }
-        }
+        scheduleFrameVerification(
+            pid: pid, window: win, targetFrame: frame, generation: generation,
+            activeBundleID: item.bundleIdentifier, delays: delays
+        )
     }
 
     private func scheduleFrameVerification(
@@ -2747,6 +2838,8 @@ public final class StageCoordinator: ObservableObject {
         window targetWindow: AXUIElement? = nil,
         targetFrame: CGRect,
         generation: UInt64,
+        activeBundleID: String? = nil,
+        splitDesktop: AXWindowController.SplitDesktop? = nil,
         delays: [TimeInterval] = [0.08, 0.22]
     ) {
         let rounded = targetFrame.integral
@@ -2755,9 +2848,13 @@ public final class StageCoordinator: ObservableObject {
                 guard let self,
                       self.windowAlignGeneration == generation,
                       self.isAccessibilityTrusted,
+                      activeBundleID == nil || self.activeBundleID == activeBundleID,
                       let currentWin = targetWindow ?? AXWindowController.primaryWindow(for: pid),
                       !AXWindowController.isFullScreen(currentWin)
                 else { return }
+                if let splitDesktop {
+                    guard splitDesktop.isCurrent, splitDesktop.contains(currentWin, pid: pid) else { return }
+                }
                 if let currentF = AXWindowController.frame(of: currentWin) {
                     let d = abs(currentF.origin.x - rounded.origin.x)
                         + abs(currentF.origin.y - rounded.origin.y)
@@ -2838,11 +2935,11 @@ public final class StageCoordinator: ObservableObject {
         item: StageAppItem,
         targetFrame: CGRect,
         pendingSplitDivider: (screenID: String, dividerXQuartz: CGFloat)? = nil,
-        isSplitPlacement: Bool = false
+        splitDesktop: AXWindowController.SplitDesktop?
     ) {
         launchingBundleIDs.insert(item.bundleIdentifier)
         let config = NSWorkspace.OpenConfiguration()
-        config.activates = true
+        config.activates = splitDesktop == nil
 
         NSWorkspace.shared.openApplication(at: item.appURL, configuration: config) { [weak self] app, error in
             Task { @MainActor in
@@ -2859,7 +2956,7 @@ public final class StageCoordinator: ObservableObject {
                     pidHint: pid,
                     targetFrame: targetFrame,
                     pendingSplitDivider: pendingSplitDivider,
-                    isSplitPlacement: isSplitPlacement
+                    splitDesktop: splitDesktop
                 )
                 self.launchingBundleIDs.remove(item.bundleIdentifier)
                 self.refreshRuntimeInfo()
@@ -2873,7 +2970,7 @@ public final class StageCoordinator: ObservableObject {
         pidHint: pid_t?,
         targetFrame: CGRect,
         pendingSplitDivider: (screenID: String, dividerXQuartz: CGFloat)? = nil,
-        isSplitPlacement: Bool = false
+        splitDesktop: AXWindowController.SplitDesktop?
     ) async {
         guard generation == windowAlignGeneration, isAccessibilityTrusted else { return }
         for idx in 0..<70 {
@@ -2884,8 +2981,9 @@ public final class StageCoordinator: ObservableObject {
             guard generation == windowAlignGeneration, isAccessibilityTrusted else { return }
             let running = AXWindowController.runningApp(bundleIdentifier: bundleID)
             let pid = running?.processIdentifier ?? pidHint
-            if isSplitPlacement, let running,
-               let win = AXWindowController.primaryWindow(for: running.processIdentifier) {
+            if let splitDesktop {
+                guard splitDesktop.isCurrent else { return }
+                guard let running, let win = AXWindowController.primaryWindow(for: running.processIdentifier) else { continue }
                 placeWindowInSplit(
                     win,
                     app: running,
@@ -3298,6 +3396,10 @@ public final class StageCoordinator: ObservableObject {
                 $0.existsOnDisk && !Self.excludedBundleIDs.contains($0.bundleIdentifier)
             }
             self.apps = filtered
+            if let order = settings.customEdgeAppIDs {
+                var remaining = Set(filtered.map(\.bundleIdentifier))
+                settings.customEdgeAppIDs = order.filter { remaining.remove($0) != nil }
+            }
             self.ringAppOrder = saved.ringAppOrder
             self.syncRingAppOrder()
             self.appUsageCounts = saved.appUsageCounts

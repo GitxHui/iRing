@@ -132,6 +132,8 @@ private final class IslandDragOverlayPanel: NSPanel {
 public final class IslandDragSplitController {
     private let coordinator: StageCoordinator
     private let interactionState: DockInteractionState
+    private let isEdgeDock: Bool
+    private var appList: DockAppList { isEdgeDock ? coordinator.settings.edgeAppList : .shared }
     private let state = IslandDragOverlayState()
 
     private let previewPanel: IslandDragOverlayPanel
@@ -166,7 +168,8 @@ public final class IslandDragSplitController {
     private let unpinPanelSize = CGSize(width: 82, height: 82)
     private let poofPanelSide: CGFloat = 240
 
-    public init(coordinator: StageCoordinator, interactionState: DockInteractionState) {
+    public init(coordinator: StageCoordinator, interactionState: DockInteractionState, isEdgeDock: Bool) {
+        self.isEdgeDock = isEdgeDock
         self.coordinator = coordinator
         self.interactionState = interactionState
 
@@ -233,7 +236,7 @@ public final class IslandDragSplitController {
 
         let icon = coordinator.discovery.icon(for: item)
         let isSingleWindowDrag = (targetWindow != nil)
-        let canUnpin = !isSingleWindowDrag && coordinator.isPinnedInIsland(item.bundleIdentifier)
+        let canUnpin = !isSingleWindowDrag && coordinator.isPinnedInIsland(item.bundleIdentifier, list: appList)
         let canQuit = !isSingleWindowDrag && (
             coordinator.runtimeInfo[item.bundleIdentifier]?.isRunning == true
                 || AXWindowController.runningApp(bundleIdentifier: item.bundleIdentifier) != nil
@@ -440,7 +443,7 @@ public final class IslandDragSplitController {
             IslandDragAudioFeedback.shared.playUnpinConfirm(soundEnabled: !coordinator.settings.isMuted, hapticsEnabled: coordinator.settings.radialHapticsEnabled)
             showUnpinPoofEffect(atAppKitPoint: unpinCenterAppKit, item: item, icon: savedIcon, action: .unpin)
             withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
-                coordinator.unpinFromIsland(bundleID: item.bundleIdentifier)
+                coordinator.unpinFromIsland(bundleID: item.bundleIdentifier, list: appList)
             }
             interactionState.draggingBundleID = nil
             onCommitAction?(.unpin)
@@ -530,11 +533,11 @@ public final class IslandDragSplitController {
 
         guard let targetID = bestTargetID else { return }
         lastReorderUptime = now
-        let wasTransient = !coordinator.isPinnedInIsland(draggingBundleID)
+        let wasTransient = !coordinator.isPinnedInIsland(draggingBundleID, list: appList)
         withAnimation(.spring(response: 0.25, dampingFraction: 0.80)) {
-            coordinator.moveApp(fromBundleID: draggingBundleID, toBundleID: targetID)
+            coordinator.moveApp(fromBundleID: draggingBundleID, toBundleID: targetID, list: appList)
         }
-        if wasTransient && coordinator.isPinnedInIsland(draggingBundleID) {
+        if wasTransient && coordinator.isPinnedInIsland(draggingBundleID, list: appList) {
             state.canUnpinDraggedItem = true
         }
         if coordinator.settings.radialHapticsEnabled {

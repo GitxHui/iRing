@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import ObjectiveC
 
 /// Finds an app's windows wherever they are, including on desktops (Spaces) that are not showing.
 ///
@@ -65,20 +66,91 @@ extension AXWindowController {
     private static let windowSpacesFn: WindowSpacesFn? = symbol("CGSCopySpacesForWindows")
     private static let displaySpacesFn: DisplaySpacesFn? = symbol("CGSCopyManagedDisplaySpaces")
 
-    /// Whether the window belongs to a Space that is showing, or `nil` if the system does not say.
-    /// Unlike the on-screen window list, this is right for hidden windows and during animations.
-    private static func belongsToVisibleSpace(_ number: CGWindowID) -> Bool? {
-        guard let connectionFn, let windowSpacesFn, let displaySpacesFn else { return nil }
-        let connection = connectionFn()
-        let allSpaces: Int32 = 7
-        guard let displays = displaySpacesFn(connection)?.takeRetainedValue() as? [[String: Any]],
-              let spaces = windowSpacesFn(connection, allSpaces, [NSNumber(value: number)] as CFArray)?
-                  .takeRetainedValue() as? [NSNumber],
-              !spaces.isEmpty
+    private static func displaySpaces() -> [[String: Any]]? {
+        guard let connectionFn, let displaySpacesFn else { return nil }
+        return displaySpacesFn(connectionFn())?.takeRetainedValue() as? [[String: Any]]
+    }
+
+    private static func spaces(of number: CGWindowID) -> [NSNumber]? {
+        guard let connectionFn, let windowSpacesFn,
+              let ids = windowSpacesFn(connectionFn(), 7, [NSNumber(value: number)] as CFArray)?
+                  .takeRetainedValue() as? [NSNumber], !ids.isEmpty
         else { return nil }
+        return ids
+    }
+
+    private static func belongsToVisibleSpace(_ number: CGWindowID) -> Bool? {
+        guard let displays = displaySpaces(), let ids = spaces(of: number) else { return nil }
         let visible = displays.compactMap { ($0["Current Space"] as? [String: Any])?["ManagedSpaceID"] as? NSNumber }
         guard !visible.isEmpty else { return nil }
-        return spaces.contains(where: visible.contains)
+        return ids.contains(where: visible.contains)
+    }
+
+    /// Keep the initiating desktop through picker collection, application launch and delayed retries.
+    public struct SplitDesktop: Sendable {
+        let screenID: String
+        let id: UInt64?
+
+        public init(screenID: String) {
+            self.screenID = screenID
+            id = currentDesktopID(on: screenID)
+        }
+
+        public var isCurrent: Bool { currentDesktopID(on: screenID) == id }
+
+        func contains(_ window: AXUIElement, pid: pid_t) -> Bool {
+            guard let id, let number = windowNumber(of: window) else {
+                return isOnVisibleSpace(window, pid: pid)
+            }
+            return spaces(of: number)?.contains(NSNumber(value: id)) == true
+        }
+    }
+
+    /// The display under the pointer and the display receiving a split can be different.
+    public static func currentDesktopID(on screenID: String) -> UInt64? {
+        guard let displays = displaySpaces(), let displayID = UInt32(screenID),
+              let uuid = CGDisplayCreateUUIDFromDisplayID(displayID)?.takeRetainedValue()
+        else { return nil }
+        let identifier = CFUUIDCreateString(nil, uuid) as String
+        let display = displays.first { ($0["Display Identifier"] as? String)?.caseInsensitiveCompare(identifier) == .orderedSame }
+            ?? (displays.count == 1 ? displays.first : nil)
+        guard let current = display?["Current Space"] as? [String: Any],
+              current["type"] as? Int == 0,
+              let id = current["ManagedSpaceID"] as? NSNumber, id.uint64Value > 0
+        else { return nil }
+        return id.uint64Value
+    }
+
+    // SkyLight moves a single window asynchronously. Require the known ObjC signatures and
+    // check the window's real Space again after dispatch before touching its geometry.
+    private static let moveToDesktop: ((CGWindowID, UInt64) -> Bool)? = {
+        let make = NSSelectorFromString("initWithWindows:spaceID:")
+        let perform = NSSelectorFromString("performWithWMBridgeDelegate")
+        guard let cls = NSClassFromString("SLSBridgedMoveWindowsToManagedSpaceOperation"),
+              let initializer = class_getInstanceMethod(cls, make),
+              let operation = class_getInstanceMethod(cls, perform),
+              method_getTypeEncoding(initializer).map({ String(cString: $0) }) == "@32@0:8@16Q24",
+              method_getTypeEncoding(operation).map({ String(cString: $0) }) == "v16@0:8"
+        else { return nil }
+        typealias Init = @convention(c) (Unmanaged<AnyObject>, Selector, NSArray, UInt64) -> Unmanaged<AnyObject>?
+        typealias Perform = @convention(c) (AnyObject, Selector) -> Void
+        let create = unsafeBitCast(method_getImplementation(initializer), to: Init.self)
+        let invoke = unsafeBitCast(method_getImplementation(operation), to: Perform.self)
+        return { number, desktopID in
+            guard let raw = class_createInstance(cls, 0),
+                  let request = create(.passRetained(raw as AnyObject), make, [NSNumber(value: number)], desktopID)?
+                      .takeRetainedValue()
+            else { return false }
+            invoke(request, perform)
+            return true
+        }
+    }()
+
+    @MainActor
+    static func requestDesktopMove(_ window: AXUIElement, to desktopID: UInt64) -> Bool {
+        guard let number = windowNumber(of: window), let ids = spaces(of: number),
+              ids.count == 1, ids[0].uint64Value != desktopID else { return false }
+        return moveToDesktop?(number, desktopID) == true
     }
 
     private static func symbol<T>(_ name: String) -> T? {
@@ -113,18 +185,15 @@ extension AXWindowController {
         return CGRect(dictionaryRepresentation: bounds)
     }
 
-    /// Whether a window can end up on the desktop that is showing. macOS only lets a window change
-    /// desktops by crossing to another display, so with one display it has to be here already.
-    public static func canShowOnThisDesktop(isOnVisibleSpace: Bool, isMinimized: Bool, displayCount: Int) -> Bool {
-        isOnVisibleSpace || isMinimized || displayCount > 1
+    /// Preview availability only. Placement always checks actual arrival.
+    public static func canShowOnThisDesktop(
+        isOnVisibleSpace: Bool, isMinimized: Bool, displayCount: Int, supportsDesktopMove: Bool
+    ) -> Bool {
+        isOnVisibleSpace || isMinimized || supportsDesktopMove || displayCount > 1
     }
 
-    static func canShowOnThisDesktop(_ window: AXUIElement, pid: pid_t) -> Bool {
-        canShowOnThisDesktop(
-            isOnVisibleSpace: isOnVisibleSpace(window, pid: pid),
-            isMinimized: isMinimized(window),
-            displayCount: NSScreen.screens.count
-        )
+    public static var supportsDesktopMove: Bool {
+        moveToDesktop != nil && windowSpacesFn != nil && displaySpacesFn != nil && getWindowFn != nil
     }
 
     // MARK: - Going to a window on another desktop
@@ -239,7 +308,11 @@ extension AXWindowController {
         on screen: DisplayGeometry.ScreenInfo?,
         excluding excluded: CGWindowID? = nil
     ) -> AXUIElement? {
-        let windows = standardWindowsOnAllSpaces(for: pid).filter { excluded == nil || windowNumber(of: $0) != excluded }
+        let known = standardWindowsOnAllSpaces(for: pid)
+        var windows = known.filter { excluded == nil || windowNumber(of: $0) != excluded }
+        if windows.isEmpty, excluded != nil {
+            windows = windowsOnOtherDesktops(for: pid, known: known).filter { windowNumber(of: $0) != excluded }
+        }
         guard windows.count > 1 else { return windows.first }
         let focused = copyElementAttribute(applicationElement(for: pid), kAXFocusedWindowAttribute as CFString)
         let screens = DisplayGeometry.allScreens()
@@ -330,6 +403,15 @@ extension AXWindowController {
             if spansWidth || spansHeight { return true }
         }
         return false
+    }
+
+    /// A panel that did not move, or a frame still covering both halves, is not a filled slot.
+    public static func occupiesSplitSlot(_ actual: CGRect, slot: CGRect) -> Bool {
+        guard !actual.isEmpty, !slot.isEmpty else { return false }
+        let overlap = actual.intersection(slot)
+        guard !overlap.isNull else { return false }
+        let area = overlap.width * overlap.height
+        return area >= 0.7 * actual.width * actual.height && area >= 0.7 * slot.width * slot.height
     }
 
     /// The front window of `bundleID` that sits next to the empty side of a split.

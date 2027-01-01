@@ -172,45 +172,6 @@ public struct SettingsView: View {
 
     // MARK: - Tab 2: Dynamic Island & Cursor Island
 
-    private var edgeIslandSegmentBinding: Binding<EdgeIslandSegment> {
-        Binding(
-            get: {
-                let s = coordinator.settings
-                let zones = StageSettings.sanitizedZones(s.edgeIslandZones)
-                guard s.dockShape != .radialOnly, !zones.isEmpty else { return .off }
-                if zones == [.pinnedStopped] {
-                    return .unlaunched
-                }
-                return zones.contains(.pinnedStopped) ? .all : .running
-            },
-            set: { seg in
-                coordinator.isStageHidden = false
-                switch seg {
-                case .off:
-                    coordinator.setDockShape(.radialOnly)
-                case .unlaunched:
-                    coordinator.setDockShape(.dynamicIsland)
-                    coordinator.updateSettings {
-                        $0.edgeIslandZones = [.pinnedStopped]
-                        $0.syncLegacyIslandSourcesFromZones()
-                    }
-                case .running:
-                    coordinator.setDockShape(.dynamicIsland)
-                    coordinator.updateSettings {
-                        $0.edgeIslandZones = [.pinnedRunning, .transientRunning]
-                        $0.syncLegacyIslandSourcesFromZones()
-                    }
-                case .all:
-                    coordinator.setDockShape(.dynamicIsland)
-                    coordinator.updateSettings {
-                        $0.edgeIslandZones = [.pinnedStopped, .pinnedRunning, .transientRunning]
-                        $0.syncLegacyIslandSourcesFromZones()
-                    }
-                }
-            }
-        )
-    }
-
     private var cursorIslandSegmentBinding: Binding<CursorIslandSegment> {
         Binding(
             get: {
@@ -240,14 +201,72 @@ public struct SettingsView: View {
         )
     }
 
+    private func dockTitle(_ title: String, detail: String, symbol: String) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var edgeDockControls: some View {
+        let title = dockTitle(
+            L10n.t("边缘 Dock", "Edge Dock"),
+            detail: L10n.t("拖到任意位置固定", "Drag anywhere to pin"),
+            symbol: "dock.rectangle"
+        )
+        let picker = Picker(L10n.t("边缘 Dock", "Edge Dock"), selection: Binding(
+            get: { coordinator.settings.edgeDockMode },
+            set: { coordinator.setEdgeDockMode($0) }
+        )) {
+            ForEach(EdgeDockMode.allCases, id: \.self) { mode in
+                Text(mode.label).tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .fixedSize()
+
+        return ViewThatFits(in: .horizontal) {
+            HStack {
+                title.fixedSize()
+                Spacer(minLength: 8)
+                picker
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                title
+                picker
+            }
+        }
+    }
+
+    private var cursorLayoutDetail: String {
+        let rows = StageSettings.partitionCursorZoneGroups(coordinator.cursorIslandZoneGroups)
+        if rows.isDualRow { return L10n.t("上排运行中，下排未启动", "Running above, stopped below") }
+        if !coordinator.settings.cursorIslandZones.contains(.pinnedStopped) {
+            return L10n.t("选「全部」可显示两行", "Select All for two rows")
+        }
+        return L10n.t("只有一类应用时显示一行", "One group uses one row")
+    }
+
     @ViewBuilder
     private var dynamicIslandSections: some View {
         let hasEdgeIsland = (coordinator.settings.dockShape == .dynamicIsland)
         let showsAppearanceControls = hasEdgeIsland || coordinator.settings.cursorIslandEnabled
 
-        Section(L10n.t("显示方式", "Visibility")) {
+        Section {
             HStack {
-                Text(L10n.t("光标 Dock", "Cursor Dock"))
+                dockTitle(
+                    L10n.t("光标 Dock", "Cursor Dock"),
+                    detail: L10n.t("在鼠标指针处唤出", "Opens at the pointer"),
+                    symbol: "cursorarrow.motionlines"
+                )
                 Spacer()
                 Picker(L10n.t("光标 Dock", "Cursor Dock"), selection: cursorIslandSegmentBinding) {
                     ForEach(CursorIslandSegment.allCases) { seg in
@@ -256,52 +275,51 @@ public struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 260)
+                .controlSize(.small)
+                .fixedSize()
             }
 
-            HStack {
-                Text(L10n.t("边缘 Dock", "Edge Dock"))
-                Spacer()
-                Picker(L10n.t("边缘 Dock", "Edge Dock"), selection: edgeIslandSegmentBinding) {
-                    ForEach(EdgeIslandSegment.allCases) { seg in
-                        Text(seg.label).tag(seg)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 260)
-            }
-
-            if coordinator.settings.cursorIslandEnabled
-                && (coordinator.settings.cursorIslandZones.contains(.pinnedStopped) || coordinator.settings.isSplitIslandsPreset) {
-                HStack {
-                    Text(L10n.t("图标布局", "Icon Layout"))
-                    Spacer()
-                    Picker(
-                        L10n.t("图标布局", "Icon Layout"),
-                        selection: Binding(
-                            get: { coordinator.settings.floatingIslandLayoutStyle },
-                            set: { style in
-                                coordinator.updateSettings { $0.floatingIslandLayoutStyle = style }
+            if coordinator.settings.cursorIslandEnabled {
+                if coordinator.settings.cursorIslandZones.contains(.pinnedStopped) || coordinator.settings.isSplitIslandsPreset {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L10n.t("图标布局", "Icon Layout"))
+                            if coordinator.settings.floatingIslandLayoutStyle == .dualRow {
+                                Text(cursorLayoutDetail).font(.caption).foregroundStyle(.secondary)
                             }
-                        )
-                    ) {
-                        ForEach(FloatingIslandLayoutStyle.allCases) { style in
-                            Text(style.label).tag(style)
                         }
+                        Spacer()
+                        Picker(
+                            L10n.t("图标布局", "Icon Layout"),
+                            selection: Binding(
+                                get: { coordinator.settings.floatingIslandLayoutStyle },
+                                set: { style in coordinator.updateSettings { $0.floatingIslandLayoutStyle = style } }
+                            )
+                        ) {
+                            ForEach(FloatingIslandLayoutStyle.allCases) { style in
+                                Text(style.label).tag(style)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .fixedSize()
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 260)
                 }
+
+                DockAppsEditor(coordinator: coordinator, isEdge: false)
+            }
+        }
+
+        Section {
+            edgeDockControls
+            if hasEdgeIsland {
+                DockAppsEditor(coordinator: coordinator, isEdge: true)
             }
         }
 
         if showsAppearanceControls {
-            // One live preview for the apps, the theme and the clarity right below it.
-            Section(L10n.t("应用与外观", "Apps & Appearance")) {
-                IslandsVisualAppsEditor(coordinator: coordinator)
-
+            Section {
                 IslandThemeCardRow(
                     selectedTheme: coordinator.settings.dynamicIslandTheme,
                     onSelect: { theme in
@@ -1685,14 +1703,7 @@ private struct LiquidGlassClarityRow: View {
     }
 }
 
-private enum EdgeIslandSegment: String, CaseIterable, Identifiable {
-    case off
-    case unlaunched
-    case running
-    case all
-
-    var id: String { rawValue }
-
+private extension EdgeDockMode {
     var label: String {
         switch self {
         case .off: return L10n.t("关闭", "Off")
@@ -1703,7 +1714,7 @@ private enum EdgeIslandSegment: String, CaseIterable, Identifiable {
     }
 }
 
-    private enum CursorIslandSegment: String, CaseIterable, Identifiable {
+private enum CursorIslandSegment: String, CaseIterable, Identifiable {
     case off
     case running
     case all

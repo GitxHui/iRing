@@ -33,7 +33,9 @@ fi
 
 echo "==> Packaging $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
-mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
+mkdir -p "$MACOS_DIR" "$RESOURCES_DIR/Packages/Vortex"
+cp LICENSE NOTICE "$RESOURCES_DIR/"
+cp Packages/Vortex/LICENSE "$RESOURCES_DIR/Packages/Vortex/"
 
 cp "$BIN_PATH" "$MACOS_DIR/$APP_NAME"
 chmod +x "$MACOS_DIR/$APP_NAME"

@@ -11,6 +11,8 @@ public final class DockInteractionState: ObservableObject {
     @Published public var draggingBundleID: String? = nil
     @Published public var quitFlashBundleID: String? = nil
     public var isDraggingAppIcon: Bool { draggingBundleID != nil }
+    // Keep the tray layout stable while the shell springs open and closed.
+    var expandedSize: CGSize = .zero
     public var cellCentersInPanel: [String: CGPoint] = [:]
     public init() {}
 }
@@ -123,6 +125,7 @@ public final class DockPanelController: NSObject {
 
     // 120Hz Apple Spring Physics state (AppKit coordinates)
     private var springDisplayLink: CADisplayLink?
+    private var lastSpringTimestamp: CFTimeInterval?
     private var springMidX: CGFloat = 0
     private var springMidY: CGFloat = 0
     private var springW: CGFloat = 64
@@ -169,7 +172,7 @@ public final class DockPanelController: NSObject {
 
         let initialRect = NSRect(x: 16, y: 200, width: coordinator.settings.dockWidth, height: 480)
         self.panel = StageDockPanel(contentRect: initialRect)
-        self.islandDragController = IslandDragSplitController(coordinator: coordinator, interactionState: interactionState)
+        self.islandDragController = IslandDragSplitController(coordinator: coordinator, interactionState: interactionState, isEdgeDock: true)
         self.windowStrip = IslandWindowStripController(coordinator: coordinator)
         super.init()
 
@@ -522,6 +525,15 @@ public final class DockPanelController: NSObject {
         let edge = coordinator.settings.islandPosition
         let screenID = coordinator.pinnedScreenID
         let desiredProgress: CGFloat = (coordinator.isDynamicIslandExpanded || coordinator.settings.dynamicIslandPinned) ? 1.0 : 0.0
+        if desiredProgress == 1 {
+            interactionState.expandedSize = rounded.size
+        } else if interactionState.expandedSize == .zero, coordinator.settings.dockShape == .dynamicIsland,
+                  let screen = coordinator.resolvedScreen() {
+            interactionState.expandedSize = DisplayGeometry.dynamicIslandFramesQuartz(
+                on: screen, settings: coordinator.settings, expanded: true,
+                desiredExpandedWidth: coordinator.estimatedDockLength()
+            ).island.integral.size
+        }
         let speed = coordinator.settings.islandAnimationSpeed
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 
@@ -640,6 +652,10 @@ public final class DockPanelController: NSObject {
 
         if springDisplayLink == nil, let view = panel.contentView {
             let link = view.displayLink(target: self, selector: #selector(handleSpringDisplayLink(_:)))
+            if let screen = panel.screen, screen.maximumFramesPerSecond > 0 {
+                let fps = Float(screen.maximumFramesPerSecond)
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, fps), maximum: fps, preferred: fps)
+            }
             link.add(to: .main, forMode: .common)
             springDisplayLink = link
         }
@@ -648,10 +664,23 @@ public final class DockPanelController: NSObject {
     private func stopSpringDisplayLink() {
         springDisplayLink?.invalidate()
         springDisplayLink = nil
+        lastSpringTimestamp = nil
+    }
+
+    /// Keep a stationary pointer aligned as the Dock grows. Derive from the last screen
+    /// position so skipped subpixel updates cannot accumulate into a drift.
+    private var lastPointerOnScreen: CGPoint = .zero
+
+    private func updateLocalPointer(in frame: CGRect) {
+        let local = CGPoint(x: lastPointerOnScreen.x - frame.minX, y: frame.maxY - lastPointerOnScreen.y)
+        if let previous = interactionState.pointerInPanel,
+           hypot(previous.x - local.x, previous.y - local.y) <= 0.6 { return }
+        interactionState.pointerInPanel = local
     }
 
     /// Ends canvas mode: the panel snaps back to exactly the island frame (one resize).
     private func settleCanvas(to frame: CGRect) {
+        if interactionState.pointerInPanel != nil { updateLocalPointer(in: frame) }
         let wasCanvas = canvasRect != nil
         canvasRect = nil
         visibleIslandFrame = frame
@@ -726,9 +755,11 @@ public final class DockPanelController: NSObject {
     }
 
     @objc private func handleSpringDisplayLink(_ link: CADisplayLink) {
-        let rawDt = link.targetTimestamp - link.timestamp
+        // Accumulate actual elapsed display time, including refreshes missed by the main thread.
+        let rawDt = link.targetTimestamp - (lastSpringTimestamp ?? link.timestamp)
+        lastSpringTimestamp = link.targetTimestamp
         let dt = CGFloat(min(1.0 / 30.0, max(1.0 / 240.0, rawDt > 0 ? rawDt : (1.0 / 60.0))))
-        let subSteps = 2
+        let subSteps = max(2, Int(ceil(dt * 240)))
         let subDt = dt / CGFloat(subSteps)
         let horizontalMajor = !coordinator.settings.islandPosition.isVertical
         let xOmega = horizontalMajor ? majorOmega : minorOmega
@@ -763,6 +794,7 @@ public final class DockPanelController: NSObject {
         }
 
         let nextRect = CGRect(x: originX, y: originY, width: clampedW, height: clampedH)
+        if interactionState.pointerInPanel != nil { updateLocalPointer(in: nextRect) }
         visibleIslandFrame = nextRect
 
         // Resize the window only when the island would leave the current canvas
@@ -793,7 +825,8 @@ public final class DockPanelController: NSObject {
         let velMag = abs(velMidX) + abs(velMidY) + abs(velW) + abs(velH) + abs(velProgress) * 100.0
         let progErr = abs(springProgress - targetProgress)
 
-        if distErr < 0.35 && progErr < 0.004 && velMag < 1.0 {
+        // Once the motion is subpixel, avoid redrawing the entire tray for the spring tail.
+        if distErr < 0.35 && progErr < 0.004 && velMag < 15.0 {
             let finalRect = CGRect(
                 x: targetMidX - targetW / 2.0,
                 y: targetMidY - targetH / 2.0,
@@ -1087,17 +1120,8 @@ public final class DockPanelController: NSObject {
             : inPanel
 
         if inPanel && !inStripVisual {
-            let localPoint = CGPoint(
-                x: mouseAppKit.x - frame.minX,
-                y: frame.maxY - mouseAppKit.y
-            )
-            if let existing = interactionState.pointerInPanel {
-                if hypot(existing.x - localPoint.x, existing.y - localPoint.y) > 0.6 {
-                    interactionState.pointerInPanel = localPoint
-                }
-            } else {
-                interactionState.pointerInPanel = localPoint
-            }
+            lastPointerOnScreen = mouseAppKit
+            updateLocalPointer(in: frame)
             hoverExitWorkItem?.cancel()
             hoverExitWorkItem = nil
             coordinator.setDockPointerHovering(true)

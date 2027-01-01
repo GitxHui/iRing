@@ -16,17 +16,17 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.12/iRing-v0.1.0-beta.12-macOS-arm64.dmg"><img src="docs/media/btn-download-zh.svg" alt="下载 macOS Beta（.dmg）" /></a>
+  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.13/iRing-v0.1.0-beta.13-macOS-arm64.dmg"><img src="docs/media/btn-download-zh.svg" alt="下载 macOS Beta（.dmg）" /></a>
   <br />
-  <a href="https://gitxhui.github.io/iRing/?lang=zh">官网</a> | <a href="#下载与安装">Homebrew</a> | <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.12/iRing-v0.1.0-beta.12-macOS-arm64.zip">ZIP</a><br />
-  <sub>免费公测 | macOS 15+ | Apple 芯片 | <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.12">Beta 12 版本说明</a></sub>
+  <a href="https://gitxhui.github.io/iRing/?lang=zh">官网</a> | <a href="#下载与安装">Homebrew</a> | <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.13/iRing-v0.1.0-beta.13-macOS-arm64.zip">ZIP</a><br />
+  <sub>免费公测 | macOS 15+ | Apple 芯片 | <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.13">Beta 13 版本说明</a></sub>
 </p>
 
 <p align="center">
   <a href="https://github.com/GitxHui/iRing/releases"><img src="https://img.shields.io/github/v/release/GitxHui/iRing?include_prereleases&label=Beta&style=flat-square&color=0A84FF" alt="最新版本" /></a>
   <a href="https://github.com/GitxHui/iRing/releases"><img src="https://img.shields.io/github/downloads/GitxHui/iRing/total?style=flat-square&color=8E8E93&label=%E4%B8%8B%E8%BD%BD" alt="下载量" /></a>
   <a href="https://github.com/GitxHui/iRing/stargazers"><img src="https://img.shields.io/github/stars/GitxHui/iRing?style=flat-square&color=8E8E93&label=Stars" alt="Stars" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8E8E93?style=flat-square" alt="MIT" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-iRing%20Community%20License%201.0-8E8E93?style=flat-square" alt="iRing Community License 1.0" /></a>
 </p>
 
 <br />
@@ -49,7 +49,7 @@
     </td>
     <td width="33%" valign="top">
       <h3>光标 Dock 与边缘 Dock</h3>
-      <sub>用 <code>⌥ + 空格</code> 在指针旁打开光标 Dock。边缘 Dock 停靠在屏幕边缘，方便查看未读消息。</sub>
+      <sub>按 <code>⌥ + 空格</code> 在指针旁打开光标 Dock。边缘 Dock 可拖到任意位置固定，两个 Dock 可以使用不同的应用列表。</sub>
     </td>
     <td width="33%" valign="top">
       <h3>智能无按键分屏与全屏</h3>
@@ -95,10 +95,10 @@
 <p align="center"><img src="docs/media/film/island-zh.webp" width="720" alt="边缘 Dock 展开、数字键直达与拖到屏幕边缘吸附" /></p>
 
 - **边缘 Dock** 停靠在刘海旁、屏幕四边，也可以拖到屏幕任意位置，收起后仍可查看未读红点。拖出图标即可预览分屏位置。
+- 在「设置 → Dock」中，边缘 Dock 可以与光标 Dock 共用应用列表，也可以自选应用，再按「运行中」「未启动」或「全部」筛选。
 - **光标 Dock** 按 `⌥ + 空格` 或按住中键轻点右键，在指针旁切换应用。按 `Q` 退出选中的应用。
 - **图标布局** 默认上排显示运行中的应用，下排显示尚未打开的常驻应用。按 `↑ / ↓` 切换行，也可在「设置 → Dock」改成单行。
 - 尚未打开的应用图标会变暗，指针移上去后恢复原色。
-- 在「设置 → Dock」分别选择两个 Dock 显示的应用。
 
 ### 3. 智能无按键分屏、果味顶部分屏栏与 100% 全屏双击还原
 
@@ -135,7 +135,7 @@
 
 ## 快速上手
 
-1. [下载 iRing Beta 12](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.12/iRing-v0.1.0-beta.12-macOS-arm64.dmg)，将 **iRing.app** 拖入「应用程序」。
+1. [下载 iRing Beta 13](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.13/iRing-v0.1.0-beta.13-macOS-arm64.dmg)，将 **iRing.app** 拖入「应用程序」。
 2. 打开 iRing，按引导开启辅助功能权限。可以跟随五步动画练习，也可以跳过。
 3. 按住左 **⌥** 或鼠标**中键**打开快捷圆环，按 **⌥ + 空格** 打开光标 Dock。拖动窗口到屏幕边缘或顶部菜单栏，预览分屏位置。
 
@@ -226,7 +226,7 @@
       <td align="center"><sub>—</sub></td>
     </tr>
     <tr>
-      <td align="left">免费开源（MIT）</td>
+      <td align="left">免费使用，源码公开</td>
       <td align="center">✅</td>
       <td align="center">✅</td>
       <td align="center">✅</td>
@@ -242,7 +242,7 @@
 
 ## 下载与安装
 
-- **手动安装**：从[官网](https://gitxhui.github.io/iRing/?lang=zh)下载，或直接下载 [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.12/iRing-v0.1.0-beta.12-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.12/iRing-v0.1.0-beta.12-macOS-arm64.zip)，将 **iRing.app** 拖入「应用程序」。
+- **手动安装**：从[官网](https://gitxhui.github.io/iRing/?lang=zh)下载，或直接下载 [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.13/iRing-v0.1.0-beta.13-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.13/iRing-v0.1.0-beta.13-macOS-arm64.zip)，将 **iRing.app** 拖入「应用程序」。
 - **Homebrew**：从项目的 [Tap](https://github.com/GitxHui/homebrew-tap) 安装公测版。
 
 ```sh
@@ -252,7 +252,7 @@ brew install --cask gitxhui/tap/iring
 打开 iRing 后，在「系统设置 → 隐私与安全性 → 辅助功能」中启用 iRing。
 
 > [!NOTE]
-> Beta 采用临时签名，暂未经过 Apple 公证。如果 macOS 阻止首次打开，先对照[发布页](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.12)的 SHA-256 校验值。确认下载无误后，在终端执行以下命令，再重新打开 iRing。
+> Beta 采用临时签名，暂未经过 Apple 公证。如果 macOS 阻止首次打开，先对照[发布页](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.13)的 SHA-256 校验值。确认下载无误后，在终端执行以下命令，再重新打开 iRing。
 >
 > ```bash
 > xattr -cr /Applications/iRing.app
@@ -310,6 +310,14 @@ brew install --cask gitxhui/tap/iring
 
 </details>
 
+## 免费使用与授权
+
+iRing 个人使用和公司办公都免费。如果它帮到了你，欢迎给 [iRing](https://github.com/GitxHui/iRing) 点一颗 ⭐ Star。是否点 Star 不影响任何功能。
+
+从 Beta 13 起，iRing 采用 [iRing Community License 1.0](LICENSE)。欢迎学习、Fork、修改和提交改进。非商业分享时，请保留版权声明、许可和 [NOTICE](NOTICE)，并标明所做的修改。
+
+换皮销售、付费捆绑、集成到商业软件或对外提供收费服务，均须事先取得书面授权。可通过 [GitHub Issues](https://github.com/GitxHui/iRing/issues/new?title=Commercial%20license%20request) 联系作者。此前版本继续适用各自发布时的许可。
+
 ## 从源码构建
 
 需要 macOS 15.0 或更新版本和 Swift 6.2 或更新版本。在仓库根目录运行以下命令。
@@ -325,5 +333,5 @@ swift run iRingSelfTest
 <p align="center"><img src="docs/media/divider.svg" width="820" alt="" /></p>
 
 <p align="center">
-  <sub><a href="CHANGELOG.md">更新记录</a> | <a href="LICENSE">MIT 协议</a> | <a href="https://github.com/GitxHui/iRing/issues">反馈问题</a></sub>
+  <sub><a href="CHANGELOG.md">更新记录</a> | <a href="LICENSE">iRing Community License 1.0</a> | <a href="https://github.com/GitxHui/iRing/issues">反馈问题</a></sub>
 </p>

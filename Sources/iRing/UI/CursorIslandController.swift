@@ -55,6 +55,7 @@ final class CursorIslandAudioFeedback {
 
 @MainActor
 final class CursorIslandState: ObservableObject {
+    var anchorScreenID: String?
     @Published var isVisible: Bool = false
     @Published var appearProgress: CGFloat = 0
     @Published var arrivalSweepActive: Bool = false
@@ -138,7 +139,7 @@ public final class CursorIslandController: NSObject {
         onOpenSettings: @escaping () -> Void
     ) {
         self.coordinator = coordinator
-        self.dragController = IslandDragSplitController(coordinator: coordinator, interactionState: interactionState)
+        self.dragController = IslandDragSplitController(coordinator: coordinator, interactionState: interactionState, isEdgeDock: false)
         self.windowStrip = IslandWindowStripController(coordinator: coordinator)
         self.onOpenAddApp = onOpenAddApp
         self.onOpenSettings = onOpenSettings
@@ -189,7 +190,8 @@ public final class CursorIslandController: NSObject {
                 bundleID: app.bundleIdentifier,
                 pid: win.pid,
                 window: ax,
-                fallbackFrameQuartz: win.frameQuartz
+                fallbackFrameQuartz: win.frameQuartz,
+                preferredScreenID: self.state.anchorScreenID
             )
         }
         windowStrip.onCloseWindow = { [weak self] app, win, ax in
@@ -304,7 +306,8 @@ public final class CursorIslandController: NSObject {
                         bundleID: item.bundleIdentifier,
                         pid: selectedWin.item.pid,
                         window: selectedWin.axElement,
-                        fallbackFrameQuartz: selectedWin.item.frameQuartz
+                        fallbackFrameQuartz: selectedWin.item.frameQuartz,
+                        preferredScreenID: self.state.anchorScreenID
                     )
                     return
                 }
@@ -317,6 +320,7 @@ public final class CursorIslandController: NSObject {
                     bundleID: item.bundleIdentifier,
                     isCommandPressed: isCmd,
                     isOptionPressed: isOpt,
+                    preferredScreenID: self.state.anchorScreenID,
                     sourceIconRectAppKit: sourceRect
                 )
                 self.dismiss(animated: true, committed: true)
@@ -422,7 +426,7 @@ public final class CursorIslandController: NSObject {
     }
 
     /// The empty side of a split that the next pick should fill.
-    private var openSide: (frameQuartz: CGRect, screenID: String, besideBundleID: String?)? {
+    private var openSide: (frameQuartz: CGRect, screenID: String, besideBundleID: String?, desktop: AXWindowController.SplitDesktop)? {
         didSet {
             windowStrip.isPickingForSplit = openSide != nil
             if openSide == nil { windowStrip.placedSplitWindow = nil }
@@ -434,7 +438,7 @@ public final class CursorIslandController: NSObject {
         let center = CGPoint(x: frameQuartz.midX, y: DisplayGeometry.primaryScreenHeight() - frameQuartz.midY)
         summon(anchorAppKit: center)
         guard coordinator.isCursorIslandVisible else { return }
-        openSide = (frameQuartz, screenID, besideBundleID)
+        openSide = (frameQuartz, screenID, besideBundleID, .init(screenID: screenID))
         windowStrip.placedSplitWindow = AXWindowController.placedSplitWindow(beside: frameQuartz, bundleID: besideBundleID)
     }
 
@@ -442,6 +446,7 @@ public final class CursorIslandController: NSObject {
     private func fillOpenSide(bundleID: String, pid: pid_t? = nil, window: AXUIElement? = nil) -> Bool {
         guard let side = openSide else { return false }
         openSide = nil
+        guard side.desktop.isCurrent else { return true }
         coordinator.fillOpenSide(
             side.frameQuartz,
             screenID: side.screenID,
@@ -471,6 +476,7 @@ public final class CursorIslandController: NSObject {
             ?? screens.first
         else { return }
 
+        state.anchorScreenID = scr.id
         currentScreenVisibleAppKit = scr.visibleFrameAppKit
         summonAnchorAppKit = anchor
         let layout = computeLayout(anchorAppKit: anchor, on: scr)
@@ -642,6 +648,7 @@ public final class CursorIslandController: NSObject {
             ?? screens.first
         else { return }
 
+        state.anchorScreenID = scr.id
         currentScreenVisibleAppKit = scr.visibleFrameAppKit
         let layout = computeLayout(anchorAppKit: anchor, on: scr)
         capsuleFrameAppKit = layout.capsule
@@ -664,22 +671,6 @@ public final class CursorIslandController: NSObject {
         }
     }
 
-    fileprivate static func partitionZoneGroups(
-        _ groups: [IslandZoneGroup],
-        layoutStyle: FloatingIslandLayoutStyle = .dualRow
-    ) -> (
-        runningGroups: [IslandZoneGroup],
-        runningApps: [StageAppItem],
-        stoppedApps: [StageAppItem],
-        isDualRow: Bool
-    ) {
-        let runningGroups = groups.filter { $0.zone != .pinnedStopped }
-        let runningApps = runningGroups.flatMap(\.apps)
-        let stoppedApps = groups.filter { $0.zone == .pinnedStopped }.flatMap(\.apps)
-        let isDualRow = (layoutStyle == .dualRow) && !runningApps.isEmpty && !stoppedApps.isEmpty
-        return (runningGroups, runningApps, stoppedApps, isDualRow)
-    }
-
     private func computeLayout(
         anchorAppKit: CGPoint,
         on screen: DisplayGeometry.ScreenInfo
@@ -690,7 +681,7 @@ public final class CursorIslandController: NSObject {
         let iconSpacing = max(2, round(iconSz * 0.05))
         let hPad = max(12, round(iconSz * 0.26))
         let groups = coordinator.cursorIslandZoneGroups
-        let partitioned = Self.partitionZoneGroups(groups, layoutStyle: coordinator.settings.floatingIslandLayoutStyle)
+        let partitioned = StageSettings.partitionCursorZoneGroups(groups, layoutStyle: coordinator.settings.floatingIslandLayoutStyle)
         let magHorizBuffer: CGFloat = (coordinator.settings.magnificationScale > 1.01)
             ? round(iconSz * (CGFloat(coordinator.settings.magnificationScale) - 1.0) * 1.2)
             : 0
@@ -883,7 +874,7 @@ public final class CursorIslandController: NSObject {
         let iconSz = CGFloat(coordinator.settings.iconSize)
         let topPillW = iconSz + 4
         let botPillW = min(38, max(26, round(iconSz * 0.76))) + 4
-        let partitioned = Self.partitionZoneGroups(
+        let partitioned = StageSettings.partitionCursorZoneGroups(
             coordinator.cursorIslandZoneGroups,
             layoutStyle: coordinator.settings.floatingIslandLayoutStyle
         )
@@ -970,13 +961,14 @@ public final class CursorIslandController: NSObject {
                 bundleID: targetWin.item.bundleID,
                 pid: targetWin.item.pid,
                 window: targetWin.axElement,
-                fallbackFrameQuartz: targetWin.item.frameQuartz
+                fallbackFrameQuartz: targetWin.item.frameQuartz,
+                preferredScreenID: state.anchorScreenID
             )
         } else if hasUserAimed, let targetID = state.hoveredBundleID {
             CursorIslandAudioFeedback.shared.playCommit(hapticsEnabled: coordinator.settings.radialHapticsEnabled)
             dismiss(animated: true, committed: true)
             if fillOpenSide(bundleID: targetID) { return }
-            coordinator.switchToApp(bundleID: targetID)
+            coordinator.switchToApp(bundleID: targetID, preferredScreenID: state.anchorScreenID)
         } else if hasUserAimed && state.hoveredBundleID == nil && elapsed >= 0.28 {
             dismiss(animated: true, committed: false)
         }
@@ -1029,7 +1021,7 @@ public final class CursorIslandController: NSObject {
                 return true
             }
             windowStrip.hide(animated: false)
-            let partitioned = Self.partitionZoneGroups(
+            let partitioned = StageSettings.partitionCursorZoneGroups(
                 coordinator.cursorIslandZoneGroups,
                 layoutStyle: coordinator.settings.floatingIslandLayoutStyle
             )
@@ -1060,7 +1052,7 @@ public final class CursorIslandController: NSObject {
                let targetID = state.keyboardSelectedBundleID ?? state.hoveredBundleID,
                let item = coordinator.cursorIslandDisplayedApps.first(where: { $0.bundleIdentifier == targetID }),
                coordinator.runtimeInfo[targetID]?.isRunning == true {
-                let partitioned = Self.partitionZoneGroups(
+                let partitioned = StageSettings.partitionCursorZoneGroups(
                     coordinator.cursorIslandZoneGroups,
                     layoutStyle: coordinator.settings.floatingIslandLayoutStyle
                 )
@@ -1080,7 +1072,7 @@ public final class CursorIslandController: NSObject {
                 return true
             }
 
-            let partitioned = Self.partitionZoneGroups(
+            let partitioned = StageSettings.partitionCursorZoneGroups(
                 coordinator.cursorIslandZoneGroups,
                 layoutStyle: coordinator.settings.floatingIslandLayoutStyle
             )
@@ -1109,7 +1101,8 @@ public final class CursorIslandController: NSObject {
                     bundleID: targetWin.item.bundleID,
                     pid: targetWin.item.pid,
                     window: targetWin.axElement,
-                    fallbackFrameQuartz: targetWin.item.frameQuartz
+                    fallbackFrameQuartz: targetWin.item.frameQuartz,
+                    preferredScreenID: state.anchorScreenID
                 )
                 return true
             }
@@ -1120,7 +1113,7 @@ public final class CursorIslandController: NSObject {
             CursorIslandAudioFeedback.shared.playCommit(hapticsEnabled: coordinator.settings.radialHapticsEnabled)
             dismiss(animated: true, committed: true)
             if fillOpenSide(bundleID: targetID) { return true }
-            coordinator.switchToApp(bundleID: targetID)
+            coordinator.switchToApp(bundleID: targetID, preferredScreenID: state.anchorScreenID)
             return true
 
         default:
@@ -1157,7 +1150,7 @@ public final class CursorIslandController: NSObject {
         if let hoveredID = state.hoveredBundleID,
            coordinator.runtimeInfo[hoveredID]?.isRunning == true,
            let item = coordinator.cursorIslandDisplayedApps.first(where: { $0.bundleIdentifier == hoveredID }) {
-            let partitioned = Self.partitionZoneGroups(
+            let partitioned = StageSettings.partitionCursorZoneGroups(
                 coordinator.cursorIslandZoneGroups,
                 layoutStyle: coordinator.settings.floatingIslandLayoutStyle
             )
@@ -1337,7 +1330,7 @@ public final class CursorIslandController: NSObject {
             height: max(220, visibleRect.height - 28)
         )
 
-        let partitioned = Self.partitionZoneGroups(
+        let partitioned = StageSettings.partitionCursorZoneGroups(
             coordinator.cursorIslandZoneGroups,
             layoutStyle: coordinator.settings.floatingIslandLayoutStyle
         )
@@ -1658,7 +1651,7 @@ private struct CursorIslandView: View {
     private var pillHeight: CGFloat { iconSize + 4 }
     private var pillCornerRadius: CGFloat { min(16, max(8, iconSize * 0.28)) }
     private var capsuleCornerRadius: CGFloat {
-        if CursorIslandController.partitionZoneGroups(
+        if StageSettings.partitionCursorZoneGroups(
             coordinator.cursorIslandZoneGroups,
             layoutStyle: coordinator.settings.floatingIslandLayoutStyle
         ).isDualRow {
@@ -1779,7 +1772,7 @@ private struct CursorIslandView: View {
         bottomInset: CGFloat
     ) -> some View {
         let groups = coordinator.cursorIslandZoneGroups
-        let partitioned = CursorIslandController.partitionZoneGroups(
+        let partitioned = StageSettings.partitionCursorZoneGroups(
             groups,
             layoutStyle: coordinator.settings.floatingIslandLayoutStyle
         )
@@ -2032,14 +2025,14 @@ private struct CursorIslandView: View {
             onUpdateDrag: onUpdateIconDrag,
             onEndDrag: onEndIconDrag,
             onPullToCurrentScreen: {
-                coordinator.switchToApp(bundleID: item.bundleIdentifier, forceAlignToDockScreen: true)
+                coordinator.switchToApp(bundleID: item.bundleIdentifier, preferredScreenID: state.anchorScreenID, forceAlignToDockScreen: true)
                 onDismissRequested()
             },
             onSplitWithCurrent: {
                 if let current = coordinator.activeBundleID, current != item.bundleIdentifier {
                     coordinator.enterSplitMode(leftBundleID: current, rightBundleID: item.bundleIdentifier)
                 } else {
-                    coordinator.switchToApp(bundleID: item.bundleIdentifier)
+                    coordinator.switchToApp(bundleID: item.bundleIdentifier, preferredScreenID: state.anchorScreenID)
                 }
                 onDismissRequested()
             },

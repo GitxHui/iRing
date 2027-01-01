@@ -675,32 +675,44 @@ public final class AXWindowController {
         return frames
     }
 
-    /// Single WindowServer query returning the frontmost visible layer-0 window frame (Quartz) per PID.
-    public static func allOnScreenPrimaryWindowFramesQuartz() -> [pid_t: CGRect] {
-        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
-            return [:]
-        }
-        var framesByPID: [pid_t: CGRect] = [:]
-        for info in list {
-            guard let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t,
-                  framesByPID[ownerPID] == nil,
-                  let layer = info[kCGWindowLayer as String] as? Int,
-                  layer == 0
-            else { continue }
-            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha <= 0.01 {
-                continue
+    /// WindowServer lists only the current Spaces, front to back. Keep the first normal
+    /// window on the invoking display, falling back to the frontmost on another display.
+    public static func switchWindows(
+        in visible: [OnScreenWindowSnapshot],
+        on screen: DisplayGeometry.ScreenInfo?,
+        screens: [DisplayGeometry.ScreenInfo]
+    ) -> [pid_t: OnScreenWindowSnapshot] {
+        var result: [pid_t: OnScreenWindowSnapshot] = [:]
+        for window in visible where window.layer == 0 {
+            let frame = window.frameQuartz
+            guard frame.width >= 300, frame.height >= 200 else { continue }
+            if let current = result[window.pid] {
+                guard let screen,
+                      DisplayGeometry.screen(containingQuartzRect: current.frameQuartz, screens: screens)?.id != screen.id,
+                      DisplayGeometry.screen(containingQuartzRect: frame, screens: screens)?.id == screen.id
+                else { continue }
             }
-            if let bounds = info[kCGWindowBounds as String] as? [String: Any],
-               let x = bounds["X"] as? Double,
-               let y = bounds["Y"] as? Double,
-               let w = bounds["Width"] as? Double,
-               let h = bounds["Height"] as? Double,
-               w >= 120 && h >= 120 {
-                framesByPID[ownerPID] = CGRect(x: x, y: y, width: w, height: h)
-            }
+            result[window.pid] = window
         }
-        return framesByPID
+        return result
+    }
+
+    public static func allOnScreenPrimaryWindowFramesQuartz(
+        preferring screen: DisplayGeometry.ScreenInfo? = nil
+    ) -> [pid_t: CGRect] {
+        switchWindows(in: onScreenWindowSnapshots(), on: screen, screens: DisplayGeometry.allScreens())
+            .mapValues(\.frameQuartz)
+    }
+
+    /// AX focus may still refer to a window on a different Space, even at identical coordinates.
+    static func windowForSwitch(pid: pid_t, preferred: OnScreenWindowSnapshot?) -> AXUIElement? {
+        if let preferred, preferred.pid == pid,
+           let window = copyWindows(applicationElement(for: pid))?.first(where: {
+               windowNumber(of: $0) == preferred.windowNumber
+           }), isCandidateMainWindow(window), !isMinimized(window) {
+            return window
+        }
+        return primaryWindow(for: pid)
     }
 
     /// Walks front-to-back on-screen windows to find the top real application window under `point` (Quartz).
@@ -2295,14 +2307,13 @@ public final class AXWindowController {
             let frameQuartz = frame(of: win) ?? .zero
             let rawTitle = windowTitle(of: win)
 
-            var matchedWindowNumber: CGWindowID? = nil
+            var matchedWindowNumber = windowNumber(of: win)
             var zRank = Int.max
             if !minimized && !onOtherDesktop && !frameQuartz.isEmpty {
                 // Windows of the same size on top of each other can only be told apart by number.
-                let number = windowNumber(of: win)
-                var bestIdx = number.flatMap { n in cgEntries.firstIndex { $0.windowNumber == n } }
+                var bestIdx = matchedWindowNumber.flatMap { n in cgEntries.firstIndex { $0.windowNumber == n } }
                 var bestScore = bestIdx == nil ? CGFloat.greatestFiniteMagnitude : -1
-                for (cgIdx, entry) in cgEntries.enumerated() where !usedCGIndices.contains(cgIdx) {
+                for (cgIdx, entry) in cgEntries.enumerated() where matchedWindowNumber == nil && !usedCGIndices.contains(cgIdx) {
                     let score = abs(entry.frame.origin.x - frameQuartz.origin.x)
                         + abs(entry.frame.origin.y - frameQuartz.origin.y)
                         + abs(entry.frame.width - frameQuartz.width)

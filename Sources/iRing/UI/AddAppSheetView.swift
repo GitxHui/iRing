@@ -12,7 +12,7 @@ public final class AppManagerWindowState: ObservableObject {
 }
 
 @MainActor
-func openApplicationsPanel(coordinator: StageCoordinator, pinInIsland: Bool, pinInRing: Bool) {
+func openApplicationsPanel(coordinator: StageCoordinator, pinInIsland: Bool, pinInRing: Bool, list: DockAppList = .shared) {
     let panel = NSOpenPanel()
     panel.title = L10n.t("选择要添加到 iRing 的应用", "Choose Apps to Add to iRing")
     panel.allowedContentTypes = [.applicationBundle]
@@ -23,7 +23,7 @@ func openApplicationsPanel(coordinator: StageCoordinator, pinInIsland: Bool, pin
     if panel.runModal() == .OK {
         for url in panel.urls {
             if let item = coordinator.discovery.appItem(from: url) {
-                coordinator.addApp(item, pinInIsland: pinInIsland, pinInRing: pinInRing)
+                coordinator.addApp(item, pinInIsland: pinInIsland, pinInRing: pinInRing, list: list)
             }
         }
     }
@@ -63,14 +63,11 @@ public struct AddAppSheetView: View {
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(spacing: 14) {
-                        IslandsVisualAppsEditor(
-                            coordinator: coordinator,
-                            showsToolbar: false,
-                            embeddedInForm: false,
-                            highlightEdgeFocus: windowState.selectedTab == .island,
-                            highlightCursorFocus: windowState.selectedTab == .island
-                        )
-                        .id("edge_card")
+                        DockAppsEditor(coordinator: coordinator, isEdge: true, embeddedInForm: false,
+                                       isHighlighted: windowState.selectedTab == .island)
+                            .id("edge_card")
+                        DockAppsEditor(coordinator: coordinator, isEdge: false, embeddedInForm: false,
+                                       isHighlighted: windowState.selectedTab == .island)
 
                         LoopRingVisualAppsEditor(
                             coordinator: coordinator,
@@ -132,13 +129,15 @@ public struct AddAppSheetView: View {
 
             Spacer(minLength: 6)
 
-            Button {
-                performDockImport(replaceIslandList: false)
-            } label: {
-                Label(L10n.t("导入系统 Dock", "Import macOS Dock"), systemImage: "dock.arrow.down.rectangle")
+            if coordinator.settings.edgeAppList == .shared {
+                Button {
+                    performDockImport(replaceIslandList: false)
+                } label: {
+                    Label(L10n.t("导入系统 Dock", "Import macOS Dock"), systemImage: "dock.arrow.down.rectangle")
+                }
+                .controlSize(.small)
+                .fixedSize()
             }
-            .controlSize(.small)
-            .fixedSize()
 
             Button {
                 showingInstalledPicker = true
@@ -193,282 +192,184 @@ private func dockImportNoticeMessage(result: StageCoordinator.DockImportResult, 
 
 // MARK: - Embedded Visual App Editors (Used by SettingsView & AddAppSheetView)
 
-struct IslandsVisualAppsEditor: View {
+struct DockAppsEditor: View {
     @ObservedObject var coordinator: StageCoordinator
-    var showsToolbar: Bool = true
-    var embeddedInForm: Bool = true
-    var highlightEdgeFocus: Bool = false
-    var highlightCursorFocus: Bool = false
+    let isEdge: Bool
+    var embeddedInForm = true
+    var isHighlighted = false
 
     @State private var showingPickerSheet = false
-    @State private var dockImportNotice: String? = nil
-    @State private var noticeClearWork: DispatchWorkItem? = nil
+    @State private var dockImportNotice: String?
+    @State private var noticeClearWork: DispatchWorkItem?
+
+    private var list: DockAppList { isEdge ? coordinator.settings.edgeAppList : .shared }
+    private var pins: [StageAppItem] { isEdge ? coordinator.edgePinnedApps : coordinator.islandPinnedApps }
+    private var showsToolbar: Bool {
+        if coordinator.settings.edgeAppList == .customEdge { return true }
+        return embeddedInForm && (!isEdge || !coordinator.settings.cursorIslandEnabled)
+    }
 
     var body: some View {
-        let islandPinned = coordinator.islandPinnedApps
-        VStack(alignment: .leading, spacing: embeddedInForm ? 12 : 14) {
-            if showsToolbar {
-                HStack(spacing: 8) {
-                    if let notice = dockImportNotice {
-                        Label(notice, systemImage: "checkmark.circle.fill")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.green)
-                            .lineLimit(1)
-                    } else {
-                        Text("\(islandPinned.count) \(L10n.t("个固定", "Pinned"))")
-                            .font(.system(size: 11, weight: .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(Color.primary.opacity(0.06)))
+        let isHidden = isEdge ? coordinator.settings.dockShape == .radialOnly : !coordinator.settings.cursorIslandEnabled
+        let content = VStack(alignment: .leading, spacing: 9) {
+            if !embeddedInForm {
+                HStack {
+                    Label(isEdge ? L10n.t("边缘 Dock", "Edge Dock") : L10n.t("光标 Dock", "Cursor Dock"),
+                          systemImage: isEdge ? "dock.rectangle" : "cursorarrow.motionlines")
+                        .font(.headline)
+                    if isHidden {
+                        Button(L10n.t("开启", "Enable")) {
+                            if isEdge {
+                                coordinator.setDockShape(.dynamicIsland)
+                            } else {
+                                coordinator.updateSettings { $0.cursorIslandEnabled = true }
+                            }
+                        }.controlSize(.small)
                     }
-
-                    if !coordinator.settings.ignoredRunningBundleIDs.isEmpty {
-                        Button(L10n.t(
-                            "恢复已忽略 (\(coordinator.settings.ignoredRunningBundleIDs.count))",
-                            "Restore Ignored (\(coordinator.settings.ignoredRunningBundleIDs.count))"
-                        )) {
-                            coordinator.clearIgnoredRunningApps()
-                        }
-                        .buttonStyle(.borderless)
-                        .controlSize(.small)
-                    }
-
                     Spacer()
-
-                    HStack(spacing: 6) {
-                        Button {
-                            performDockImport(replaceIslandList: false)
-                        } label: {
-                            Label(L10n.t("导入系统 Dock", "Import macOS Dock"), systemImage: "dock.arrow.down.rectangle")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .fixedSize()
-
-                        Button {
-                            showingPickerSheet = true
-                        } label: {
-                            Label(L10n.t("添加应用", "Add Apps"), systemImage: "plus")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .fixedSize()
-                    }
+                    if !showsToolbar { addButton }
                 }
             }
 
-            if embeddedInForm {
-                combinedPreview
-            } else {
-                edgeIslandSection
-                cursorIslandSection
+            if isEdge && embeddedInForm {
+                HStack {
+                    Text(L10n.t("应用列表", "App List"))
+                    Spacer()
+                    Picker(L10n.t("应用列表", "App List"), selection: Binding(
+                        get: { coordinator.settings.edgeAppList },
+                        set: { coordinator.setEdgeAppList($0) }
+                    )) {
+                        Text(L10n.t("与光标 Dock 共用", "Shared with Cursor Dock")).tag(DockAppList.shared)
+                        Text(L10n.t("自定义", "Custom")).tag(DockAppList.customEdge)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .controlSize(.small)
+                    .fixedSize()
+                }
             }
+            if showsToolbar { toolbar }
+            preview
+                .opacity(isHidden ? 0.58 : 1)
         }
         .sheet(isPresented: $showingPickerSheet) {
-            InstalledAppPickerSheet(coordinator: coordinator, target: .island) {
-                openApplicationsPanel(coordinator: coordinator, pinInIsland: true, pinInRing: false)
+            InstalledAppPickerSheet(coordinator: coordinator, target: .island, list: list) {
+                openApplicationsPanel(coordinator: coordinator, pinInIsland: true, pinInRing: false, list: list)
             }
+        }
+
+        if embeddedInForm {
+            content
+        } else {
+            content
+                .padding(13)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.75)))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(isHighlighted && !isHidden ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.10),
+                                  lineWidth: isHighlighted && !isHidden ? 1.25 : 0.8))
         }
     }
 
-    private var edgeIslandSection: some View {
-        let isHidden = (coordinator.settings.dockShape == .radialOnly)
-        let groups = coordinator.edgeIslandZoneGroups
-
-        return islandCardWrapper(isHighlighted: highlightEdgeFocus && !isHidden) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Image(systemName: "dock.rectangle")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(isHidden ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.accentColor))
-
-                    Text(L10n.t("边缘 Dock", "Edge Dock"))
-                        .font(.system(size: 13, weight: .semibold))
-
-                    if isHidden {
-                        Text(L10n.t("已隐藏", "Hidden"))
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.primary.opacity(0.07)))
-
-                        Button(L10n.t("开启", "Enable")) {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                coordinator.setDockShape(.dynamicIsland)
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    if !embeddedInForm {
-                        Button {
-                            showingPickerSheet = true
-                        } label: {
-                            Label(L10n.t("添加应用", "Add Apps"), systemImage: "plus")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                    }
-                }
-
-                previewStage {
-                    edgeDock(groups: groups, emptyMessage: edgeEmptyMessage)
-                    Spacer(minLength: 24)
-                }
-                .opacity(isHidden ? 0.58 : 1.0)
-            }
+    private var addButton: some View {
+        Button {
+            showingPickerSheet = true
+        } label: {
+            Label(list == .customEdge ? L10n.t("选择应用", "Choose Apps") : L10n.t("添加应用", "Add Apps"),
+                  systemImage: list == .customEdge ? "checklist" : "plus")
         }
-    }
-
-    private var cursorIslandSection: some View {
-        let groups = coordinator.cursorIslandZoneGroups
-
-        return islandCardWrapper(isHighlighted: highlightCursorFocus) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Image(systemName: "cursorarrow.motionlines")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-
-                    Text(L10n.t("光标 Dock", "Cursor Dock"))
-                        .font(.system(size: 13, weight: .semibold))
-
-                    Spacer(minLength: 4)
-
-                    if !embeddedInForm {
-                        Button {
-                            showingPickerSheet = true
-                        } label: {
-                            Label(L10n.t("添加应用", "Add Apps"), systemImage: "plus")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                }
-
-                previewStage {
-                    cursorDock(groups: groups)
-                        .padding(.vertical, 22)
-                }
-            }
-        }
-    }
-
-    // MARK: - Live Preview
-
-    /// Both Docks as they look on the desktop, over the current wallpaper.
-    private var combinedPreview: some View {
-        let showsEdge = coordinator.settings.dockShape == .dynamicIsland
-        let showsCursor = coordinator.settings.cursorIslandEnabled
-        let edgeAtBottom = coordinator.settings.islandPosition == .bottom
-
-        return previewStage {
-            if showsEdge, !edgeAtBottom {
-                edgeDock(groups: coordinator.edgeIslandZoneGroups, emptyMessage: edgeEmptyMessage)
-            }
-            if showsCursor {
-                cursorDock(groups: coordinator.cursorIslandZoneGroups)
-                    .padding(.vertical, 30)
-            } else {
-                Spacer(minLength: 64)
-            }
-            if showsEdge, edgeAtBottom {
-                edgeDock(groups: coordinator.edgeIslandZoneGroups, emptyMessage: edgeEmptyMessage)
-            }
-        }
-    }
-
-    private var edgeEmptyMessage: String {
-        let zones = StageSettings.sanitizedZones(coordinator.settings.edgeIslandZones)
-        return (!coordinator.islandPinnedApps.isEmpty && zones == [.pinnedStopped])
-            ? L10n.t("固定的应用均在运行", "All Pinned Running")
-            : L10n.t("点击 + 添加", "Click + to add")
-    }
-
-    private func previewStage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        return VStack(spacing: 0, content: content)
-            .frame(maxWidth: .infinity)
-            .background {
-                DesktopWallpaperBackdrop {
-                    LinearGradient(
-                        colors: [Color(red: 0.22, green: 0.42, blue: 0.72), Color(red: 0.46, green: 0.38, blue: 0.66)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                }
-            }
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.8))
-    }
-
-    private func edgeDock(groups: [IslandZoneGroup], emptyMessage: String) -> some View {
-        IslandZoneCapsuleStage(
-            coordinator: coordinator,
-            groups: groups,
-            style: coordinator.settings.islandPosition == .bottom ? .edgeBottom : .edgeTop,
-            emptyMessage: emptyMessage,
-            onAddTap: { showingPickerSheet = true }
-        )
-        .padding(.horizontal, 12)
-        .help(L10n.t("边缘 Dock", "Edge Dock"))
-    }
-
-    private func cursorDock(groups: [IslandZoneGroup]) -> some View {
-        IslandZoneCapsuleStage(
-            coordinator: coordinator,
-            groups: groups,
-            style: .cursor,
-            emptyMessage: L10n.t("点击 + 添加", "Click + to add"),
-            onAddTap: { showingPickerSheet = true }
-        )
-        .overlay(alignment: .bottom) {
-            Image(nsImage: NSCursor.arrow.image)
-                .offset(x: 5, y: 8)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-        .padding(.horizontal, 12)
-        .help(L10n.t("光标 Dock", "Cursor Dock"))
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+        .fixedSize()
     }
 
     @ViewBuilder
-    private func islandCardWrapper<Content: View>(
-        isHighlighted: Bool,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        if embeddedInForm {
-            content()
-        } else {
-            content()
-                .padding(13)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.75))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(
-                            isHighlighted ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.10),
-                            lineWidth: isHighlighted ? 1.25 : 0.8
-                        )
-                )
+    private var toolbar: some View {
+        HStack(spacing: 6) {
+            if let notice = dockImportNotice {
+                Text(notice)
+                    .font(.caption.weight(.medium))
+            } else {
+                let count = pins.count
+                let shown = list == .customEdge ? coordinator.displayedApps.count : count
+                Text(list == .shared ? L10n.t("已固定 \(count) 个应用", "\(count) pinned apps")
+                     : shown == count ? L10n.t("已选择 \(count) 个应用", "\(count) selected")
+                     : L10n.t("已选 \(count) 个，显示 \(shown) 个", "\(count) selected, \(shown) shown"))
+                    .font(.caption.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Button {
+                let result = coordinator.importSystemDockApps(list: list)
+                dockImportNotice = dockImportNoticeMessage(result: result, replaceIslandList: false)
+                noticeClearWork?.cancel()
+                let work = DispatchWorkItem { dockImportNotice = nil }
+                noticeClearWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+            } label: {
+                Label(L10n.t("导入系统 Dock", "Import macOS Dock"), systemImage: "dock.arrow.down.rectangle")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .fixedSize()
+            addButton
+        }
+        if list == .shared && !coordinator.settings.ignoredRunningBundleIDs.isEmpty {
+            let count = coordinator.settings.ignoredRunningBundleIDs.count
+            Button(L10n.t("恢复已忽略的应用 (\(count))", "Restore ignored apps (\(count))")) {
+                coordinator.clearIgnoredRunningApps()
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
         }
     }
 
-    private func performDockImport(replaceIslandList: Bool) {
-        let result = coordinator.importSystemDockApps(replaceIslandList: replaceIslandList)
-        dockImportNotice = dockImportNoticeMessage(result: result, replaceIslandList: replaceIslandList)
-        noticeClearWork?.cancel()
-        let work = DispatchWorkItem { dockImportNotice = nil }
-        noticeClearWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: work)
+    private var preview: some View {
+        let groups = isEdge ? coordinator.edgeIslandZoneGroups : coordinator.cursorIslandZoneGroups
+        let style: IslandCapsuleVisualStyle = !isEdge ? .cursor
+            : coordinator.settings.islandFloats ? .floating
+            : coordinator.settings.islandPosition == .bottom ? .edgeBottom : .edgeTop
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return IslandZoneCapsuleStage(
+            coordinator: coordinator,
+            groups: groups,
+            style: style,
+            list: list,
+            emptyMessage: emptyMessage,
+            onAddTap: { showingPickerSheet = true }
+        )
+        .overlay(alignment: .bottom) {
+            if !isEdge {
+                Image(nsImage: NSCursor.arrow.image)
+                    .offset(x: 5, y: 18)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, style == .edgeTop ? 0 : 16)
+        .padding(.bottom, style == .edgeBottom ? 0 : 20)
+        .background {
+            DesktopWallpaperBackdrop {
+                LinearGradient(
+                    colors: [Color(red: 0.22, green: 0.42, blue: 0.72), Color(red: 0.46, green: 0.38, blue: 0.66)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            }
+        }
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.8))
+    }
+
+    private var emptyMessage: String {
+        if !pins.isEmpty {
+            let zones = isEdge ? coordinator.settings.edgeIslandZones : coordinator.settings.cursorIslandZones
+            if zones == [.pinnedStopped] { return L10n.t("固定的应用均在运行", "All pinned apps are running") }
+            if !zones.contains(.pinnedStopped) { return L10n.t("暂无运行中的应用", "No apps running") }
+        }
+        return L10n.t("添加应用", "Add Apps")
     }
 }
 
@@ -566,6 +467,7 @@ struct LoopRingVisualAppsEditor: View {
 private enum IslandCapsuleVisualStyle {
     case edgeTop
     case edgeBottom
+    case floating
     case cursor
 }
 
@@ -574,6 +476,7 @@ private struct IslandZoneCapsuleStage: View {
     @ObservedObject var coordinator: StageCoordinator
     let groups: [IslandZoneGroup]
     let style: IslandCapsuleVisualStyle
+    let list: DockAppList
     let emptyMessage: String
     let onAddTap: () -> Void
 
@@ -581,10 +484,30 @@ private struct IslandZoneCapsuleStage: View {
     private var cornerRadius: CGFloat { 24 }
 
     var body: some View {
+        let rows = StageSettings.partitionCursorZoneGroups(groups, layoutStyle: coordinator.settings.floatingIslandLayoutStyle)
+        VStack(spacing: 0) {
+            if style == .cursor && rows.isDualRow {
+                scrollableRow(rows.runningGroups)
+                    .accessibilityLabel(L10n.t("运行中", "Running"))
+                Rectangle()
+                    .fill(isDark ? Color.white.opacity(0.18) : Color.primary.opacity(0.16))
+                    .frame(height: 1)
+                    .padding(.horizontal, 14)
+                scrollableRow([IslandZoneGroup(zone: .pinnedStopped, apps: rows.stoppedApps)], compact: true)
+                    .accessibilityLabel(L10n.t("未启动", "Stopped"))
+            } else {
+                scrollableRow(groups)
+            }
+        }
+        .background { capsuleBackground }
+        .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    private func scrollableRow(_ row: [IslandZoneGroup], compact: Bool = false) -> some View {
         ViewThatFits(in: .horizontal) {
-            capsuleRowContent
+            capsuleRowContent(row, compact: compact)
             ScrollView(.horizontal, showsIndicators: false) {
-                capsuleRowContent
+                capsuleRowContent(row, compact: compact)
             }
             .fixedSize(horizontal: false, vertical: true)
             .mask {
@@ -596,8 +519,6 @@ private struct IslandZoneCapsuleStage: View {
                 }
             }
         }
-        .background { capsuleBackground }
-        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     private func badgeLabel(for item: StageAppItem) -> String? {
@@ -619,8 +540,8 @@ private struct IslandZoneCapsuleStage: View {
         "com.electron.lark", "com.alibaba.DingTalkMac", "com.tinyspeck.slackmacgap", "ru.keepcoder.Telegram"
     ]
 
-    private var capsuleRowContent: some View {
-        HStack(spacing: 6) {
+    private func capsuleRowContent(_ groups: [IslandZoneGroup], compact: Bool) -> some View {
+        HStack(spacing: compact ? 4 : 6) {
             if groups.isEmpty {
                 Button(action: onAddTap) {
                     Text(emptyMessage)
@@ -649,7 +570,10 @@ private struct IslandZoneCapsuleStage: View {
                             item: item,
                             isTransient: group.zone == .transientRunning,
                             isDarkSurface: isDark,
-                            showRunningDot: style == .cursor,
+                            list: list,
+                            dormantWhenStopped: style == .cursor,
+                            iconSize: compact ? 26 : 34,
+                            showRunningDot: style == .cursor && !compact && coordinator.settings.indicatorStyle != .hidden,
                             badgeLabel: badgeLabel(for: item)
                         )
                     }
@@ -657,8 +581,8 @@ private struct IslandZoneCapsuleStage: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .frame(minHeight: 56)
+        .padding(.vertical, compact ? 6 : 8)
+        .frame(minHeight: compact ? 44 : 56)
     }
 
     /// The same surface as the real Docks. An edge Dock runs past the edge, which squares off that side.
@@ -679,19 +603,19 @@ private struct IslandCapsuleIconCell: View {
     let item: StageAppItem
     let isTransient: Bool
     let isDarkSurface: Bool
+    let list: DockAppList
+    let dormantWhenStopped: Bool
+    let iconSize: CGFloat
     let showRunningDot: Bool
     let badgeLabel: String?
 
     @State private var isHovered = false
     @State private var isDropTargeted = false
 
-    private var isPinnedInIsland: Bool {
-        coordinator.isPinnedInIsland(item.bundleIdentifier)
-    }
+    private var dragPrefix: String { "island:\(list.rawValue):" }
 
     private var isRunning: Bool {
-        coordinator.runtimeInfo[item.bundleIdentifier]?.isRunning == true
-            || coordinator.launchingBundleIDs.contains(item.bundleIdentifier)
+        coordinator.isAppRunning(item.bundleIdentifier)
     }
 
     var body: some View {
@@ -700,11 +624,12 @@ private struct IslandCapsuleIconCell: View {
                 Image(nsImage: coordinator.discovery.icon(for: item))
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 34, height: 34)
+                    .frame(width: iconSize, height: iconSize)
+                    .dockIconDormancy(dormantWhenStopped && !isRunning && !isHovered)
                     .overlay(alignment: .topTrailing) {
                         // The remove button takes this corner on hover.
                         if let badgeLabel, !isHovered {
-                            UnreadBadge(label: badgeLabel, iconSize: 34)
+                            UnreadBadge(label: badgeLabel, iconSize: iconSize)
                                 .transition(.scale(scale: 0.4).combined(with: .opacity))
                         }
                     }
@@ -726,8 +651,8 @@ private struct IslandCapsuleIconCell: View {
 
                 if isHovered {
                     Button {
-                        if isPinnedInIsland {
-                            coordinator.setPinState(for: item, inIsland: false)
+                        if !isTransient {
+                            coordinator.setPinState(for: item, inIsland: false, list: list)
                         } else {
                             coordinator.ignoreRunningApp(bundleID: item.bundleIdentifier)
                         }
@@ -741,7 +666,7 @@ private struct IslandCapsuleIconCell: View {
                     .buttonStyle(.plain)
                     .offset(x: 3, y: -3)
                     .help(
-                        isPinnedInIsland
+                        !isTransient
                             ? L10n.t("取消固定", "Unpin")
                             : L10n.t("从列表隐藏", "Hide transient app")
                     )
@@ -769,7 +694,7 @@ private struct IslandCapsuleIconCell: View {
         .contextMenu {
             if isTransient {
                 Button {
-                    coordinator.addApp(item, pinInIsland: true, pinInRing: false)
+                    coordinator.setPinState(for: item, inIsland: true, list: list)
                 } label: {
                     Label(L10n.t("固定应用", "Pin App"), systemImage: "pin")
                 }
@@ -789,23 +714,23 @@ private struct IslandCapsuleIconCell: View {
                     )
                 }
                 Button(role: .destructive) {
-                    coordinator.setPinState(for: item, inIsland: false)
+                    coordinator.setPinState(for: item, inIsland: false, list: list)
                 } label: {
                     Label(L10n.t("取消固定", "Unpin"), systemImage: "pin.slash")
                 }
             }
         }
 
-        if isPinnedInIsland {
+        if !isTransient {
             baseCell
-                .draggable("island:\(item.bundleIdentifier)")
+                .draggable(dragPrefix + item.bundleIdentifier)
                 .dropDestination(for: String.self) { dropped, _ in
                     guard let payload = dropped.first,
-                          payload.hasPrefix("island:") else { return false }
-                    let sourceID = String(payload.dropFirst("island:".count))
+                          payload.hasPrefix(dragPrefix) else { return false }
+                    let sourceID = String(payload.dropFirst(dragPrefix.count))
                     guard sourceID != item.bundleIdentifier else { return false }
                     withAnimation(.snappy(duration: 0.2)) {
-                        coordinator.moveApp(fromBundleID: sourceID, toBundleID: item.bundleIdentifier)
+                        coordinator.moveApp(fromBundleID: sourceID, toBundleID: item.bundleIdentifier, list: list)
                     }
                     return true
                 } isTargeted: { targeted in
@@ -1044,11 +969,20 @@ enum AppPickerTarget {
 struct InstalledAppPickerSheet: View {
     @ObservedObject var coordinator: StageCoordinator
     var target: AppPickerTarget = .both
+    var list: DockAppList = .shared
     let onBrowseApplications: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var searchText = ""
     @State private var allInstalledApps: [StageAppItem] = []
+
+    private var pickerTitle: String {
+        if list == .customEdge { return L10n.t("边缘 Dock 的固定应用", "Edge Dock Pins") }
+        if coordinator.settings.edgeAppList == .shared {
+            return L10n.t("光标 Dock 与边缘 Dock 共用的固定应用", "Shared Cursor and Edge Dock Pins")
+        }
+        return L10n.t("光标 Dock 的固定应用", "Cursor Dock Pins")
+    }
 
     private var searchPlaceholder: String {
         switch target {
@@ -1076,18 +1010,19 @@ struct InstalledAppPickerSheet: View {
     private func isAddedForTarget(_ item: StageAppItem) -> Bool {
         switch target {
         case .island:
-            return coordinator.isPinnedInIsland(item.bundleIdentifier)
+            return coordinator.isPinnedInIsland(item.bundleIdentifier, list: list)
         case .ring:
             return coordinator.isPinnedInRing(item.bundleIdentifier)
         case .both:
             return coordinator.isPinnedInIsland(item.bundleIdentifier) || coordinator.isPinnedInRing(item.bundleIdentifier)
+                || coordinator.isPinnedInIsland(item.bundleIdentifier, list: coordinator.settings.edgeAppList)
         }
     }
 
     private func toggleTargetPin(for item: StageAppItem) {
         switch target {
         case .island:
-            coordinator.setPinState(for: item, inIsland: !coordinator.isPinnedInIsland(item.bundleIdentifier))
+            coordinator.setPinState(for: item, inIsland: !coordinator.isPinnedInIsland(item.bundleIdentifier, list: list), list: list)
         case .ring:
             coordinator.setPinState(for: item, inRing: !coordinator.isPinnedInRing(item.bundleIdentifier))
         case .both:
@@ -1099,6 +1034,12 @@ struct InstalledAppPickerSheet: View {
         let _ = coordinator.settings.language
 
         VStack(spacing: 0) {
+            if target == .island {
+                Text(pickerTitle)
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding([.horizontal, .top], 14)
+            }
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
@@ -1171,7 +1112,7 @@ struct InstalledAppPickerSheet: View {
 
     @ViewBuilder
     private func installedAppRow(item: StageAppItem) -> some View {
-        let inIsland = coordinator.isPinnedInIsland(item.bundleIdentifier)
+        let inIsland = coordinator.isPinnedInIsland(item.bundleIdentifier, list: list)
         let inRing = coordinator.isPinnedInRing(item.bundleIdentifier)
 
         let rowContent = HStack(spacing: 10) {
@@ -1211,11 +1152,18 @@ struct InstalledAppPickerSheet: View {
                 }
             case .both:
                 pickerLayerPill(
-                    title: L10n.t("固定", "Pinned"),
+                    title: coordinator.settings.edgeAppList == .customEdge ? L10n.t("光标", "Cursor") : L10n.t("固定", "Pinned"),
                     systemImage: "dock.rectangle",
                     isActive: inIsland
                 ) {
                     coordinator.setPinState(for: item, inIsland: !inIsland)
+                }
+
+                if coordinator.settings.edgeAppList == .customEdge {
+                    let edgePin = coordinator.isPinnedInIsland(item.bundleIdentifier, list: .customEdge)
+                    pickerLayerPill(title: L10n.t("边缘", "Edge"), systemImage: "dock.rectangle", isActive: edgePin) {
+                        coordinator.setPinState(for: item, inIsland: !edgePin, list: .customEdge)
+                    }
                 }
 
                 pickerLayerPill(

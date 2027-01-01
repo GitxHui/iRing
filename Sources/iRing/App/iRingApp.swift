@@ -138,7 +138,7 @@ final class iRingAppDelegate: NSObject, NSApplicationDelegate {
         coordinator.onSplitFillBlocked = { [weak self] appName in
             self?.coordinator.onUpdateCheckFeedback?(
                 "rectangle.split.2x1",
-                L10n.t("\(appName) 在另一个桌面，无法移到这里", "\(appName) is on another desktop and can’t be moved here")
+                L10n.t("无法将 \(appName) 的窗口移入当前分屏", "Couldn’t place a \(appName) window in this split")
             )
         }
         menuBarController = MenuBarController(coordinator: coordinator, dockController: dockController)

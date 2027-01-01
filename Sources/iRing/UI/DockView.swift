@@ -133,6 +133,7 @@ public struct DockView: View {
     private func magnificationScale(for bundleID: String) -> CGFloat {
         guard coordinator.settings.dockShape == .dynamicIsland,
               coordinator.settings.magnificationScale > 1.01,
+              interactionState.islandExpandProgress > 0.45,
               !interactionState.isDraggingAppIcon,
               let pointer = interactionState.pointerInPanel,
               let center = cellCenters[bundleID]
@@ -172,7 +173,7 @@ public struct DockView: View {
 
     private var dynamicIslandBody: some View {
         let p = min(1.0, max(0.0, interactionState.islandExpandProgress))
-        let contentP = min(1.0, max(0.0, (p - 0.12) / 0.88))
+        let contentP = min(1.0, max(0.0, (p - 0.04) / 0.96))
         let anchor = edgeUnitPoint
         let slide = contentSlideOffset
         let flareTarget = expandedTopFlare
@@ -200,8 +201,8 @@ public struct DockView: View {
                 )
                 .frame(width: bgWidth, height: bgHeight)
 
-                if p < 0.98 {
-                    let outP = min(1, p * 2.1)
+                let outP = min(1, p * 2.1)
+                if outP < 1 {
                     collapsedDynamicIslandContent
                         .frame(width: bgWidth, height: bgHeight)
                         .clipShape(islandShape)
@@ -211,13 +212,17 @@ public struct DockView: View {
                         .allowsHitTesting(p < 0.35)
                 }
 
-                if p > 0.02 {
+                if interactionState.expandedSize != .zero {
                     let remaining = 1 - contentP
-                    let expandedView = expandedDynamicIslandContent(
-                        bgWidth: bgWidth,
-                        bgHeight: bgHeight,
-                        panelWidth: geo.size.width,
-                        panelHeight: geo.size.height,
+                    // Lay out at the settled size once. Resizing the tray with the shell toggles
+                    // ScrollView during overshoot and rebuilds every icon and drag target.
+                    let size = interactionState.expandedSize
+                    let revealOverflow = p >= 0.96 && rawOverflow > 0
+                    expandedDynamicIslandContent(
+                        bgWidth: size.width - (islandEdge.isVertical ? rawOverflow : 0),
+                        bgHeight: size.height - (islandEdge.isVertical ? 0 : rawOverflow),
+                        panelWidth: size.width,
+                        panelHeight: size.height,
                         flareInset: flareTarget
                     )
                     .opacity(Double(contentP))
@@ -225,15 +230,10 @@ public struct DockView: View {
                     .offset(x: slide.width * remaining, y: slide.height * remaining)
                     .blur(radius: 5 * remaining)
                     .allowsHitTesting(p > 0.45)
-
-                    if p < 0.96 || rawOverflow <= 0 {
-                        expandedView
-                            .frame(width: bgWidth, height: bgHeight)
-                            .clipShape(islandShape)
-                    } else {
-                        expandedView
-                            .frame(width: geo.size.width, height: geo.size.height, alignment: rootAlignment)
-                    }
+                    .accessibilityHidden(p <= 0.45)
+                    .frame(width: revealOverflow ? geo.size.width : bgWidth,
+                           height: revealOverflow ? geo.size.height : bgHeight, alignment: rootAlignment)
+                    .clipShape(revealOverflow ? AnyShape(Rectangle()) : AnyShape(islandShape))
                 }
 
                 if coordinator.onboardingEdgeIslandHighlightActive {
@@ -422,13 +422,20 @@ public struct DockView: View {
             .help(item.displayName)
     }
 
+    private var emptyFilterMessage: String {
+        coordinator.settings.edgeDockMode == .unlaunched
+            ? L10n.t("固定的应用均在运行", "All pinned apps are running")
+            : L10n.t("暂无运行中的应用", "No apps running")
+    }
+
     @ViewBuilder
     private func collapsedEmptyAddPrompt(labelColor: Color) -> some View {
         HStack(spacing: 4) {
-            Image(systemName: "plus.circle.fill")
+            let filtered = !coordinator.edgePinnedApps.isEmpty
+            Image(systemName: filtered ? "line.3.horizontal.decrease.circle" : "plus.circle.fill")
                 .font(.system(size: 13, weight: .semibold))
             if !isCollapsedVertical && !(islandEdge == .top && coordinator.screenHasNotch) {
-                Text(L10n.t("添加应用", "Add Apps"))
+                Text(filtered ? emptyFilterMessage : L10n.t("添加应用", "Add Apps"))
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
             }
@@ -514,7 +521,7 @@ public struct DockView: View {
             }
 
             whitespaceDragSurface(onTap: {
-                if coordinator.displayedApps.isEmpty && coordinator.collapsedDisplayedApps.isEmpty {
+                if coordinator.edgePinnedApps.isEmpty && coordinator.collapsedDisplayedApps.isEmpty {
                     onOpenAddApp()
                 } else {
                     coordinator.setDynamicIslandExpanded(true)
@@ -551,10 +558,9 @@ public struct DockView: View {
         )
     }
 
-    private func estimatedExpandedTraySpan() -> CGFloat {
-        let groups = coordinator.edgeIslandZoneGroups
-        let emptyHintSlots: CGFloat = (groups.isEmpty && !coordinator.apps.isEmpty && !isExpandedVertical) ? 2.2 : 1
-        let count = max(emptyHintSlots, CGFloat(coordinator.displayedApps.count))
+    private func estimatedExpandedTraySpan(_ groups: [IslandZoneGroup]) -> CGFloat {
+        let emptyHintSlots: CGFloat = (groups.isEmpty && !coordinator.edgePinnedApps.isEmpty && !isExpandedVertical) ? 2.2 : 1
+        let count = max(emptyHintSlots, CGFloat(groups.reduce(0) { $0 + $1.apps.count }))
         let sepExtra = CGFloat(max(0, groups.count - 1)) * 7
         let pitch = pillWidth + iconSpacing
         return islandContentPadding * 2 + (count + 1) * pitch - iconSpacing + sepExtra
@@ -581,7 +587,8 @@ public struct DockView: View {
         let horizActionBotPad: CGFloat = (islandEdge == .bottom && showDot)
             ? (max(4, adaptiveIndicatorSize) + DisplayGeometry.horizontalIndicatorGap)
             : 0
-        let estimatedSpan = estimatedExpandedTraySpan()
+        let groups = coordinator.edgeIslandZoneGroups
+        let estimatedSpan = estimatedExpandedTraySpan(groups)
 
         return ZStack(alignment: rootAlignment) {
             whitespaceDragSurface()
@@ -592,7 +599,7 @@ public struct DockView: View {
                 let needsVScroll = estimatedSpan > innerVAvail + 1
                 let vAlign: HorizontalAlignment = islandEdge == .right ? .trailing : (islandEdge == .left ? .leading : .center)
                 let vStack = VStack(alignment: vAlign, spacing: iconSpacing) {
-                    groupedAppCells
+                    groupedAppCells(groups)
                     islandOverflowButton(size: actionButtonSize)
                         .padding(.leading, actionLeadingPad)
                         .padding(.trailing, actionTrailingPad)
@@ -640,7 +647,7 @@ public struct DockView: View {
                 let vCellAlign: VerticalAlignment = islandEdge == .bottom ? .bottom : (islandEdge == .top ? .top : .center)
                 let scrollSafeTopBand: CGFloat = (islandEdge == .top && needsHScroll) ? topBand : 0
                 let hStack = HStack(alignment: vCellAlign, spacing: iconSpacing) {
-                    groupedAppCells
+                    groupedAppCells(groups)
                     islandOverflowButton(size: actionButtonSize)
                         .padding(.bottom, horizActionBotPad)
                 }
@@ -707,17 +714,15 @@ public struct DockView: View {
     // MARK: - Grouped App Icons
 
     @ViewBuilder
-    private var groupedAppCells: some View {
-        let groups = coordinator.edgeIslandZoneGroups
+    private func groupedAppCells(_ groups: [IslandZoneGroup]) -> some View {
+        let apps = groups.flatMap(\.apps)
         let slotLookup = Dictionary(
-            uniqueKeysWithValues: coordinator.numberShortcutApps.enumerated().map { ($0.element.bundleIdentifier, $0.offset) }
+            uniqueKeysWithValues: apps.enumerated().map { ($0.element.bundleIdentifier, $0.offset) }
         )
 
         Group {
-            if groups.isEmpty && !coordinator.apps.isEmpty {
-                let message = coordinator.settings.edgeIslandZones == [.pinnedStopped]
-                    ? L10n.t("固定的应用均在运行", "All Pinned Running")
-                    : L10n.t("暂无显示应用", "No Apps Here")
+            if groups.isEmpty && !coordinator.edgePinnedApps.isEmpty {
+                let message = emptyFilterMessage
                 if isExpandedVertical {
                     Image(systemName: "checkmark.circle")
                         .font(.system(size: 16, weight: .medium))
@@ -772,7 +777,7 @@ public struct DockView: View {
             }
         }
         .animation(islandSpring(baseResponse: 0.30, damping: 0.80), value: coordinator.activeBundleID)
-        .animation(islandSpring(baseResponse: 0.32, damping: 0.84), value: coordinator.displayedApps.map(\.bundleIdentifier))
+        .animation(islandSpring(baseResponse: 0.32, damping: 0.84), value: apps.map(\.bundleIdentifier))
     }
 
     private func makeIconCell(item: StageAppItem, shortcutSlotIndex: Int?, isTransient: Bool) -> some View {
@@ -795,7 +800,8 @@ public struct DockView: View {
         case .left: isExpandedVertical ? .leading : .center
         case .right: isExpandedVertical ? .trailing : .center
         }
-        let isPinnedInIsland = coordinator.isPinnedInIsland(item.bundleIdentifier)
+        let list = coordinator.settings.edgeAppList
+        let isPinnedInIsland = coordinator.isPinnedInIsland(item.bundleIdentifier, list: list)
         let isPinnedInRing = coordinator.isPinnedInRing(item.bundleIdentifier)
         let isInAppsList = coordinator.apps.contains(where: { $0.bundleIdentifier == item.bundleIdentifier })
 
@@ -881,7 +887,7 @@ public struct DockView: View {
             onRelaunch: { coordinator.relaunchApp(bundleID: item.bundleIdentifier) },
             onQuit: { coordinator.quitApp(bundleID: item.bundleIdentifier) },
             onTogglePinIsland: {
-                coordinator.setPinState(for: item, inIsland: !isPinnedInIsland)
+                coordinator.setPinState(for: item, inIsland: !isPinnedInIsland, list: list)
             },
             onTogglePinRing: {
                 coordinator.setPinState(for: item, inRing: !isPinnedInRing)
@@ -1016,6 +1022,15 @@ private enum DockRestingShadow {
         let shadow = NSImage(cgImage: bitmap, size: NSSize(width: side, height: side))
         cache.setObject(shadow, forKey: icon, cost: bitmap.bytesPerRow * bitmap.height)
         return shadow
+    }
+}
+
+extension View {
+    func dockIconDormancy(_ dormant: Bool) -> some View {
+        saturation(dormant ? 0.24 : 1.0)
+            .brightness(dormant ? -0.11 : 0.0)
+            .opacity(dormant ? 0.58 : 1.0)
+            .animation(.spring(response: 0.20, dampingFraction: 0.76), value: dormant)
     }
 }
 
@@ -1170,10 +1185,7 @@ struct DockAppIconCell: View {
                 .interpolation(.high)
                 .scaledToFit()
                 .frame(width: iconSize, height: iconSize)
-                .saturation(isDormantIdle ? 0.24 : 1.0)
-                .brightness(isDormantIdle ? -0.11 : 0.0)
-                .opacity(isDormantIdle ? 0.58 : 1.0)
-                .animation(.spring(response: 0.20, dampingFraction: 0.76), value: isDormantIdle)
+                .dockIconDormancy(isDormantIdle)
                 .overlay(alignment: .topTrailing) {
                     if settings.showNotificationBadges, let badge = runtime.badgeLabel, !badge.isEmpty {
                         UnreadBadge(label: badge, iconSize: iconSize)

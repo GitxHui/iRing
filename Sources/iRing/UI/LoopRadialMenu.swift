@@ -284,6 +284,7 @@ public final class LoopRadialController {
     private var sessionRunningPIDByBundleID: [String: pid_t]? = nil
     private var didResolveSessionOpenSlot = false
     private var sessionOpenSlot: AXWindowController.ComplementaryFillTarget? = nil
+    private var pendingFillDesktop: AXWindowController.SplitDesktop?
     private var sessionFormedSplitPIDs: Set<pid_t>? = nil
     /// Latest pointer seen this session (AppKit coords); preferred over NSEvent.mouseLocation.
     var lastPointerAppKit: CGPoint?
@@ -403,6 +404,7 @@ public final class LoopRadialController {
         isKeyboardLatched = true
         activeButtonNumber = -1
         state.anchorScreenID = screenID
+        pendingFillDesktop = .init(screenID: screenID)
         state.pendingFillFrameQuartz = frameQuartz
         state.mode = .appSwitcher
         state.selectedIndex = nil
@@ -1220,6 +1222,7 @@ public final class LoopRadialController {
     }
 
     private func prepareTriggerSnapshot() {
+        pendingFillDesktop = nil
         holdTimer?.cancel()
         downMouseAppKit = NSEvent.mouseLocation
         scrollAccumulator = 0
@@ -1235,7 +1238,9 @@ public final class LoopRadialController {
         let screens = DisplayGeometry.allScreens()
         let primaryH = DisplayGeometry.primaryScreenHeight()
         let mouseQuartz = CGPoint(x: downMouseAppKit.x, y: primaryH - downMouseAppKit.y)
-        state.anchorScreenID = DisplayGeometry.screen(containingQuartzPoint: mouseQuartz, screens: screens)?.id
+        state.anchorScreenID = coordinator.settings.useScreenWithCursor
+            ? DisplayGeometry.screen(containingQuartzPoint: mouseQuartz, screens: screens)?.id
+            : coordinator.resolvedScreen()?.id
         sessionGeneration &+= 1
         lastPointerAppKit = nil
         state.sessionApps = coordinator.radialDisplayedApps
@@ -2288,10 +2293,10 @@ public final class LoopRadialController {
         return slot
     }
 
-    /// With one display there is no way to bring a window over from another desktop, only to go to it.
     private func canShowHere(_ window: AppWindowItem) -> Bool {
         AXWindowController.canShowOnThisDesktop(
-            isOnVisibleSpace: !window.isOnOtherDesktop, isMinimized: window.isMinimized, displayCount: NSScreen.screens.count
+            isOnVisibleSpace: !window.isOnOtherDesktop, isMinimized: window.isMinimized,
+            displayCount: NSScreen.screens.count, supportsDesktopMove: AXWindowController.supportsDesktopMove
         )
     }
 
@@ -2325,14 +2330,14 @@ public final class LoopRadialController {
                 let openNativelyOverFormedSplit = !formedPIDs.isEmpty && !isTargetInFormedSplit
 
                 if let pid {
+                    let screens = DisplayGeometry.allScreens()
+                    let dockScreen = (state.anchorScreenID.flatMap { id in screens.first(where: { $0.id == id }) })
+                        ?? coordinator.resolvedScreen()
                     if sessionOnScreenWindowFrames == nil {
-                        sessionOnScreenWindowFrames = AXWindowController.allOnScreenPrimaryWindowFramesQuartz()
+                        sessionOnScreenWindowFrames = AXWindowController.allOnScreenPrimaryWindowFramesQuartz(preferring: dockScreen)
                     }
                     if let existingFrame = sessionOnScreenWindowFrames?[pid], !existingFrame.isEmpty {
-                        let screens = DisplayGeometry.allScreens()
                         let winScreenID = DisplayGeometry.screen(containingQuartzRect: existingFrame, screens: screens)?.id
-                        let dockScreen = (state.anchorScreenID.flatMap { id in screens.first(where: { $0.id == id }) })
-                            ?? coordinator.resolvedScreen()
                         if openNativelyOverFormedSplit,
                            let dockScreen,
                            winScreenID == dockScreen.id {
@@ -2551,6 +2556,7 @@ public final class LoopRadialController {
             state.isResizeModifierActiveUI = false
             activeButtonNumber = -1
             scrollAccumulator = 0
+            pendingFillDesktop = screenID.map { .init(screenID: $0) }
             state.pendingFillFrameQuartz = fillFrame
             state.isBlankAreaFillSession = false
             state.splitTargetPID = nil
@@ -2696,6 +2702,7 @@ public final class LoopRadialController {
         }
 
         if didCommitApp, let idx = picked {
+            if savedPendingFill != nil, pendingFillDesktop?.isCurrent == false { return }
             coordinator.onboardingAppRingSwitchCount &+= 1
             if savedPendingFill != nil {
                 coordinator.onboardingSlotFillCount &+= 1
@@ -2715,7 +2722,7 @@ public final class LoopRadialController {
                         window: chosen.axElement,
                         fallbackFrameQuartz: chosen.item.frameQuartz.isEmpty ? nil : chosen.item.frameQuartz,
                         frameQuartz: overrideFrame,
-                        screenID: screenID ?? coordinator.pinnedScreenID ?? "main",
+                        screenID: nil,
                         isSplitLayout: true
                     )
                 } else {

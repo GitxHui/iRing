@@ -16,17 +16,17 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.12/iRing-v0.1.0-beta.12-macOS-arm64.dmg"><img src="docs/media/btn-download-en.svg" alt="Download the Mac beta (.dmg)" /></a>
+  <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.13/iRing-v0.1.0-beta.13-macOS-arm64.dmg"><img src="docs/media/btn-download-en.svg" alt="Download the Mac beta (.dmg)" /></a>
   <br />
-  <a href="https://gitxhui.github.io/iRing/?lang=en">Website</a> | <a href="#install">Homebrew</a> | <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.12/iRing-v0.1.0-beta.12-macOS-arm64.zip">ZIP</a><br />
-  <sub>Free public beta | macOS 15+ | Apple silicon | <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.12">Beta 12 release notes</a></sub>
+  <a href="https://gitxhui.github.io/iRing/?lang=en">Website</a> | <a href="#install">Homebrew</a> | <a href="https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.13/iRing-v0.1.0-beta.13-macOS-arm64.zip">ZIP</a><br />
+  <sub>Free public beta | macOS 15+ | Apple silicon | <a href="https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.13">Beta 13 release notes</a></sub>
 </p>
 
 <p align="center">
   <a href="https://github.com/GitxHui/iRing/releases"><img src="https://img.shields.io/github/v/release/GitxHui/iRing?include_prereleases&label=Beta&style=flat-square&color=0A84FF" alt="Latest release" /></a>
   <a href="https://github.com/GitxHui/iRing/releases"><img src="https://img.shields.io/github/downloads/GitxHui/iRing/total?style=flat-square&color=8E8E93" alt="Downloads" /></a>
   <a href="https://github.com/GitxHui/iRing/stargazers"><img src="https://img.shields.io/github/stars/GitxHui/iRing?style=flat-square&color=8E8E93&label=Stars" alt="Stars" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8E8E93?style=flat-square" alt="MIT" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-iRing%20Community%20License%201.0-8E8E93?style=flat-square" alt="iRing Community License 1.0" /></a>
 </p>
 
 <br />
@@ -49,7 +49,7 @@
     </td>
     <td width="33%" valign="top">
       <h3>Cursor Dock and Edge Dock</h3>
-      <sub><b>Edge Dock</b> hugs the notch or screen edge in vivid native Dock colors, while <b>Cursor Dock</b> (<code>⌥ + Space</code> / <code>Mid + Right</code>) pops under your pointer with a <b>2-Row Split / 1-Row Dock</b> toggle and dormant-to-vivid hover wake-up on unlaunched apps.</sub>
+      <sub>Press <code>⌥ + Space</code> to open Cursor Dock at the pointer. Pin Edge Dock anywhere and give each Dock its own app list.</sub>
     </td>
     <td width="33%" valign="top">
       <h3>Smart Keyless Tiling &amp; Full Screen</h3>
@@ -98,10 +98,10 @@ Keyboard users hold left **⌥**. Mouse users hold the **middle button**. Both s
 <p align="center"><img src="docs/media/film/island-en.webp" width="720" alt="The island expanding by the notch, switching by slot and docking to the screen edges" /></p>
 
 - **Edge Dock**: Rests slim beside the notch, on any screen edge, or anywhere you drop it while keeping unread badges visible, always preserving full vivid native Dock colors. Drag any icon off the Dock to preview and tile into **9 screen zones**, unpin, or quit.
+- In **Settings → Dock**, Edge Dock can share the Cursor Dock app list or use a custom list. Show running apps, stopped apps, or both.
 - **Cursor Dock**: Press **`⌥ + Space`** or **hold Middle-Click + tap Right-Click** anywhere to summon a floating Dock capsule directly under your pointer for glide switching, instant `Q` quit, or drag-to-split.
 - **2-Row Split / 1-Row Dock Toggle**: Cursor Dock and split Snap Assist default to a **2-Row Split** layout (running apps on top, compact pinned stopped apps below with `↑ / ↓` row navigation), and can switch back to a classic **1-Row Dock** layout anytime in Settings.
 - **Dormant Dark Idle &amp; Full-Color Hover Wake-Up**: In Cursor Dock and Snap Assist, unlaunched apps render in a subtle dark dormant tint and spring smoothly back to **100% full original color** on hover or keyboard focus, while Edge Dock stays permanently full-color.
-- Choose which apps appear in each Dock under **Settings → Dock**.
 
 ### 3. Smart Keyless Tiling, Liquid Glass Top Bar &amp; 100% Full-Screen Double-Click Restore
 
@@ -138,7 +138,7 @@ Tile windows effortlessly with just a drag:
 
 ## Quick start
 
-1. [Download iRing Beta 12](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.12/iRing-v0.1.0-beta.12-macOS-arm64.dmg) and drag **iRing.app** into **Applications**.
+1. [Download iRing Beta 13](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.13/iRing-v0.1.0-beta.13-macOS-arm64.dmg) and drag **iRing.app** into **Applications**.
 2. Open iRing, grant Accessibility permission, and try the five interactive demos or skip ahead.
 3. Try the three core moves: hold left **⌥** (or **middle mouse button**) for Loop Ring, press **`⌥ + Space`** for Cursor Dock, and push a dragged window into the menu bar for the **Liquid Glass Top Snap Bar and double-click full-screen restore**.
 
@@ -227,7 +227,7 @@ Tile windows effortlessly with just a drag:
       <td align="center"><sub>—</sub></td>
     </tr>
     <tr>
-      <td align="left">Free &amp; open source (MIT)</td>
+      <td align="left">Free to use, source available</td>
       <td align="center">✅</td>
       <td align="center">✅</td>
       <td align="center">✅</td>
@@ -243,7 +243,7 @@ Tile windows effortlessly with just a drag:
 
 ## Install
 
-- **Manual install.** Download from the [website](https://gitxhui.github.io/iRing/?lang=en) or get the [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.12/iRing-v0.1.0-beta.12-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.12/iRing-v0.1.0-beta.12-macOS-arm64.zip) directly. Drag **iRing.app** to **Applications**.
+- **Manual install.** Download from the [website](https://gitxhui.github.io/iRing/?lang=en) or get the [DMG](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.13/iRing-v0.1.0-beta.13-macOS-arm64.dmg) / [ZIP](https://github.com/GitxHui/iRing/releases/download/v0.1.0-beta.13/iRing-v0.1.0-beta.13-macOS-arm64.zip) directly. Drag **iRing.app** to **Applications**.
 - **Homebrew.** Install the beta from the project's [tap](https://github.com/GitxHui/homebrew-tap).
 
 ```sh
@@ -253,7 +253,7 @@ brew install --cask gitxhui/tap/iring
 Open iRing and enable it in **System Settings → Privacy &amp; Security → Accessibility**.
 
 > [!NOTE]
-> The beta is ad hoc signed and has yet to be notarized by Apple. If macOS blocks the first launch, first check the download against the SHA-256 checksum on the [release page](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.12). For a verified copy, run the following command and reopen the app.
+> The beta is ad hoc signed and has yet to be notarized by Apple. If macOS blocks the first launch, first check the download against the SHA-256 checksum on the [release page](https://github.com/GitxHui/iRing/releases/tag/v0.1.0-beta.13). For a verified copy, run the following command and reopen the app.
 >
 > ```bash
 > xattr -cr /Applications/iRing.app
@@ -311,6 +311,14 @@ Quit iRing, drag it from Applications to the Trash, then remove its entry in **S
 
 </details>
 
+## Free use and licensing
+
+iRing is free for personal use and everyday work, including at companies. If you find it helpful, give [iRing](https://github.com/GitxHui/iRing) a ⭐ on GitHub. All features work without a star.
+
+Starting with Beta 13, iRing uses the [iRing Community License 1.0](LICENSE). You can study the code, fork it, modify it and contribute improvements. When sharing copies for free for noncommercial purposes, keep the copyright notices, licenses and [NOTICE](NOTICE), and identify modified versions.
+
+Reselling or rebranding iRing for sale, bundling it with paid products, integrating it into commercial software or selling access to its functionality requires prior written permission. [Contact the author on GitHub](https://github.com/GitxHui/iRing/issues/new?title=Commercial%20license%20request). Earlier releases retain their original terms.
+
 ## Build from source
 
 Requires macOS 15+ and Swift 6.2+. Run these commands from the repository root.
@@ -326,5 +334,5 @@ Use `SKIP_INSTALL=1 ./Scripts/build_app.sh` to build without installing into App
 <p align="center"><img src="docs/media/divider.svg" width="820" alt="" /></p>
 
 <p align="center">
-  <sub><a href="CHANGELOG.md">Changelog</a> | <a href="LICENSE">MIT License</a> | <a href="https://github.com/GitxHui/iRing/issues">Report an issue</a></sub>
+  <sub><a href="CHANGELOG.md">Changelog</a> | <a href="LICENSE">iRing Community License 1.0</a> | <a href="https://github.com/GitxHui/iRing/issues">Report an issue</a></sub>
 </p>

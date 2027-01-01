@@ -24,6 +24,7 @@ public final class SplitWindowPickerController {
         dismiss(animated: false)
         generation &+= 1
         let current = generation
+        let desktop = AXWindowController.SplitDesktop(screenID: screenID)
         let screens = DisplayGeometry.allScreens()
         let placed = AXWindowController.placedSplitWindow(beside: frameQuartz, bundleID: besideBundleID)
         let own = ProcessInfo.processInfo.processIdentifier
@@ -33,7 +34,7 @@ public final class SplitWindowPickerController {
         }
         Task { [weak self] in
             let windows = await Self.collectWindows(of: apps, excluding: placed, screens: screens)
-            guard let self, self.generation == current else { return }
+            guard let self, self.generation == current, desktop.isCurrent else { return }
             guard !windows.isEmpty else { return ifNoWindows() }
             self.present(windows, frameQuartz: frameQuartz, screenID: screenID, besideBundleID: besideBundleID, screens: screens)
         }

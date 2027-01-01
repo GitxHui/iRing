@@ -178,6 +178,7 @@ public enum DockAppZone: String, Codable, CaseIterable, Identifiable, Sendable, 
     case pinnedStopped = "pinned_stopped"
     case pinnedRunning = "pinned_running"
     case transientRunning = "transient_running"
+    case customEdge = "custom_edge"
 
     public var id: String { rawValue }
 
@@ -188,6 +189,7 @@ public enum DockAppZone: String, Codable, CaseIterable, Identifiable, Sendable, 
                 case .pinnedStopped: return "未运行的固定应用"
                 case .pinnedRunning: return "运行中的固定应用"
                 case .transientRunning: return "临时运行应用"
+                case .customEdge: return "自定义应用"
                 }
             }(),
             {
@@ -195,6 +197,7 @@ public enum DockAppZone: String, Codable, CaseIterable, Identifiable, Sendable, 
                 case .pinnedStopped: return "Pinned (Not Running)"
                 case .pinnedRunning: return "Pinned (Running)"
                 case .transientRunning: return "Temporary Running"
+                case .customEdge: return "Custom Edge Apps"
                 }
             }()
         )
@@ -207,6 +210,7 @@ public enum DockAppZone: String, Codable, CaseIterable, Identifiable, Sendable, 
                 case .pinnedStopped: return "固定 · 未运行"
                 case .pinnedRunning: return "固定 · 运行中"
                 case .transientRunning: return "临时运行"
+                case .customEdge: return "自定义"
                 }
             }(),
             {
@@ -214,6 +218,7 @@ public enum DockAppZone: String, Codable, CaseIterable, Identifiable, Sendable, 
                 case .pinnedStopped: return "Pinned Stopped"
                 case .pinnedRunning: return "Pinned Running"
                 case .transientRunning: return "Transient"
+                case .customEdge: return "Custom"
                 }
             }()
         )
@@ -226,6 +231,7 @@ public enum DockAppZone: String, Codable, CaseIterable, Identifiable, Sendable, 
                 case .pinnedStopped: return "已固定，尚未启动"
                 case .pinnedRunning: return "已固定，正在运行"
                 case .transientRunning: return "正在运行，未固定"
+                case .customEdge: return "按自定义顺序固定的应用"
                 }
             }(),
             {
@@ -233,6 +239,7 @@ public enum DockAppZone: String, Codable, CaseIterable, Identifiable, Sendable, 
                 case .pinnedStopped: return "Pinned apps that are not currently running"
                 case .pinnedRunning: return "Pinned apps that are currently running"
                 case .transientRunning: return "Running apps outside your pinned list"
+                case .customEdge: return "Apps in your custom order"
                 }
             }()
         )
@@ -243,6 +250,7 @@ public enum DockAppZone: String, Codable, CaseIterable, Identifiable, Sendable, 
         case .pinnedStopped: return "pin.slash"
         case .pinnedRunning: return "pin.fill"
         case .transientRunning: return "bolt.circle"
+        case .customEdge: return "pin"
         }
     }
 
@@ -1391,6 +1399,15 @@ public enum LoopParticleStyle: String, Codable, CaseIterable, Identifiable, Send
     }
 }
 
+public enum EdgeDockMode: CaseIterable, Sendable {
+    case off, unlaunched, running, all
+}
+
+public enum DockAppList: String, Codable, Sendable {
+    case shared
+    case customEdge
+}
+
 public enum FloatingIslandLayoutStyle: String, CaseIterable, Codable, Identifiable, Sendable {
     case dualRow = "dual_row"
     case singleRow = "single_row"
@@ -1544,13 +1561,38 @@ public struct StageSettings: Codable, Equatable, Sendable {
     public var radialAppOrderMode: RadialAppOrderMode = .addedOrder
     public var islandAppSource: AppListSourceMode = .pinnedAndRunning
     public var cursorIslandAppSource: AppListSourceMode = .pinnedAndRunning
+    public var edgeAppList: DockAppList = .shared
+    /// nil until the first switch to Custom. An empty custom list is intentional.
+    public var customEdgeAppIDs: [String]?
     public var edgeIslandZones: [DockAppZone] = [.pinnedStopped, .pinnedRunning, .transientRunning]
     public var cursorIslandZones: [DockAppZone] = [.pinnedRunning, .transientRunning, .pinnedStopped]
     public var floatingIslandLayoutStyle: FloatingIslandLayoutStyle = .dualRow
     public var radialAppContent: RadialAppContentMode = .pinnedAll
 
+    public var edgeDockMode: EdgeDockMode {
+        guard dockShape == .dynamicIsland else { return .off }
+        let zones = Self.sanitizedZones(edgeIslandZones)
+        if zones.isEmpty { return .off }
+        if zones == [.pinnedStopped] { return .unlaunched }
+        return zones.contains(.pinnedStopped) ? .all : .running
+    }
+
+    public mutating func setEdgeFilter(_ mode: EdgeDockMode) {
+        switch mode {
+        case .off: return
+        case .unlaunched: edgeIslandZones = [.pinnedStopped]
+        case .running: edgeIslandZones = [.pinnedRunning]
+        case .all: edgeIslandZones = [.pinnedStopped, .pinnedRunning]
+        }
+        if edgeAppList == .shared && mode != .unlaunched {
+            edgeIslandZones.append(.transientRunning)
+        }
+        syncLegacyIslandSourcesFromZones()
+    }
+
     public var isSplitIslandsPreset: Bool {
         dockShape == .dynamicIsland
+            && edgeAppList == .shared
             && cursorIslandEnabled
             && Self.sanitizedZones(edgeIslandZones) == [.pinnedStopped]
             && Self.sanitizedZones(cursorIslandZones) == [.pinnedRunning, .transientRunning]
@@ -1558,6 +1600,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
 
     public var isFullDockPreset: Bool {
         dockShape == .dynamicIsland
+            && edgeAppList == .shared
             && cursorIslandEnabled
             && Self.sanitizedZones(edgeIslandZones) == [.pinnedStopped, .pinnedRunning, .transientRunning]
             && Self.sanitizedZones(cursorIslandZones) == [.pinnedRunning, .transientRunning]
@@ -1570,6 +1613,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
     }
 
     public mutating func applySplitIslandsPreset() {
+        edgeAppList = .shared
         dockShape = .dynamicIsland
         cursorIslandEnabled = true
         edgeIslandZones = [.pinnedStopped]
@@ -1578,6 +1622,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
     }
 
     public mutating func applyFullDockPreset() {
+        edgeAppList = .shared
         dockShape = .dynamicIsland
         cursorIslandEnabled = true
         edgeIslandZones = [.pinnedStopped, .pinnedRunning, .transientRunning]
@@ -1586,6 +1631,7 @@ public struct StageSettings: Codable, Equatable, Sendable {
     }
 
     public mutating func applyCursorOnlyPreset() {
+        edgeAppList = .shared
         dockShape = .radialOnly
         cursorIslandEnabled = true
         edgeIslandZones = []
@@ -2004,6 +2050,22 @@ public struct StageSettings: Codable, Equatable, Sendable {
         return zones.filter { seen.insert($0).inserted }
     }
 
+    public static func partitionCursorZoneGroups(
+        _ groups: [IslandZoneGroup],
+        layoutStyle: FloatingIslandLayoutStyle = .dualRow
+    ) -> (
+        runningGroups: [IslandZoneGroup],
+        runningApps: [StageAppItem],
+        stoppedApps: [StageAppItem],
+        isDualRow: Bool
+    ) {
+        let runningGroups = groups.filter { $0.zone != .pinnedStopped }
+        let runningApps = runningGroups.flatMap(\.apps)
+        let stoppedApps = groups.filter { $0.zone == .pinnedStopped }.flatMap(\.apps)
+        let isDualRow = (layoutStyle == .dualRow) && !runningApps.isEmpty && !stoppedApps.isEmpty
+        return (runningGroups, runningApps, stoppedApps, isDualRow)
+    }
+
     /// Composes ordered, mutually exclusive app groups for Edge Dynamic Island or Cursor Island.
     public static func composeIslandZoneGroups(
         pinnedApps: [StageAppItem],
@@ -2035,6 +2097,8 @@ public struct StageSettings: Codable, Equatable, Sendable {
                 items = runningPinned
             case .transientRunning:
                 items = transient
+            case .customEdge:
+                items = pinnedApps
             }
             guard !items.isEmpty else { continue }
             groups.append(IslandZoneGroup(zone: zone, apps: items))
@@ -2584,6 +2648,8 @@ public struct StageSettings: Codable, Equatable, Sendable {
             : (decodedVersion >= 5 ? .pinnedAndRunning : .runningOnly)
         self.cursorIslandAppSource = try c.decodeIfPresent(AppListSourceMode.self, forKey: .cursorIslandAppSource)
             ?? legacyCursorDefault
+        self.edgeAppList = try c.decodeIfPresent(DockAppList.self, forKey: .edgeAppList) ?? .shared
+        self.customEdgeAppIDs = try c.decodeIfPresent([String].self, forKey: .customEdgeAppIDs)
         if let decodedEdgeZones = try c.decodeIfPresent([DockAppZone].self, forKey: .edgeIslandZones) {
             self.edgeIslandZones = Self.sanitizedZones(decodedEdgeZones)
         } else {
